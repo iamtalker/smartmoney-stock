@@ -18,15 +18,15 @@ LONG_TERM_GROWTH = 3.0  # %, conservative perpetual growth of owner earnings
 STRESS_DISCOUNT_RATE = 11.0
 STRESS_GROWTH = 2.0
 GAP_RANGE = (-50.0, 100.0)  # clamp for 상승여력 (%) inside the value score
-# 상승여력 (%) applied when the Buffett bar is failed — both sit below any expensive good company (50).
+# 상승여력 (%) applied when the Buffett bar is failed. These scores are shown for reference only:
+# failed stocks go to the 본질 탈락 sheet and are never ranked against passing ones.
 STRUCTURAL_PENALTY_GAP = -75.0  # losses, negative owner earnings, no usable PER → at most 25
 CONDITIONAL_PENALTY_GAP = -60.0  # cyclical industry, weak checklist, one-off/data warnings → at most 40
 # Clamp for operating income growth (%) inside the value score. Narrower than the 상승여력 clamp so
 # one half-year comparison cannot move the value axis as much as the valuation itself.
 GROWTH_RANGE = (-20.0, 20.0)
 # Value score when the method cannot judge (financials, too little cash-flow history). "If in doubt,
-# don't": an unjudged stock should not outrank one that passed the checklist, so it sits at the
-# floor of the scored range (an expensive good company) rather than at 100.
+# don't": a reference value below neutral 100; such stocks are listed on the 본질 탈락 sheet.
 UNJUDGED_SCORE = 50.0
 
 # Buffett checklist, adjusted to the Korean market (a 15% ROE bar would fail almost everyone).
@@ -75,7 +75,7 @@ VALUE_SCORE_RULES = {
     "버핏 체크": (
         f"필수 3개(흑자: 5년 연속 흑자 · 현금: 오너어닝 양수 5년 중 4년↑ · 업종: 경기민감 아님) 모두 + "
         f"선택 3개(ROE {CHECK_ROE:g}% 이상인 해 5년 중 4년↑ · 저부채: 부채비율 {CHECK_MAX_DEBT:g}% 미만 · "
-        f"마진: 5년 평균 영업이익률 {CHECK_MARGIN:g}%↑이고 적자 연도 없음=해자) 중 {MIN_OPTIONAL_CHECKS}개 이상"
+        f"마진: 5년 평균 영업이익률 {CHECK_MARGIN:g}%↑이고 영업적자 연도 없음=해자) 중 {MIN_OPTIONAL_CHECKS}개 이상"
     ),
     "경기민감 업종": ", ".join(f"{name}({code})" for code, name in CYCLICAL_INDUSTRIES.items()),
     "금융업": (
