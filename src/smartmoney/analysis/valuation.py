@@ -27,7 +27,7 @@ UNJUDGED_SCORE = 50.0
 # Buffett checklist, adjusted to the Korean market (a 15% ROE bar would fail almost everyone).
 CHECK_ROE = 10.0  # %, ROE bar that must hold in most years
 CHECK_MAX_DEBT = 100.0  # %, 부채총계 ÷ 자본총계
-CHECK_MARGIN = 10.0  # %, 5-year average operating margin (pricing power / moat)
+CHECK_MARGIN = 7.0  # %, 5-year average operating margin (pricing power / moat); KOSDAQ averages 5–6%
 REQUIRED_CHECKS = ("흑자", "현금", "업종")  # every one must pass
 OPTIONAL_CHECKS = ("ROE", "저부채", "마진")
 MIN_OPTIONAL_CHECKS = 2  # of OPTIONAL_CHECKS
