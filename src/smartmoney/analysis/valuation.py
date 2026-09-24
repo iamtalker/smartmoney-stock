@@ -21,7 +21,9 @@ GAP_RANGE = (-50.0, 100.0)  # clamp for 상승여력 (%) inside the value score
 # 상승여력 (%) applied when the Buffett bar is failed — both sit below any expensive good company (50).
 STRUCTURAL_PENALTY_GAP = -75.0  # losses, negative owner earnings, no usable PER → at most 25
 CONDITIONAL_PENALTY_GAP = -60.0  # cyclical industry, weak checklist, one-off/data warnings → at most 40
-GROWTH_RANGE = (-50.0, 50.0)  # clamp for operating income growth (%) inside the value score
+# Clamp for operating income growth (%) inside the value score. Narrower than the 상승여력 clamp so
+# one half-year comparison cannot move the value axis as much as the valuation itself.
+GROWTH_RANGE = (-20.0, 20.0)
 # Value score when the method cannot judge (financials, too little cash-flow history). "If in doubt,
 # don't": an unjudged stock should not outrank one that passed the checklist, so it sits at the
 # floor of the scored range (an expensive good company) rather than at 100.
@@ -182,7 +184,9 @@ def owner_earnings(
         maintenance = min(purchases, depreciation)
     elif ppe_to_sales is not None and revenue and prior_revenue and revenue > prior_revenue:
         maintenance = max(purchases - ppe_to_sales * (revenue - prior_revenue), 0.0)
-    return cfo - maintenance - (data.get("lease") or 0)
+    # K-IFRS lets a company report interest paid under financing; that leaves operating cash flow
+    # too high by the interest bill, so take it off to match companies reporting it as operating.
+    return cfo - maintenance - (data.get("lease") or 0) - (data.get("interest_financing") or 0)
 
 
 def buffett_assessment(

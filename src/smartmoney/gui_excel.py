@@ -260,10 +260,14 @@ def write_analysis_report(
             "제외 종목(재무 자료 없음)": ", ".join(excluded["종목명"]) or "없음",
             "제외 기준": "우선주·신규상장 등 OpenDART 재무제표가 없는 종목은 본질 통과·탈락·가치평가 시트에서 제외 (수급 전체 분석 시트에는 남김)",
             "본질 통과 시트": (
-                "버핏 체크(필수 3개 + 선택 2개)를 통과하고 판단불가·주의·오너어닝 마이너스가 아닌 종목만 최종점수로 순위. "
-                "원리: 기업이 실제로 돈을 버는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
+                "버핏 체크(필수 3개 + 선택 2개)를 통과하고 판단불가·주의·오너어닝 마이너스가 아니며 "
+                "상승여력 > 0(내재가치보다 싸게 거래)인 종목만 최종점수로 순위. "
+                "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
-            "본질 탈락(참고) 시트": "나머지 종목(적자·경기민감·체크 미달·금융업·자료 부족)을 수급순위 순으로, 탈락 이유와 함께 표시. 최종점수 없음",
+            "본질 탈락(참고) 시트": (
+                "나머지 종목(우량하지만 비쌈·적자·경기민감·체크 미달·금융업·자료 부족)을 수급순위 순으로, "
+                "탈락 이유와 함께 표시. 최종점수 없음"
+            ),
         }
         combined = ranked.head(80)[["종목명", "종목코드", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
@@ -275,9 +279,11 @@ def write_analysis_report(
         combined["수급백분위"] = combined["수급가격점수"].rank(pct=True) * 100
         flow_group = [*flow_columns[:2], "수급백분위", *flow_columns[2:]]
 
-        # The business comes first: only companies that pass the Buffett gate are ranked at all.
-        # Smart-money buying confirms a good business; it cannot make up for a failing one.
-        passed = combined["가치점수 근거"].str.startswith("버핏 상승여력")
+        # The business comes first: only good companies trading below intrinsic value are ranked at
+        # all. Smart-money buying confirms such a stock; it cannot make up for a failing or dear one.
+        quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
+        cheap = combined["상승여력(%)"] > 0
+        passed = quality & cheap
         survivors = combined.loc[passed].copy()
         survivors["최종점수"] = survivors["수급백분위"] * survivors["가치점수"] / 100
         survivors = survivors.sort_values(["최종점수", "수급순위"], ascending=[False, True])
@@ -293,6 +299,13 @@ def write_analysis_report(
             .str.replace(r"^기준 미달 감점 — ", "", regex=True)
             .str.replace(r"\(상승여력 [-\d.]+% 적용\)", "", regex=True)
             .str.replace(r",? ?[—-]? ?보수적 중립\([\d.]+\)\.?", "", regex=True)
+        )
+        dear = quality.loc[dropped.index]
+        dropped.loc[dear, "탈락 이유"] = (
+            "우량하지만 비쌈 — 상승여력 "
+            + dropped.loc[dear, "상승여력(%)"].round(0).astype(int).astype(str)
+            + "%"
+            + dropped.loc[dear, "가치점수 근거"].str.extract(r"( · 급성장주.*)$")[0].fillna("")
         )
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
         groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
