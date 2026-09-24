@@ -14,6 +14,9 @@ MISMATCH_RATIO = 2.0  # price/EPS vs market-cap/net-income PER gap that suggests
 
 DISCOUNT_RATE = 10.0  # %, Buffett-style hurdle rate for intrinsic value
 LONG_TERM_GROWTH = 3.0  # %, conservative perpetual growth of owner earnings
+# Stress case shown beside the base case: still positive here means cheap under harsher assumptions.
+STRESS_DISCOUNT_RATE = 11.0
+STRESS_GROWTH = 2.0
 GAP_RANGE = (-50.0, 100.0)  # clamp for 상승여력 (%) inside the value score
 # 상승여력 (%) applied when the Buffett bar is failed — both sit below any expensive good company (50).
 STRUCTURAL_PENALTY_GAP = -75.0  # losses, negative owner earnings, no usable PER → at most 25
@@ -59,6 +62,10 @@ VALUE_SCORE_RULES = {
         f"{LONG_TERM_GROWTH:g}%), 적정주가 = 현재가 × 내재가치 ÷ 시가총액"
     ),
     "상승여력": "내재가치 ÷ 시가총액 − 1 (%) — 현재가가 적정주가보다 낮을수록 큼",
+    "보수적 상승여력": (
+        f"할인율 {STRESS_DISCOUNT_RATE:g}%·성장률 {STRESS_GROWTH:g}%로 다시 계산한 상승여력(참고용, 점수에 안 씀). "
+        "이 값도 양수면 가정을 바꿔도 싼 종목"
+    ),
     "급성장주 표시": (
         f"최근 사업연도 순이익이 5년 평균의 {FAST_GROWTH_RATIO:g}배를 넘으면 `가치점수 근거`에 표시 — "
         "5년 평균 기반 상승여력이 현재 이익 수준을 과소평가할 수 있음 (점수에는 영향 없음)"
@@ -196,6 +203,7 @@ def buffett_assessment(
         "버핏 체크": "",
         "적정주가(원)": None,
         "상승여력(%)": None,
+        "보수적 상승여력(%)": None,
         "오너어닝(5년 평균, 억원)": None,
         "5년 평균 ROE(%)": None,
         "5년 평균 영업이익률(%)": None,
@@ -279,10 +287,14 @@ def buffett_assessment(
         result["오너어닝(5년 평균, 억원)"] = average / 1e8
         result["_owner_earnings"] = average
         if average > 0:
-            growth = LONG_TERM_GROWTH / 100
-            intrinsic = average * parent_share * (1 + growth) / (DISCOUNT_RATE / 100 - growth)
+            def intrinsic_value(rate: float, growth: float) -> float:
+                return average * parent_share * (1 + growth / 100) / (rate / 100 - growth / 100)
+
+            intrinsic = intrinsic_value(DISCOUNT_RATE, LONG_TERM_GROWTH)
             result["적정주가(원)"] = close * intrinsic / market_cap
             result["상승여력(%)"] = (intrinsic / market_cap - 1) * 100
+            stressed = intrinsic_value(STRESS_DISCOUNT_RATE, STRESS_GROWTH)
+            result["보수적 상승여력(%)"] = (stressed / market_cap - 1) * 100
     return result
 
 
