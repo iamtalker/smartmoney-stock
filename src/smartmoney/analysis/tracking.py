@@ -19,6 +19,7 @@ HISTORY_COLUMNS = [
     "수급가격점수", "가치점수", "최종점수", "상승여력(%)",
 ]
 GROUP_PICKS = "본질 통과"
+GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
 INDEX_BY_MARKET = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
@@ -33,12 +34,19 @@ def _day(value: object) -> date | None:
 
 
 def record_picks(
-    history_path: Path, picks: pd.DataFrame, supply_ranked: pd.DataFrame, as_of: str, months: int
+    history_path: Path,
+    picks: pd.DataFrame,
+    dropped: pd.DataFrame,
+    supply_ranked: pd.DataFrame,
+    as_of: str,
+    months: int,
 ) -> None:
-    """Append this run's picks and the supply-only comparison group.
+    """Append this run's picks and two comparison groups.
 
-    Groups carry the supply period, so 1·3·6-month runs on the same day are kept apart and can be
-    compared later; rerunning the same period on the same 기준일 replaces that run's rows.
+    The dropped candidates share the picks' supply universe, so picks vs dropped isolates what the
+    value gate adds; the supply-only top 10 shows what ranking by supply alone would have chosen.
+    Groups carry the supply period, so 1·3·6-month runs on the same day are kept apart; rerunning
+    the same period on the same 기준일 replaces that run's rows.
     """
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -65,6 +73,7 @@ def record_picks(
     period = f" ({months}개월)"
     new = pd.concat([
         rows(picks, GROUP_PICKS + period, "최종순위"),
+        rows(dropped, GROUP_DROPPED + period, "수급순위"),
         rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),
     ], ignore_index=True)
     history_path.parent.mkdir(parents=True, exist_ok=True)

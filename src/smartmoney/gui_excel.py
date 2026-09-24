@@ -22,7 +22,9 @@ from smartmoney.analysis.opendart import (
 )
 
 
-CATEGORIES = ("외국인", "기관", "연기금", "개인")
+# The KRX 기관 file is 기관합계, which already includes 연기금 (user confirmed 2026-09-25), so no
+# separate 연기금 file is read.
+CATEGORIES = ("외국인", "기관", "개인")
 REQUIRED_COLUMNS = (
     "종목코드",
     "종목명",
@@ -81,14 +83,12 @@ def combine_files(files: dict[str, Path]) -> pd.DataFrame:
     selected = pivot.loc[
         (pivot["외국인"] > 0)
         & (pivot["기관"] > 0)
-        & (pivot["연기금"] > 0)
         & (pivot["개인"] < 0)
     ].copy()
     selected["개인(부호반전)"] = -selected["개인"]
     selected["총합계(스마트머니우위)"] = (
         selected["외국인"]
         + selected["기관"]
-        + selected["연기금"]
         + selected["개인(부호반전)"]
     )
     selected = selected.rename(columns={"개인": "개인(순매수원금)"})
@@ -97,7 +97,6 @@ def combine_files(files: dict[str, Path]) -> pd.DataFrame:
             "종목명",
             "외국인",
             "기관",
-            "연기금",
             "개인(순매수원금)",
             "개인(부호반전)",
             "총합계(스마트머니우위)",
@@ -322,7 +321,7 @@ def write_analysis_report(
             supply_only = combined.sort_values("수급순위")
             try:
                 if as_of:
-                    record_picks(history_path, survivors, supply_only, as_of, months)
+                    record_picks(history_path, survivors, dropped, supply_only, as_of, months)
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
                 tracked = None
@@ -334,7 +333,7 @@ def write_analysis_report(
                 metadata = {
                     **metadata,
                     "성과 추적": (
-                        f"매 실행의 본질 통과 종목과 비교군(수급만 상위 10)을 {history_path.name}에 기록하고, "
+                        f"매 실행의 본질 통과 종목과 비교군 2개(본질 탈락 종목 전체, 수급만 상위 10)를 {history_path.name}에 기록하고, "
                         "기준일 종가 대비 현재 종가 수익률과 같은 시장 지수(코스피·코스닥) 대비 초과수익률을 계산. "
                         "액면분할·병합이 있으면 수익률이 왜곡될 수 있음"
                     ),
@@ -386,7 +385,7 @@ class App:
 
         ttk.Label(
             body,
-            text="합산 조건은 기존 EXE와 동일합니다. 기관·연기금 중복 여부와 수급 파일의 조회 기간은 아직 확인되지 않았으므로 결과 보고서에 표시합니다.",
+            text="기관 파일은 KRX '기관합계'(연기금 포함)로 받으세요. 외국인·기관합계 순매수, 개인 순매도 종목을 고릅니다. 3개 파일의 조회 기간과 아래 주가 변동 기준을 같게 맞추세요.",
             wraplength=670,
         ).pack(anchor="w", pady=(14, 10))
         period_row = ttk.Frame(body)
@@ -494,8 +493,13 @@ class App:
                 skipped = "OpenDART 인증키가 없어 가치평가를 생략했습니다."
             else:
                 try:
-                    stocks = filtered_stocks_with_codes(files)
-                    self.events.put(("status", f"수급 필터 종목 {len(stocks):,}개의 재무를 조회하는 중..."))
+                    # Only the supply top 80 reach the result sheets, so only they need statements.
+                    top_codes = set(scores.head(80)["종목코드"].astype(str).str.zfill(6))
+                    stocks = [
+                        stock for stock in filtered_stocks_with_codes(files)
+                        if str(stock["종목코드"]).zfill(6) in top_codes
+                    ]
+                    self.events.put(("status", f"수급 상위 종목 {len(stocks):,}개의 재무를 조회하는 중..."))
                     rows, dart_errors, dart_metadata = fetch_per_batch(
                         stocks,
                         api_key,
