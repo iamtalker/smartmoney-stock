@@ -18,6 +18,8 @@ from .price import BASE_URL as PRICE_BASE_URL, _get_json as _get_price_json
 from .valuation import (
     LABEL_RULES,
     VALUE_SCORE_RULES,
+    buffett_assessment,
+    is_financial,
     operating_growth,
     value_label,
     value_score,
@@ -443,6 +445,95 @@ def _operating_income_items(rows: list[dict]) -> list[dict]:
     )
 
 
+def _revenue_items(rows: list[dict]) -> list[dict]:
+    return _flow_items(rows, {"ifrs-full_Revenue"}, {"매출액", "수익(매출액)", "영업수익", "매출"})
+
+
+def _cash_flow_item(rows: list[dict], account_ids: set[str], names: set[str]) -> dict | None:
+    for item in rows:
+        if item.get("sj_div") == "CF" and (
+            str(item.get("account_id", "")) in account_ids or _account_name(item) in names
+        ):
+            return item
+    return None
+
+
+CFO_ACCOUNT = (
+    {"ifrs-full_CashFlowsFromUsedInOperatingActivities"},
+    {"영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동순현금흐름"},
+)
+PPE_PURCHASE = (
+    {"ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+     "ifrs-full_PurchaseOfPropertyPlantAndEquipment"},
+    {"유형자산의취득", "유형자산취득"},
+)
+INTANGIBLE_PURCHASE = (
+    {"ifrs-full_PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities",
+     "ifrs-full_PurchaseOfIntangibleAssets"},
+    {"무형자산의취득", "무형자산취득"},
+)
+DEPRECIATION = (
+    {"ifrs-full_AdjustmentsForDepreciationExpense", "ifrs-full_AdjustmentsForDepreciationAndAmortisationExpense",
+     "dart_AdjustmentsForDepreciationExpense"},
+    {"감가상각비", "유형자산감가상각비", "감가상각비및무형자산상각비", "감가상각비와무형자산상각비"},
+)
+AMORTISATION = (
+    {"ifrs-full_AdjustmentsForAmortisationExpense", "dart_AdjustmentsForAmortisationExpense"},
+    {"무형자산상각비"},
+)
+LEASE_REPAYMENT = (
+    {"ifrs-full_PaymentsOfLeaseLiabilitiesClassifiedAsFinancingActivities",
+     "ifrs-full_PaymentsOfLeaseLiabilities"},
+    {"리스부채의상환", "리스부채상환", "리스부채의감소", "리스료의지급"},
+)
+ANNUAL_FIELDS = ("thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount")
+
+
+def _annual_series(rows: list[dict], fiscal_year: int) -> dict[int, dict[str, float | None]]:
+    """The three fiscal years an annual report carries, keyed by year."""
+    def first(items: list[dict]) -> dict | None:
+        return items[0] if items else None
+
+    lines = {
+        "net_income": first(_net_income_items(rows)),
+        "operating_income": first(_operating_income_items(rows)),
+        "revenue": first(_revenue_items(rows)),
+        "equity": _balance_item(rows, "ifrs-full_Equity", "자본총계"),
+        "ppe": _balance_item(rows, "ifrs-full_PropertyPlantAndEquipment", "유형자산"),
+        "cfo": _cash_flow_item(rows, *CFO_ACCOUNT),
+    }
+    purchase_lines = [_cash_flow_item(rows, *PPE_PURCHASE), _cash_flow_item(rows, *INTANGIBLE_PURCHASE)]
+    depreciation_lines = [_cash_flow_item(rows, *DEPRECIATION), _cash_flow_item(rows, *AMORTISATION)]
+    lease = _cash_flow_item(rows, *LEASE_REPAYMENT)
+
+    def magnitude(items: list[dict | None], field: str) -> float | None:
+        # Outflows and add-backs are signed inconsistently across filers, so use magnitudes.
+        found = [_number(item.get(field)) for item in items if item]
+        found = [abs(value) for value in found if value is not None]
+        return sum(found) if found else None
+
+    series: dict[int, dict[str, float | None]] = {}
+    for offset, field in enumerate(ANNUAL_FIELDS):
+        values = {key: _number(item.get(field)) if item else None for key, item in lines.items()}
+        values["purchases"] = magnitude(purchase_lines, field)
+        values["depreciation"] = magnitude(depreciation_lines, field)
+        values["lease"] = magnitude([lease], field)
+        if any(value is not None for value in values.values()):
+            series[fiscal_year - offset] = values
+    return series
+
+
+def _industry_code(api_key: str, corp_code: str, cache: dict[str, str]) -> str:
+    """KSIC industry code from OpenDART company info, cached across runs."""
+    if corp_code not in cache:
+        result = _request(f"{BASE_URL}/company.json?{urlencode({'crtfc_key': api_key, 'corp_code': corp_code})}")
+        assert isinstance(result, dict)
+        if result.get("status") != "000":
+            return ""
+        cache[corp_code] = str(result.get("induty_code", ""))
+    return cache[corp_code]
+
+
 def _balance_item(rows: list[dict], account_id: str, name: str) -> dict | None:
     for item in rows:
         if item.get("sj_div") == "BS" and (
@@ -616,6 +707,12 @@ def fetch_per_batch(
     labels = {key: f"{context_year}년 {REPORT_NAMES[code]}" for context_year, code, key in contexts}
     labels["prior"] = f"{year - 1}년 {REPORT_NAMES[report_code]}"
     latest_key = contexts[-1][2]
+    annual_year = contexts[0][0]
+    industry_path = cache_path.parent / "company_industry.json"
+    try:
+        industry_cache: dict[str, str] = json.loads(industry_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        industry_cache = {}
 
     output_rows: list[dict] = []
     errors: list[dict[str, str]] = []
@@ -639,6 +736,15 @@ def fetch_per_batch(
             "순이익(TTM, 억원)": None,
             "영업이익(TTM, 억원)": None,
             "영업이익 증가율(%)": None,
+            "가치점수": None,
+            "적정주가(원)": None,
+            "괴리율(%)": None,
+            "버핏 체크": "",
+            "오너어닝(5년 평균, 억원)": None,
+            "5년 평균 ROE(%)": None,
+            "5년 평균 영업이익률(%)": None,
+            "부채비율(%)": None,
+            "업종코드": "",
             "EPS 기준": ttm_formula,
             "사업연도": year,
             "보고서코드": report_code,
@@ -648,6 +754,8 @@ def fetch_per_batch(
         notes: list[str] = []
         negative_equity = False
         parent_income: float | None = None
+        net_income_ttm: float | None = None
+        checks = 0
 
         def note(message: str) -> None:
             notes.append(message)
@@ -691,7 +799,7 @@ def fetch_per_batch(
                     note(str(exc))
 
                 try:
-                    net_income = ttm(_net_income_items, "당기순이익")
+                    net_income = net_income_ttm = ttm(_net_income_items, "당기순이익")
                     row["순이익(TTM, 억원)"] = net_income / 1e8
                     # Market-cap PER cross-check needs the controlling shareholders' share.
                     try:
@@ -731,6 +839,37 @@ def fetch_per_batch(
                     negative_equity = True
                 elif book is not None and market_cap:
                     row["PBR(배)"] = market_cap / book
+
+                # Buffett view: five fiscal years from this and the two-years-earlier annual report.
+                industry = _industry_code(api_key.strip(), corp["corp_code"], industry_cache)
+                row["업종코드"] = industry
+                years: dict[int, dict[str, float | None]] = {}
+                if not is_financial(industry):
+                    try:
+                        older = _fetch_statement_rows(
+                            api_key.strip(), corp["corp_code"], annual_year - 2, "11011", fs_div
+                        )
+                        years.update(_annual_series(older, annual_year - 2))
+                    except _NoStatement:
+                        pass
+                    years.update(_annual_series(statements["annual"], annual_year))
+                liabilities = _balance_item(latest, "ifrs-full_Liabilities", "부채총계")
+                debt = _number(liabilities.get("thstrm_amount")) if liabilities else None
+                total_equity = _balance_item(latest, "ifrs-full_Equity", "자본총계")
+                equity_now = _number(total_equity.get("thstrm_amount")) if total_equity else None
+                parent_share = 1.0
+                if parent_income and net_income_ttm and parent_income > 0 and net_income_ttm > 0:
+                    parent_share = min(parent_income / net_income_ttm, 1.0)
+                buffett = buffett_assessment(
+                    years,
+                    industry_code=industry,
+                    debt_ratio=debt / equity_now * 100 if debt is not None and equity_now and equity_now > 0 else None,
+                    parent_share=parent_share,
+                    market_cap=market_cap,
+                    close=quote["close"] if quote else None,
+                )
+                checks = buffett.pop("_checks")
+                row.update(buffett)
             except Exception as exc:
                 note(str(exc))
 
@@ -742,13 +881,14 @@ def fetch_per_batch(
         )
         row["주의 신호"] = ", ".join(signals)
         row["가치 판단"] = value_label(row, signals)
-        row.update(value_score(row))
+        row["가치점수"] = value_score(row, checks)
         if notes:
             row["상태"] = "; ".join(notes)
         output_rows.append(row)
         if progress:
             progress(index, len(stocks), stock["종목명"])
 
+    industry_path.write_text(json.dumps(industry_cache, ensure_ascii=False), encoding="utf-8")
     metadata = {
         "조회 대상 종목 수": str(len(stocks)),
         "사업연도": str(year),
