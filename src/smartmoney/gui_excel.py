@@ -276,18 +276,19 @@ def write_analysis_report(
     label = f"기준{as_of:%Y%m%d}_" if as_of is not None else ""
     output = output_dir / f"스마트머니_분석_{label}{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
-    flow_columns = ["수급순위", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
+    flow_columns = ["수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
     all_ranked = scores.copy()
-    all_ranked.insert(0, "수급순위", range(1, len(all_ranked) + 1))
     ranked = eligible_scores(scores).copy()
+    # Kept for sorting and the performance record only; the sheets show 수급가격점수 itself,
+    # since a rank beside the score it was taken from only confused the reader.
     ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
     small_caps = len(scores) - len(ranked)
     metadata = {
         **metadata,
         "시가총액 하한": (
             f"{MIN_MARKET_CAP / 1e8:,.0f}억 원 미만 {small_caps}개를 평가 전에 제외 "
-            "(수급순위는 제외 후 기준, 수급 전체 분석 시트에는 전 종목 유지)"
+            "(수급 전체 분석 시트에는 전 종목 유지)"
         ),
     }
     sheets: dict[str, tuple[pd.DataFrame, list[tuple[str, list[str]]] | None]] = {}
@@ -308,11 +309,11 @@ def write_analysis_report(
                 "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
             "본질 탈락(참고) 시트": (
-                "나머지 종목(우량하지만 비쌈·적자·경기민감·체크 미달·금융업·자료 부족)을 수급순위 순으로, "
+                "나머지 종목(우량하지만 비쌈·적자·경기민감·체크 미달·금융업·자료 부족)을 수급가격점수 높은 순으로, "
                 "탈락 이유와 함께 표시. 최종점수 없음"
             ),
         }
-        combined = ranked[["종목명", "종목코드", *flow_columns]]
+        combined = ranked[["종목명", "종목코드", "수급순위", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
@@ -320,7 +321,7 @@ def write_analysis_report(
         # Raw supply scores spread ~230× (13–3,000) and would drown out the value score, so supply
         # becomes a percentile among all candidates. The value score keeps its own scale (100 = neutral).
         combined["수급백분위"] = combined["수급가격점수"].rank(pct=True) * 100
-        flow_group = [*flow_columns[:2], "수급백분위", *flow_columns[2:]]
+        flow_group = [flow_columns[0], "수급백분위", *flow_columns[1:]]
 
         # The business comes first: only good companies trading below intrinsic value are ranked at
         # all. Smart-money buying confirms such a stock; it cannot make up for a failing or dear one.
@@ -353,7 +354,7 @@ def write_analysis_report(
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
         groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
         sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_group, *dropped_value]], groups)
-        excluded_list = dropped[["수급순위", "종목명", "종목코드", "상승여력(%)", "탈락 이유"]].rename(
+        excluded_list = dropped[["종목명", "종목코드", "수급가격점수", "상승여력(%)", "탈락 이유"]].rename(
             columns={"탈락 이유": "제외 이유"}
         )
 
@@ -380,7 +381,7 @@ def write_analysis_report(
                     ),
                 }
     else:
-        sheets["수급 후보"] = (ranked, None)
+        sheets["수급 후보"] = (ranked.drop(columns="수급순위"), None)
     sheets["수급 전체 분석"] = (all_ranked, None)
     if valuation is not None:
         groups = [("종목", ["종목코드", "종목명"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
@@ -405,7 +406,7 @@ def _append_excluded(sheet, excluded: pd.DataFrame, small_caps: int) -> None:
         row=start,
         column=1,
         value=(
-            f"제외된 종목 {len(excluded)}개 — 수급순위 순 (자세한 지표는 '본질 탈락(참고)' 시트). "
+            f"제외된 종목 {len(excluded)}개 — 수급가격점수 높은 순 (자세한 지표는 '본질 탈락(참고)' 시트). "
             f"이와 별도로 시가총액 {MIN_MARKET_CAP / 1e8:,.0f}억 원 미만 {small_caps}개는 후보 선정 전에 제외"
         ),
     )
@@ -420,6 +421,8 @@ def _append_excluded(sheet, excluded: pd.DataFrame, small_caps: int) -> None:
             cell = sheet.cell(row=start + row_offset, column=offset, value=None if pd.isna(value) else value)
             if excluded.columns[offset - 1] == "상승여력(%)":
                 cell.number_format = "0.0"
+            elif excluded.columns[offset - 1] == "수급가격점수":
+                cell.number_format = NUMBER_FORMATS["수급가격점수"]
 
 
 class App:
