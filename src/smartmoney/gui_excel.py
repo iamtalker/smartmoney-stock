@@ -34,6 +34,18 @@ MIN_MARKET_CAP = 1_000 * 1e8
 def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
     """Supply scores for stocks at or above the market-cap floor, still in supply order."""
     return scores.loc[scores["시가총액(원)"] >= MIN_MARKET_CAP]
+
+
+def past_prices(scores: pd.DataFrame, as_of) -> dict[str, dict]:
+    """The 기준일 close and market cap from the price analysis, for valuing stocks on that day."""
+    return {
+        str(row["종목코드"]).zfill(6): {
+            "close": float(row["현재종가(원)"]),
+            "market_cap": float(row["시가총액(원)"]),
+            "as_of": f"{as_of:%Y-%m-%d}",
+        }
+        for _, row in scores.iterrows()
+    }
 REQUIRED_COLUMNS = (
     "종목코드",
     "종목명",
@@ -249,6 +261,7 @@ def write_analysis_report(
     months: int,
     output_dir: Path,
     history_path: Path | None = None,
+    as_of=None,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
 
@@ -256,7 +269,8 @@ def write_analysis_report(
     record and every past record is priced against the market in the 성과 sheets.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    output = output_dir / f"스마트머니_분석_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    label = f"기준{as_of:%Y%m%d}_" if as_of is not None else ""
+    output = output_dir / f"스마트머니_분석_{label}{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
     flow_columns = ["수급순위", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
@@ -449,6 +463,10 @@ class App:
             width=6,
         ).pack(side="left", padx=8)
         ttk.Label(period_row, text="개월").pack(side="left")
+        ttk.Label(period_row, text="     분석 기준일:").pack(side="left")
+        self.as_of = tk.StringVar(value="")
+        ttk.Entry(period_row, textvariable=self.as_of, width=12).pack(side="left", padx=8)
+        ttk.Label(period_row, text="비우면 최신 · 과거 검증은 예: 2026-08-25 (KRX 파일도 그날까지 기간으로)").pack(side="left")
 
         dart = ttk.LabelFrame(body, text="OpenDART 가치평가 — 인증키가 없으면 수급 분석만 저장", padding=10)
         dart.pack(fill="x", pady=(4, 12))
@@ -501,8 +519,22 @@ class App:
 
     def run(self) -> None:
         api_key = self.dart_key.get().strip()
+        as_of = None
+        if self.as_of.get().strip():
+            try:
+                as_of = datetime.strptime(self.as_of.get().strip(), "%Y-%m-%d").date()
+            except ValueError:
+                messagebox.showerror("기준일 오류", "분석 기준일은 2026-08-25처럼 입력하거나 비워두세요.")
+                return
+            if as_of >= datetime.now().date():
+                messagebox.showerror("기준일 오류", "과거 시점 분석은 오늘 이전 날짜만 가능합니다. 최신 분석은 비워두세요.")
+                return
         year, report_code = 0, ""
-        if api_key:
+        if api_key and as_of is not None:
+            # A past-date run may only use statements already filed by then, whatever the screen shows.
+            report_year, report_name = latest_report_default(datetime.combine(as_of, datetime.min.time()))
+            year, report_code = report_year, REPORT_CODES[report_name]
+        elif api_key:
             try:
                 year = int(self.dart_year.get().strip())
                 report_code = REPORT_CODES[self.dart_report_name.get()]
@@ -514,11 +546,13 @@ class App:
         self.status.set("파일을 읽고 합산하는 중...")
         threading.Thread(
             target=self.analyze,
-            args=(files, int(self.period.get()), api_key, year, report_code),
+            args=(files, int(self.period.get()), api_key, year, report_code, as_of),
             daemon=True,
         ).start()
 
-    def analyze(self, files: dict[str, Path], months: int, api_key: str, year: int, report_code: str) -> None:
+    def analyze(
+        self, files: dict[str, Path], months: int, api_key: str, year: int, report_code: str, as_of=None
+    ) -> None:
         try:
             output_dir = Path.cwd() / "output"
             merged = combine_files(files)
@@ -529,7 +563,13 @@ class App:
                 merged,
                 months,
                 progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
+                as_of=as_of,
             )
+            if as_of is not None:
+                metadata["분석 기준일"] = (
+                    f"{as_of:%Y-%m-%d} 과거 시점 분석 — 가격·시가총액·주가변동률은 그날 종가, 재무는 그날 이미 제출 기한이 지난 "
+                    f"보고서({year}년 {report_code})만 사용. 수급 파일도 그날까지의 기간으로 받아야 함"
+                )
             errors = [
                 {"종목코드": "", "종목명": error["종목명"], "분류": "가격", "오류": error["오류"]}
                 for error in price_errors.to_dict("records")
@@ -558,6 +598,7 @@ class App:
                         progress=lambda current, total, name: self.events.put(
                             ("dart_progress", current, total, name)
                         ),
+                        prices=past_prices(scores, as_of) if as_of is not None else None,
                     )
                     save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
                     valuation = pd.DataFrame(rows)
@@ -574,6 +615,7 @@ class App:
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, output_dir,
                 history_path=output_dir / "history" / "추천기록.csv",
+                as_of=as_of,
             )
             self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
         except Exception as exc:

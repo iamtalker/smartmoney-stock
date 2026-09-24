@@ -677,8 +677,13 @@ def fetch_per_batch(
     report_code: str,
     cache_path: Path,
     progress=None,
+    prices: dict[str, dict] | None = None,
 ) -> tuple[list[dict], list[dict[str, str]], dict[str, str]]:
-    """Return a compact one-row-per-stock EPS TTM, PER, ROE and ROA workbook dataset."""
+    """Return a compact one-row-per-stock EPS TTM, PER, ROE and ROA workbook dataset.
+
+    prices (code → {"close", "market_cap", "as_of"}) replaces the latest quotes, so a past-date
+    run values every stock at that day's price.
+    """
     if not api_key.strip():
         raise ValueError("OpenDART 인증키를 입력하세요.")
     if report_code not in REPORT_CODES.values():
@@ -700,6 +705,8 @@ def fetch_per_batch(
                 "market_cap": market_cap,
                 "as_of": str(quotes.get("as_of_iso") or quotes.get("as_of") or ""),
             }
+    if prices is not None:
+        quote_by_code = {str(code).zfill(6): quote for code, quote in prices.items()}
 
     if report_code == "11011":
         contexts = [(year, report_code, "annual")]
@@ -905,7 +912,10 @@ def fetch_per_batch(
         "보고서코드": report_code,
         "재무 기준": "OpenDART 전체 재무제표 API (연결 우선, 연결이 없으면 별도)",
         "주가 출처": "한국주식데이터 공개 자료",
-        "주가 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
+        "주가 기준일": (
+            next(iter(quote_by_code.values()), {}).get("as_of", "확인 불가") if prices is not None
+            else str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가")
+        ),
         "EPS 계산식": ttm_formula,
         "PER 계산식": "현재 종가 ÷ EPS_TTM (EPS_TTM > 0인 경우)",
         "ROE 계산식": "당기순이익(TTM) ÷ 평균 자본총계 × 100 — OpenDART M211550과 같은 정의, 기간만 최근 12개월",

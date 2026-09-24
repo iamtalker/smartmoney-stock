@@ -38,7 +38,7 @@ def _parse_day(value: object) -> date:
     return datetime.fromisoformat(text).date()
 
 
-def _analyze_one(name: str, smart_money: float, stock: dict, months: int) -> dict:
+def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of: date | None = None) -> dict:
     code = str(stock["code"]).zfill(6)
     market_cap = float(stock["market_cap"])
     if market_cap <= 0:
@@ -52,6 +52,21 @@ def _analyze_one(name: str, smart_money: float, stock: dict, months: int) -> dic
     date_index = columns.index("date")
     close_index = columns.index("close")
     rows = sorted(rows, key=lambda row: _parse_day(row[date_index]))
+
+    if as_of is not None:
+        # Past-date run: only prices known on 기준일. Share counts before that day are not
+        # published, so market cap = that day's close × today's listed shares; a split or merger
+        # after 기준일 (a "break") would make that wrong, so such stocks are left out.
+        breaks = [_parse_day(day) for day in history.get("breaks") or []]
+        if any(day > as_of for day in breaks):
+            raise ValueError("기준일 이후 액면분할·병합 등이 있어 과거 시가총액을 계산할 수 없습니다.")
+        rows = [row for row in rows if _parse_day(row[date_index]) <= as_of]
+        if not rows:
+            raise ValueError("기준일 이전 종가가 없습니다.")
+        shares = float(stock.get("shares") or 0)
+        if shares <= 0:
+            raise ValueError("상장주식수 자료가 없어 과거 시가총액을 계산할 수 없습니다.")
+        market_cap = float(rows[-1][close_index]) * shares
 
     latest_row = rows[-1]
     latest_day = _parse_day(latest_row[date_index])
@@ -92,8 +107,12 @@ def analyze_prices(
     merged: pd.DataFrame,
     months: int,
     progress=None,
+    as_of: date | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, str]]:
-    """Score every merged candidate; return valid scores, errors, and metadata."""
+    """Score every merged candidate; return valid scores, errors, and metadata.
+
+    With as_of, prices, price change and market cap are all taken as of that past day.
+    """
     if months not in (1, 3, 6):
         raise ValueError("가격 분석 기간은 1, 3, 6개월 중 선택해야 합니다.")
 
@@ -108,7 +127,7 @@ def analyze_prices(
         code = item.get("종목코드") or item.get("code")
         market_cap = item.get("mrktTotAmt") or item.get("market_cap_krw")
         if name and code and market_cap is not None:
-            by_name[str(name)] = {"code": str(code), "market_cap": market_cap}
+            by_name[str(name)] = {"code": str(code), "market_cap": market_cap, "shares": item.get("lstgStCnt")}
 
     metadata = {
         "시가총액 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
@@ -127,6 +146,15 @@ def analyze_prices(
         "투입률 계산식": "스마트머니 우위 ÷ 시가총액 × 100",
         "생성 시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if as_of is not None:
+        metadata.update({
+            "시가총액 기준일": f"{as_of:%Y-%m-%d} (과거 시점 분석)",
+            "가격 데이터 기준일": f"{as_of:%Y-%m-%d} 이전 종가만 사용",
+            "과거 시가총액": (
+                "기준일 종가 × 현재 상장주식수 (과거 주식수 자료 없음). 기준일 이후 액면분할·병합이 있는 종목은 제외. "
+                "그사이 유상증자·감자가 있었다면 오차가 있음. 이후 상장폐지된 종목은 현재 시세에 없어 빠짐(생존 편향)"
+            ),
+        })
 
     targets: list[tuple[str, float, dict | None]] = []
     for _, row in merged.iterrows():
@@ -142,7 +170,7 @@ def analyze_prices(
             if stock is None:
                 errors.append({"종목명": name, "오류": "시가총액 데이터에서 종목을 찾을 수 없습니다."})
             else:
-                jobs[executor.submit(_analyze_one, name, amount, stock, months)] = name
+                jobs[executor.submit(_analyze_one, name, amount, stock, months, as_of)] = name
 
         complete = len(errors)
         total = len(targets)
