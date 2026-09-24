@@ -148,35 +148,6 @@ def latest_report_default(today: datetime) -> tuple[int, str]:
     return today.year - 1, "3분기"
 
 
-def write_report(
-    scores: pd.DataFrame,
-    errors: pd.DataFrame,
-    metadata: dict[str, str],
-    output_dir: Path,
-) -> Path:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output = output_dir / f"스마트머니우위_분석_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        scores.head(80).to_excel(writer, index=False, sheet_name="상위 80")
-        scores.to_excel(writer, index=False, sheet_name="전체 분석")
-        errors.to_excel(writer, index=False, sheet_name="조회 오류")
-        pd.DataFrame(metadata.items(), columns=["항목", "값"]).to_excel(
-            writer, index=False, sheet_name="데이터 기준"
-        )
-        for sheet in writer.sheets.values():
-            sheet.freeze_panes = "A2"
-            sheet.auto_filter.ref = sheet.dimensions
-            for column in sheet.columns:
-                letter = column[0].column_letter
-                width = max(len(str(cell.value or "")) for cell in column)
-                sheet.column_dimensions[letter].width = min(max(width + 2, 12), 45)
-            if sheet.title in {"상위 80", "전체 분석"}:
-                for row in sheet.iter_rows(min_row=2, min_col=3):
-                    for cell in row:
-                        cell.number_format = "#,##0.00" if cell.column in (5, 10, 11) else "#,##0"
-    return output
-
-
 VALUE_COLUMNS = [
     "가치 판단",
     "주의 신호",
@@ -214,6 +185,7 @@ NUMBER_FORMATS = {
     "투입률(%)": "0.000",
     "스마트머니우위(원)": "#,##0",
     "시가총액(원)": "#,##0",
+    "기준일종가(원)": "#,##0",
     "현재종가(원)": "#,##0",
     "PER(배)": "0.00",
     "PBR(배)": "0.00",
@@ -225,46 +197,52 @@ NUMBER_FORMATS = {
 }
 
 
-def write_valuation_report(
+def write_analysis_report(
     scores: pd.DataFrame,
-    valuation: pd.DataFrame,
+    valuation: pd.DataFrame | None,
     errors: list[dict],
     metadata: dict[str, str],
     months: int,
-    year: int,
-    report_code: str,
     output_dir: Path,
 ) -> Path:
-    """Write the smart-money top 80 joined with value metrics, plus the full valuation sheet."""
+    """Write the smart-money scores, joined with value metrics when a valuation ran."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    output = output_dir / f"스마트머니_가치평가_{year}_{report_code}_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    output = output_dir / f"스마트머니_분석_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
-    valuation = valuation.reindex(columns=VALUATION_SHEET_COLUMNS)
 
-    top = scores.head(80).copy()
-    top.insert(0, "수급순위", range(1, len(top) + 1))
-    combined = top[["수급순위", "종목명", "종목코드", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]].merge(
-        valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
-    )
-    combined["최종점수"] = combined["수급가격점수"] * combined["가치점수"] / 100
-    combined = combined[
-        ["최종점수", "수급순위", "종목명", "종목코드", "가치 판단", "주의 신호", "수급가격점수", "투입률(%)", change,
-         *VALUE_COLUMNS[2:], "스마트머니우위(원)", "시가총액(원)"]
-    ]
-    combined["가치 판단"] = combined["가치 판단"].fillna("판단불가")
-    # Stocks without a value score keep their smart-money order below the scored ones.
-    combined = combined.sort_values(["최종점수", "수급순위"], ascending=[False, True], na_position="last")
-
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        combined.to_excel(writer, index=False, sheet_name="수급+가치")
-        valuation.to_excel(writer, index=False, sheet_name="가치평가 전체")
-        pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"]).to_excel(
-            writer, index=False, sheet_name="조회 오류"
+    ranked = scores.copy()
+    ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
+    sheets: dict[str, pd.DataFrame] = {}
+    if valuation is not None:
+        valuation = valuation.reindex(columns=VALUATION_SHEET_COLUMNS)
+        combined = ranked.head(80)[
+            ["수급순위", "종목명", "종목코드", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
+        ].merge(valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left")
+        combined["최종점수"] = combined["수급가격점수"] * combined["가치점수"] / 100
+        combined = combined[
+            ["최종점수", "수급순위", "종목명", "종목코드", "가치 판단", "주의 신호", "수급가격점수", "투입률(%)", change,
+             *VALUE_COLUMNS[2:], "스마트머니우위(원)", "시가총액(원)"]
+        ]
+        combined["가치 판단"] = combined["가치 판단"].fillna("판단불가")
+        # Stocks without a value score keep their smart-money order below the scored ones.
+        sheets["수급+가치"] = combined.sort_values(
+            ["최종점수", "수급순위"], ascending=[False, True], na_position="last"
         )
-        pd.DataFrame(metadata.items(), columns=["항목", "값"]).to_excel(writer, index=False, sheet_name="조회 기준")
-        formats = {**NUMBER_FORMATS, change: "0.00"}
+    else:
+        sheets["수급 상위 80"] = ranked.head(80)
+    sheets["수급 전체 분석"] = ranked
+    if valuation is not None:
+        sheets["가치평가 전체"] = valuation
+    sheets["조회 오류"] = pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"])
+    sheets["조회 기준"] = pd.DataFrame(metadata.items(), columns=["항목", "값"])
+
+    frozen = {"수급+가치": "D2", "수급 상위 80": "C2", "수급 전체 분석": "C2", "가치평가 전체": "C2"}
+    formats = {**NUMBER_FORMATS, change: "0.00"}
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        for name, frame in sheets.items():
+            frame.to_excel(writer, index=False, sheet_name=name)
         for sheet in writer.sheets.values():
-            sheet.freeze_panes = "D2" if sheet.title == "수급+가치" else "C2" if sheet.title == "가치평가 전체" else "A2"
+            sheet.freeze_panes = frozen.get(sheet.title, "A2")
             sheet.auto_filter.ref = sheet.dimensions
             for cells in sheet.columns:
                 number_format = formats.get(cells[0].value)
@@ -291,7 +269,7 @@ class App:
         ttk.Label(body, text="스마트머니 주식 분석", font=("맑은 고딕", 16, "bold")).pack(anchor="w")
         ttk.Label(
             body,
-            text="직접 내려받은 투자자별 Excel 4개를 합친 뒤 시총·주가눌림을 분석합니다. KRX에는 접속하지 않으며, 가격 데이터는 aikstockdata.com 공개 자료를 이용합니다.",
+            text="직접 내려받은 투자자별 Excel 4개를 합친 뒤 시총·주가눌림을 분석하고, OpenDART 재무로 가치평가를 붙입니다. KRX에는 접속하지 않으며, 가격 데이터는 aikstockdata.com 공개 자료를 이용합니다.",
             wraplength=670,
         ).pack(anchor="w", pady=(5, 16))
 
@@ -322,15 +300,9 @@ class App:
             width=6,
         ).pack(side="left", padx=8)
         ttk.Label(period_row, text="개월").pack(side="left")
-        self.status = tk.StringVar(value="준비됨")
-        ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(0, 8))
-        self.bar = ttk.Progressbar(body, mode="determinate")
-        self.bar.pack(fill="x", pady=(0, 10))
-        self.run_button = ttk.Button(body, text="합치기 + 가격 분석", command=self.run)
-        self.run_button.pack(fill="x")
 
-        dart = ttk.LabelFrame(body, text="수급 + OpenDART 가치평가 — 현재 필터 통과 종목", padding=10)
-        dart.pack(fill="x", pady=(14, 0))
+        dart = ttk.LabelFrame(body, text="OpenDART 가치평가 — 인증키가 없으면 수급 분석만 저장", padding=10)
+        dart.pack(fill="x", pady=(4, 12))
         ttk.Label(dart, text="인증키").grid(row=0, column=0, sticky="w")
         self.dart_key_path = Path.cwd() / "output" / "opendart" / "api_key.dpapi"
         try:
@@ -359,18 +331,14 @@ class App:
             state="readonly",
             width=8,
         ).grid(row=2, column=3, sticky="w", padx=6, pady=3)
-        self.dart_button = ttk.Button(
-            dart,
-            text="수급 + 가치평가 통합 Excel 저장",
-            command=self.run_dart_lookup,
-        )
-        self.dart_button.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         dart.columnconfigure(1, weight=1)
-        ttk.Label(
-            dart,
-            text="스마트머니 필터 통과 종목의 수급가격점수(위 기간 기준)와 PER·PBR·ROE·가치 판단을 한 파일에 저장합니다. 기존 분석 Excel은 수정하지 않습니다.",
-            wraplength=660,
-        ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(5, 0))
+
+        self.status = tk.StringVar(value="준비됨")
+        ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(0, 8))
+        self.bar = ttk.Progressbar(body, mode="determinate")
+        self.bar.pack(fill="x", pady=(0, 10))
+        self.run_button = ttk.Button(body, text="분석 실행", command=self.run)
+        self.run_button.pack(fill="x")
         root.after(100, self.poll)
 
     def choose_file(self, category: str) -> None:
@@ -383,103 +351,79 @@ class App:
             self.paths[category].set(selected)
 
     def run(self) -> None:
-        months = int(self.period.get())
+        api_key = self.dart_key.get().strip()
+        year, report_code = 0, ""
+        if api_key:
+            try:
+                year = int(self.dart_year.get().strip())
+                report_code = REPORT_CODES[self.dart_report_name.get()]
+            except (ValueError, KeyError):
+                messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
+                return
+        files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
         self.run_button.configure(state="disabled")
-        self.dart_button.configure(state="disabled")
         self.status.set("파일을 읽고 합산하는 중...")
-        threading.Thread(target=self.analyze, args=(months,), daemon=True).start()
+        threading.Thread(
+            target=self.analyze,
+            args=(files, int(self.period.get()), api_key, year, report_code),
+            daemon=True,
+        ).start()
 
-    def analyze(self, months: int) -> None:
+    def analyze(self, files: dict[str, Path], months: int, api_key: str, year: int, report_code: str) -> None:
         try:
-            files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
+            output_dir = Path.cwd() / "output"
             merged = combine_files(files)
             if merged.empty:
                 raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
             self.events.put(("status", f"시가총액과 {months}개월 가격 이력을 읽는 중..."))
-            scores, errors, metadata = analyze_prices(
+            scores, price_errors, metadata = analyze_prices(
                 merged,
-                months,
-                progress=lambda current, total, name: self.events.put(
-                    ("progress", current, total, name)
-                ),
-            )
-            output = write_report(scores, errors, metadata, Path.cwd() / "output")
-            self.events.put(("done", str(output.resolve()), len(scores), len(errors)))
-        except Exception as exc:
-            self.events.put(("error", str(exc)))
-
-    def run_dart_lookup(self) -> None:
-        try:
-            year = int(self.dart_year.get().strip())
-            report_code = REPORT_CODES[self.dart_report_name.get()]
-        except (ValueError, KeyError):
-            messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
-            return
-        files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
-        api_key = self.dart_key.get().strip()
-        if not api_key:
-            messagebox.showerror("OpenDART 입력 오류", "인증키를 입력하세요.")
-            return
-        args = (
-            files,
-            api_key,
-            year,
-            report_code,
-            int(self.period.get()),
-        )
-        self.dart_button.configure(state="disabled")
-        self.run_button.configure(state="disabled")
-        self.status.set("수급 점수와 OpenDART 재무를 조회하는 중...")
-        threading.Thread(target=self.fetch_dart, args=args, daemon=True).start()
-
-    def fetch_dart(
-        self,
-        files: dict[str, Path],
-        api_key: str,
-        year: int,
-        report_code: str,
-        months: int,
-    ) -> None:
-        try:
-            output_dir = Path.cwd() / "output"
-            stocks = filtered_stocks_with_codes(files)
-            self.events.put(("dart_status", f"수급 필터 종목 {len(stocks):,}개의 수급가격점수를 계산합니다..."))
-            scores, price_errors, price_metadata = analyze_prices(
-                combine_files(files),
                 months,
                 progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
             )
-            self.events.put(("dart_status", f"수급 필터 종목 {len(stocks):,}개의 재무를 조회합니다..."))
-            rows, errors, metadata = fetch_per_batch(
-                stocks,
-                api_key,
-                year,
-                report_code,
-                output_dir / "opendart" / "corpCode.zip",
-                progress=lambda current, total, group: self.events.put(
-                    ("dart_progress", current, total, group)
-                ),
-            )
-            save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
-            metadata.update(
-                {
-                    "자료 출처": "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가",
-                    "조회 시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "수급가격점수": f"{price_metadata['계산식']} — 가격 기간 {months}개월, 기존 분석과 같은 함수로 계산",
-                    "수급+가치 시트": "수급가격점수 상위 80개에 같은 종목코드의 가치 지표를 붙이고 최종점수 순으로 정렬 (가치점수 없는 종목은 아래쪽에 수급순위 순)",
-                }
-            )
-            all_errors = [{**error, "분류": "OpenDART"} for error in errors] + [
+            errors = [
                 {"종목코드": "", "종목명": error["종목명"], "분류": "가격", "오류": error["오류"]}
                 for error in price_errors.to_dict("records")
             ]
-            output = write_valuation_report(
-                scores, pd.DataFrame(rows), all_errors, metadata, months, year, report_code, output_dir
-            )
-            valid_count = sum(row.get("PER(배)") is not None for row in rows)
-            self.events.put(("dart_done", str(output.resolve()), len(stocks), valid_count, len(all_errors)))
+
+            valuation = None
+            per_count = None
+            skipped = ""
+            if not api_key:
+                skipped = "OpenDART 인증키가 없어 가치평가를 생략했습니다."
+            else:
+                try:
+                    stocks = filtered_stocks_with_codes(files)
+                    self.events.put(("status", f"수급 필터 종목 {len(stocks):,}개의 재무를 조회하는 중..."))
+                    rows, dart_errors, dart_metadata = fetch_per_batch(
+                        stocks,
+                        api_key,
+                        year,
+                        report_code,
+                        output_dir / "opendart" / "corpCode.zip",
+                        progress=lambda current, total, name: self.events.put(
+                            ("dart_progress", current, total, name)
+                        ),
+                    )
+                    save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
+                    valuation = pd.DataFrame(rows)
+                    per_count = sum(row.get("PER(배)") is not None for row in rows)
+                    errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
+                    metadata.update(dart_metadata)
+                    metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
+                    metadata["수급+가치 시트"] = (
+                        "수급가격점수 상위 80개에 같은 종목코드의 가치 지표를 붙이고 최종점수 순으로 정렬 "
+                        "(가치점수 없는 종목은 아래쪽에 수급순위 순)"
+                    )
+                except Exception as exc:
+                    skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
+            if skipped:
+                metadata["가치평가"] = skipped
+
+            output = write_analysis_report(scores, valuation, errors, metadata, months, output_dir)
+            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
         except Exception as exc:
-            self.events.put(("dart_error", str(exc)))
+            self.events.put(("error", str(exc)))
 
     def poll(self) -> None:
         try:
@@ -491,44 +435,27 @@ class App:
                     _, current, total, name = event
                     self.bar.configure(maximum=max(total, 1), value=current)
                     self.status.set(f"가격 조회 {current:,}/{total:,} — {name}")
+                elif event[0] == "dart_progress":
+                    _, current, total, name = event
+                    self.bar.configure(maximum=max(total, 1), value=current)
+                    self.status.set(f"OpenDART {current:,}/{total:,} 종목 — {name}")
                 elif event[0] == "done":
-                    _, output, scored, errors = event
+                    _, output, scored, per_count, errors, skipped = event
                     self.run_button.configure(state="normal")
-                    self.dart_button.configure(state="normal")
-                    self.status.set(f"완료: 점수 계산 {scored:,}개, 조회 오류 {errors:,}개")
-                    messagebox.showinfo(
-                        "분석 완료",
-                        f"점수 계산 {scored:,}개, 조회 오류 {errors:,}개\nExcel 저장 위치:\n{output}",
-                    )
+                    summary = f"수급 점수 {scored:,}개"
+                    if per_count is not None:
+                        summary += f", PER 산출 {per_count:,}개"
+                    summary += f", 조회 오류 {errors:,}건"
+                    self.status.set(f"완료: {summary}")
+                    message = f"{summary}\n" + (f"\n{skipped}\n" if skipped else "") + f"\nExcel 저장 위치:\n{output}"
+                    if skipped and per_count is None and self.dart_key.get().strip():
+                        messagebox.showwarning("분석 완료 (가치평가 실패)", message)
+                    else:
+                        messagebox.showinfo("분석 완료", message)
                 elif event[0] == "error":
                     self.run_button.configure(state="normal")
-                    self.dart_button.configure(state="normal")
                     self.status.set("처리 중 오류가 발생했습니다.")
                     messagebox.showerror("분석 오류", event[1])
-                elif event[0] == "dart_status":
-                    self.status.set(event[1])
-                elif event[0] == "dart_progress":
-                    _, current, total, group = event
-                    self.bar.configure(maximum=max(total, 1), value=current)
-                    self.status.set(f"OpenDART {current:,}/{total:,} 종목 — {group}")
-                elif event[0] == "dart_done":
-                    _, output, candidates, per_count, error_count = event
-                    self.dart_button.configure(state="normal")
-                    self.run_button.configure(state="normal")
-                    self.status.set(
-                        f"OpenDART 조회 완료: 후보 {candidates:,}개, PER 산출 {per_count:,}개, 오류 {error_count:,}개"
-                    )
-                    messagebox.showinfo(
-                        "OpenDART 조회 완료",
-                        f"필터 통과 종목 {candidates:,}개를 조회했습니다.\n"
-                        f"PER 산출 {per_count:,}개, 조회 오류 {error_count:,}건\n"
-                        f"기존 분석 결과 파일은 변경하지 않았습니다.\n{output}",
-                    )
-                elif event[0] == "dart_error":
-                    self.dart_button.configure(state="normal")
-                    self.run_button.configure(state="normal")
-                    self.status.set("OpenDART 조회 중 오류가 발생했습니다.")
-                    messagebox.showerror("OpenDART 조회 오류", event[1])
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
