@@ -25,6 +25,15 @@ from smartmoney.analysis.opendart import (
 # The KRX 기관 file is 기관합계, which already includes 연기금 (user confirmed 2026-09-25), so no
 # separate 연기금 file is read.
 CATEGORIES = ("외국인", "기관", "개인")
+# Micro caps reach a high 투입률 on small amounts and are hard to trade; the user set the floor at
+# 1,000억 (2026-09-25). Every stock above the floor that passes the supply filter is evaluated
+# (the old top-80 cut from the original EXE was dropped the same day at the user's request).
+MIN_MARKET_CAP = 1_000 * 1e8
+
+
+def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
+    """Supply scores for stocks at or above the market-cap floor, still in supply order."""
+    return scores.loc[scores["시가총액(원)"] >= MIN_MARKET_CAP]
 REQUIRED_COLUMNS = (
     "종목코드",
     "종목명",
@@ -251,8 +260,18 @@ def write_analysis_report(
     change = f"{months}개월변동률(%)"
     flow_columns = ["수급순위", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
-    ranked = scores.copy()
+    all_ranked = scores.copy()
+    all_ranked.insert(0, "수급순위", range(1, len(all_ranked) + 1))
+    ranked = eligible_scores(scores).copy()
     ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
+    small_caps = len(scores) - len(ranked)
+    metadata = {
+        **metadata,
+        "시가총액 하한": (
+            f"{MIN_MARKET_CAP / 1e8:,.0f}억 원 미만 {small_caps}개를 평가 전에 제외 "
+            "(수급순위는 제외 후 기준, 수급 전체 분석 시트에는 전 종목 유지)"
+        ),
+    }
     sheets: dict[str, tuple[pd.DataFrame, list[tuple[str, list[str]]] | None]] = {}
     excluded_list: pd.DataFrame | None = None  # shown under the picks so every exclusion is explained
     if valuation is not None:
@@ -275,7 +294,7 @@ def write_analysis_report(
                 "탈락 이유와 함께 표시. 최종점수 없음"
             ),
         }
-        combined = ranked.head(80)[["종목명", "종목코드", *flow_columns]]
+        combined = ranked[["종목명", "종목코드", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
@@ -343,8 +362,8 @@ def write_analysis_report(
                     ),
                 }
     else:
-        sheets["수급 상위 80"] = (ranked.head(80), None)
-    sheets["수급 전체 분석"] = (ranked, None)
+        sheets["수급 후보"] = (ranked, None)
+    sheets["수급 전체 분석"] = (all_ranked, None)
     if valuation is not None:
         groups = [("종목", ["종목코드", "종목명"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
         sheets["가치평가 전체"] = (valuation, groups)
@@ -357,17 +376,20 @@ def write_analysis_report(
             frame.to_excel(writer, index=False, sheet_name=name, startrow=1 if groups else 0)
             _style_sheet(writer.sheets[name], groups, formats)
         if excluded_list is not None:
-            _append_excluded(writer.sheets["본질 통과"], excluded_list)
+            _append_excluded(writer.sheets["본질 통과"], excluded_list, small_caps)
     return output
 
 
-def _append_excluded(sheet, excluded: pd.DataFrame) -> None:
+def _append_excluded(sheet, excluded: pd.DataFrame, small_caps: int) -> None:
     """List the excluded candidates under the picks, a few rows down, with the reason for each."""
     start = sheet.max_row + 3
     title = sheet.cell(
         row=start,
         column=1,
-        value=f"제외된 종목 {len(excluded)}개 — 수급순위 순 (자세한 지표는 '본질 탈락(참고)' 시트)",
+        value=(
+            f"제외된 종목 {len(excluded)}개 — 수급순위 순 (자세한 지표는 '본질 탈락(참고)' 시트). "
+            f"이와 별도로 시가총액 {MIN_MARKET_CAP / 1e8:,.0f}억 원 미만 {small_caps}개는 후보 선정 전에 제외"
+        ),
     )
     title.font = Font(bold=True)
     header_fill = PatternFill("solid", fgColor=GROUP_COLORS["조회 정보"])
@@ -520,8 +542,8 @@ class App:
                 skipped = "OpenDART 인증키가 없어 가치평가를 생략했습니다."
             else:
                 try:
-                    # Only the supply top 80 reach the result sheets, so only they need statements.
-                    top_codes = set(scores.head(80)["종목코드"].astype(str).str.zfill(6))
+                    # Only candidates above the market-cap floor reach the result sheets, so only they need statements.
+                    top_codes = set(eligible_scores(scores)["종목코드"].astype(str).str.zfill(6))
                     stocks = [
                         stock for stock in filtered_stocks_with_codes(files)
                         if str(stock["종목코드"]).zfill(6) in top_codes
@@ -543,7 +565,7 @@ class App:
                     errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
                     metadata.update(dart_metadata)
                     metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
-                    metadata["대상 종목"] = "수급가격점수 상위 80개 (우선주·신규상장 제외)"
+                    metadata["대상 종목"] = "수급 조건을 통과한 시가총액 1,000억 이상 전 종목 (우선주·신규상장 제외)"
                 except Exception as exc:
                     skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
             if skipped:
