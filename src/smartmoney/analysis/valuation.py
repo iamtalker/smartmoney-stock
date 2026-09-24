@@ -69,6 +69,12 @@ VALUE_SCORE_RULES = {
         f"할인율 {STRESS_DISCOUNT_RATE:g}%·성장률 {STRESS_GROWTH:g}%로 다시 계산한 상승여력(참고용, 점수에 안 씀). "
         "이 값도 양수면 가정을 바꿔도 싼 종목"
     ),
+    "순현금 반영 상승여력": (
+        "(내재가치 + 순현금 × 지배주주 몫) ÷ 시가총액 − 1 (%) — 참고용, 점수·통과 판정에 안 씀. "
+        "순현금 = 보고서 기준일 현금및현금성자산 + 단기금융상품 − 차입금·사채(유동·비유동, 전환·교환·신주인수권부사채 포함). "
+        "리스부채는 오너어닝에서 상환액을 이미 빼므로 제외, 장기금융상품·투자자산 등 비영업자산은 넣지 않음. "
+        "오너어닝이 순이익 기준으로 대체된 회사(결제대행 등 고객 예치금이 현금에 섞이는 구조)는 계산하지 않음"
+    ),
     "급성장주 표시": (
         f"최근 사업연도 순이익이 5년 평균의 {FAST_GROWTH_RATIO:g}배를 넘으면 `가치점수 근거`에 표시 — "
         "5년 평균 기반 상승여력이 현재 이익 수준을 과소평가할 수 있음 (점수에는 영향 없음)"
@@ -198,6 +204,7 @@ def buffett_assessment(
     parent_share: float,
     market_cap: float | None,
     close: float | None,
+    net_cash: float | None = None,
 ) -> dict:
     """Owner-earnings intrinsic value and a six-point Buffett checklist.
 
@@ -209,6 +216,8 @@ def buffett_assessment(
         "적정주가(원)": None,
         "상승여력(%)": None,
         "보수적 상승여력(%)": None,
+        "순현금 반영 상승여력(%)": None,
+        "순현금(억원)": net_cash / 1e8 if net_cash is not None else None,
         "오너어닝(5년 평균, 억원)": None,
         "5년 평균 ROE(%)": None,
         "5년 평균 영업이익률(%)": None,
@@ -300,6 +309,9 @@ def buffett_assessment(
             result["상승여력(%)"] = (intrinsic / market_cap - 1) * 100
             stressed = intrinsic_value(STRESS_DISCOUNT_RATE, STRESS_GROWTH)
             result["보수적 상승여력(%)"] = (stressed / market_cap - 1) * 100
+            # Customer money parked as cash would be counted as the company's own.
+            if net_cash is not None and result.get("_owner_earnings_capped") != "평균":
+                result["순현금 반영 상승여력(%)"] = ((intrinsic + net_cash * parent_share) / market_cap - 1) * 100
     return result
 
 

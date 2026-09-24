@@ -547,6 +547,45 @@ def _balance_item(rows: list[dict], account_id: str, name: str) -> dict | None:
     return None
 
 
+CASH_ACCOUNTS = ({"ifrs-full_CashAndCashEquivalents", "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents"},
+                 {"현금및현금성자산", "단기금융상품"})
+# Borrowing line names vary by company (단기차입금, 유동 차입금(사채 포함), 전환사채, 차입부채 …), so
+# match on the words; guarantees, provisions, accrued interest, derivatives and totals are not debt.
+DEBT_WORDS = ("차입", "사채")
+NOT_DEBT_WORDS = ("충당", "보증", "이자", "파생", "합계", "총계", "리스")
+# Current portions named without either word; 차입금및리스부채 counts whole since the loans dominate.
+DEBT_IDS = {"ifrs-full_CurrentPortionOfLongtermBorrowings"}
+DEBT_NAMES = {"유동성장기부채", "차입금및리스부채"}
+
+
+def _net_cash(rows: list[dict]) -> float | None:
+    """Cash and short-term deposits minus borrowings and bonds at the report date."""
+    cash_ids, cash_names = CASH_ACCOUNTS
+    cash = debt = 0.0
+    found_cash = False
+    previous_debt: float | None = None
+    for item in rows:
+        if item.get("sj_div") != "BS":
+            continue
+        name = _account_name(item)
+        amount = _number(item.get("thstrm_amount"))
+        if str(item.get("account_id", "")) in cash_ids or name in cash_names:
+            if amount is not None:
+                cash += amount
+                found_cash = True
+            previous_debt = None
+        elif str(item.get("account_id", "")) in DEBT_IDS or name in DEBT_NAMES or (
+            any(word in name for word in DEBT_WORDS) and not any(word in name for word in NOT_DEBT_WORDS)
+        ):
+            # A breakdown line right under its parent repeats the parent's amount; count it once.
+            if amount is not None and amount != previous_debt:
+                debt += amount
+            previous_debt = amount
+        else:
+            previous_debt = None
+    return cash - debt if found_cash else None
+
+
 def _sum_field(items: list[dict], field: str, fallback: str | None = None) -> float | None:
     total = 0.0
     for item in items:
@@ -752,6 +791,8 @@ def fetch_per_batch(
             "적정주가(원)": None,
             "상승여력(%)": None,
             "보수적 상승여력(%)": None,
+            "순현금 반영 상승여력(%)": None,
+            "순현금(억원)": None,
             "버핏 체크": "",
             "오너어닝(5년 평균, 억원)": None,
             "5년 평균 ROE(%)": None,
@@ -880,6 +921,7 @@ def fetch_per_batch(
                     parent_share=parent_share,
                     market_cap=market_cap,
                     close=quote["close"] if quote else None,
+                    net_cash=_net_cash(latest),
                 )
                 flags = {key: buffett.pop(key) for key in [key for key in buffett if key.startswith("_")]}
                 row.update(buffett)
