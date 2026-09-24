@@ -254,6 +254,7 @@ def write_analysis_report(
     ranked = scores.copy()
     ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
     sheets: dict[str, tuple[pd.DataFrame, list[tuple[str, list[str]]] | None]] = {}
+    excluded_list: pd.DataFrame | None = None  # shown under the picks so every exclusion is explained
     if valuation is not None:
         valuation = valuation.reindex(columns=["종목코드", "종목명", *VALUE_COLUMNS, *LOOKUP_COLUMNS])
         # Preferred shares and fresh listings have no statements of their own; leave them out.
@@ -315,6 +316,9 @@ def write_analysis_report(
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
         groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
         sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_group, *dropped_value]], groups)
+        excluded_list = dropped[["수급순위", "종목명", "종목코드", "상승여력(%)", "탈락 이유"]].rename(
+            columns={"탈락 이유": "제외 이유"}
+        )
 
         if history_path is not None:
             as_of = next((day for day in valuation["현재가 기준일"].dropna().astype(str) if day), "")
@@ -352,7 +356,30 @@ def write_analysis_report(
         for name, (frame, groups) in sheets.items():
             frame.to_excel(writer, index=False, sheet_name=name, startrow=1 if groups else 0)
             _style_sheet(writer.sheets[name], groups, formats)
+        if excluded_list is not None:
+            _append_excluded(writer.sheets["본질 통과"], excluded_list)
     return output
+
+
+def _append_excluded(sheet, excluded: pd.DataFrame) -> None:
+    """List the excluded candidates under the picks, a few rows down, with the reason for each."""
+    start = sheet.max_row + 3
+    title = sheet.cell(
+        row=start,
+        column=1,
+        value=f"제외된 종목 {len(excluded)}개 — 수급순위 순 (자세한 지표는 '본질 탈락(참고)' 시트)",
+    )
+    title.font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor=GROUP_COLORS["조회 정보"])
+    for offset, column in enumerate(excluded.columns, start=1):
+        cell = sheet.cell(row=start + 1, column=offset, value=column)
+        cell.font = Font(bold=True)
+        cell.fill = header_fill
+    for row_offset, values in enumerate(excluded.itertuples(index=False), start=2):
+        for offset, value in enumerate(values, start=1):
+            cell = sheet.cell(row=start + row_offset, column=offset, value=None if pd.isna(value) else value)
+            if excluded.columns[offset - 1] == "상승여력(%)":
+                cell.number_format = "0.0"
 
 
 class App:
