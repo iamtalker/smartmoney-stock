@@ -14,8 +14,8 @@ MISMATCH_RATIO = 2.0  # price/EPS vs market-cap/net-income PER gap that suggests
 
 DISCOUNT_RATE = 10.0  # %, Buffett-style hurdle rate for intrinsic value
 LONG_TERM_GROWTH = 3.0  # %, conservative perpetual growth of owner earnings
-GAP_RANGE = (-50.0, 100.0)  # clamp for 괴리율 (%) inside the value score
-PENALTY_GAP = -75.0  # 괴리율 (%) applied when the Buffett bar is failed — below any expensive good company
+GAP_RANGE = (-50.0, 100.0)  # clamp for 상승여력 (%) inside the value score
+PENALTY_GAP = -75.0  # 상승여력 (%) applied when the Buffett bar is failed — below any expensive good company
 GROWTH_RANGE = (-50.0, 50.0)  # clamp for operating income growth (%) inside the value score
 
 # Buffett checklist, adjusted to the Korean market (a 15% ROE bar would fail almost everyone).
@@ -46,7 +46,7 @@ VALUE_SCORE_RULES = {
         f"내재가치 = 5년 평균 오너어닝 × 지배주주 몫 × (1 + {LONG_TERM_GROWTH:g}%) ÷ ({DISCOUNT_RATE:g}% − "
         f"{LONG_TERM_GROWTH:g}%), 적정주가 = 현재가 × 내재가치 ÷ 시가총액"
     ),
-    "괴리율": "내재가치 ÷ 시가총액 − 1 (%) — 현재가가 적정주가보다 낮을수록 큼",
+    "상승여력": "내재가치 ÷ 시가총액 − 1 (%) — 현재가가 적정주가보다 낮을수록 큼",
     "버핏 체크": (
         f"6개 중 통과 수 — ROE {CHECK_ROE:g}% 이상인 해 5년 중 4년↑ · 5년 연속 흑자 · 부채비율 {CHECK_MAX_DEBT:g}% 미만 · "
         f"오너어닝 양수 5년 중 4년↑ · 5년 평균 영업이익률 {CHECK_MARGIN:g}%↑이고 적자 연도 없음(해자) · 경기민감 업종 아님"
@@ -54,13 +54,13 @@ VALUE_SCORE_RULES = {
     "경기민감 업종": ", ".join(f"{name}({code})" for code, name in CYCLICAL_INDUSTRIES.items()),
     "금융업": (
         f"업종코드 64·65·66(지주회사 64992 제외) — 현금흐름 구조가 달라 버핏식 평가 불가, 가치점수 중립(100). "
-        f"괴리율 열은 적정 PBR = ROE ÷ {DISCOUNT_RATE:g}% 기준 참고값"
+        f"상승여력 열은 적정 PBR = ROE ÷ {DISCOUNT_RATE:g}% 기준 참고값"
     ),
     "영업이익 증가율": "전년 같은 기간 대비 영업이익 증가율 (%), 전년 적자→올해 흑자는 상한값 적용",
     "가치점수": (
-        f"(100 + 괴리율[{GAP_RANGE[0]:g}~{GAP_RANGE[1]:g}]) × (100 + 영업이익 증가율"
+        f"(100 + 상승여력[{GAP_RANGE[0]:g}~{GAP_RANGE[1]:g}]) × (100 + 영업이익 증가율"
         f"[{GROWTH_RANGE[0]:g}~{GROWTH_RANGE[1]:g}]) ÷ 100 — 기준 100. 버핏 체크 {MIN_CHECKS}개 미만·경기민감 업종·"
-        f"오너어닝 마이너스·판단불가·주의 종목은 괴리율 {PENALTY_GAP:g}%로 감점(증가율은 감점 방향만 반영, 최대 25), "
+        f"오너어닝 마이너스·판단불가·주의 종목은 상승여력 {PENALTY_GAP:g}%로 감점(증가율은 감점 방향만 반영, 최대 25), "
         "금융업과 재무 자료가 없는 종목은 100(중립), 증가율이 없으면 0% — 근거는 `가치점수 근거` 열"
     ),
     "최종점수": "수급가격점수 × 가치점수 ÷ 100 — 가치점수가 100이면 수급가격점수와 같음",
@@ -172,7 +172,7 @@ def buffett_assessment(
     result: dict = {
         "버핏 체크": "",
         "적정주가(원)": None,
-        "괴리율(%)": None,
+        "상승여력(%)": None,
         "오너어닝(5년 평균, 억원)": None,
         "5년 평균 ROE(%)": None,
         "5년 평균 영업이익률(%)": None,
@@ -236,7 +236,7 @@ def buffett_assessment(
             growth = LONG_TERM_GROWTH / 100
             intrinsic = average * parent_share * (1 + growth) / (DISCOUNT_RATE / 100 - growth)
             result["적정주가(원)"] = close * intrinsic / market_cap
-            result["괴리율(%)"] = (intrinsic / market_cap - 1) * 100
+            result["상승여력(%)"] = (intrinsic / market_cap - 1) * 100
     return result
 
 
@@ -246,14 +246,14 @@ def financial_fair_value(row: dict) -> dict:
     if roe is None or not pbr or not close or roe <= 0:
         return {}
     upside = roe / (DISCOUNT_RATE * pbr)
-    return {"적정주가(원)": close * upside, "괴리율(%)": (upside - 1) * 100}
+    return {"적정주가(원)": close * upside, "상승여력(%)": (upside - 1) * 100}
 
 
 def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float, str]:
-    """(100 + 괴리율) × (100 + 영업이익 증가율) ÷ 100, mirroring 투입률 × (100 − 변동률).
+    """(100 + 상승여력) × (100 + 영업이익 증가율) ÷ 100, mirroring 투입률 × (100 − 변동률).
 
     Every stock gets a score so every stock gets a final score: failing the Buffett bar
-    means no margin of safety (괴리율 at the floor), and missing statements are neutral.
+    means no margin of safety (상승여력 at the floor), and missing statements are neutral.
     """
     if not has_statements:
         return 100.0, "재무 자료 없음 — 중립(100)"
@@ -272,17 +272,17 @@ def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float,
             shortfalls.append("오너어닝 마이너스")
     if shortfalls:
         # Growth can only lower a failed stock's score, never lift it back up.
-        basis = f"기준 미달 감점(괴리율 {PENALTY_GAP:g}% 적용): " + ", ".join(shortfalls)
+        basis = f"기준 미달 감점(상승여력 {PENALTY_GAP:g}% 적용): " + ", ".join(shortfalls)
         return (100 + PENALTY_GAP) * (100 + min(growth, 0.0)) / 100, basis
     if flags.get("_financial"):
         # Korean financials trade far below book, so a PBR·ROE gap overstates them; stay neutral.
-        return 100.0, "금융업 — 버핏식 평가 불가, 중립(100). 괴리율은 PBR·ROE 기준 참고값"
-    if row.get("괴리율(%)") is None:
-        return 100.0, "현금흐름 자료 부족으로 괴리율 계산 불가 — 중립(100)"
-    basis = "버핏 괴리율"
+        return 100.0, "금융업 — 버핏식 평가 불가, 중립(100). 상승여력은 PBR·ROE 기준 참고값"
+    if row.get("상승여력(%)") is None:
+        return 100.0, "현금흐름 자료 부족으로 상승여력 계산 불가 — 중립(100)"
+    basis = "버핏 상승여력"
     if flags.get("_owner_earnings_capped"):
         basis += f" (현금흐름이 순이익의 {OWNER_EARNINGS_CAP:g}배 초과 → 순이익 기준)"
-    return (100 + _clamp(row["괴리율(%)"], GAP_RANGE)) * (100 + growth) / 100, basis
+    return (100 + _clamp(row["상승여력(%)"], GAP_RANGE)) * (100 + growth) / 100, basis
 
 
 def value_label(row: dict, signals: list[str]) -> str:
