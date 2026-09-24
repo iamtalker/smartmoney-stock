@@ -23,6 +23,9 @@ CHECK_ROE = 10.0  # %, ROE bar that must hold in most years
 CHECK_MAX_DEBT = 100.0  # %, 부채총계 ÷ 자본총계
 CHECK_MARGIN = 10.0  # %, 5-year average operating margin (pricing power / moat)
 MIN_CHECKS = 3  # checks needed (of 6) before a value score is given
+# Owner earnings far above net income usually mean customer money or payables passing through
+# operating cash flow (payment processors, working-capital swings); fall back to net income then.
+OWNER_EARNINGS_CAP = 1.5
 
 # KSIC prefixes Buffett would treat as commodity-like or highly cyclical businesses.
 CYCLICAL_INDUSTRIES = {
@@ -36,7 +39,8 @@ VALUE_SCORE_RULES = {
     "오너어닝": (
         "영업활동현금흐름 − 유지 설비투자 − 리스부채 상환 (사업보고서 최근 5개 연도 평균). "
         "유지 설비투자 = 현금흐름표에 감가상각비가 있으면 min(유형·무형자산 취득, 감가상각비), 없으면 "
-        "취득액 − 성장 투자(유형자산 ÷ 매출 × 매출 증가분) — 증설 투자는 비용으로 보지 않음"
+        "취득액 − 성장 투자(유형자산 ÷ 매출 × 매출 증가분) — 증설 투자는 비용으로 보지 않음. "
+        f"5년 평균이 순이익 5년 평균의 {OWNER_EARNINGS_CAP:g}배를 넘으면 고객 예치금 등이 섞인 것으로 보고 순이익으로 대체"
     ),
     "적정주가": (
         f"내재가치 = 5년 평균 오너어닝 × 지배주주 몫 × (1 + {LONG_TERM_GROWTH:g}%) ÷ ({DISCOUNT_RATE:g}% − "
@@ -222,6 +226,10 @@ def buffett_assessment(
 
     if len(earnings) >= 3 and market_cap and close:
         average = sum(earnings) / len(earnings)
+        income_average = sum(net_incomes) / len(net_incomes) if net_incomes else None
+        if income_average and income_average > 0 and average > income_average * OWNER_EARNINGS_CAP:
+            average = income_average
+            result["_owner_earnings_capped"] = True
         result["오너어닝(5년 평균, 억원)"] = average / 1e8
         result["_owner_earnings"] = average
         if average > 0:
@@ -271,7 +279,10 @@ def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float,
         return 100.0, "금융업 — 버핏식 평가 불가, 중립(100). 괴리율은 PBR·ROE 기준 참고값"
     if row.get("괴리율(%)") is None:
         return 100.0, "현금흐름 자료 부족으로 괴리율 계산 불가 — 중립(100)"
-    return (100 + _clamp(row["괴리율(%)"], GAP_RANGE)) * (100 + growth) / 100, "버핏 괴리율"
+    basis = "버핏 괴리율"
+    if flags.get("_owner_earnings_capped"):
+        basis += f" (현금흐름이 순이익의 {OWNER_EARNINGS_CAP:g}배 초과 → 순이익 기준)"
+    return (100 + _clamp(row["괴리율(%)"], GAP_RANGE)) * (100 + growth) / 100, basis
 
 
 def value_label(row: dict, signals: list[str]) -> str:
