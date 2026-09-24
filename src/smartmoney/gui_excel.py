@@ -256,28 +256,45 @@ def write_analysis_report(
         metadata = {
             **metadata,
             "제외 종목(재무 자료 없음)": ", ".join(excluded["종목명"]) or "없음",
-            "제외 기준": "우선주·신규상장 등 OpenDART 재무제표가 없는 종목은 수급+가치·가치평가 시트에서 제외 (수급 전체 분석 시트에는 남김)",
+            "제외 기준": "우선주·신규상장 등 OpenDART 재무제표가 없는 종목은 본질 통과·탈락·가치평가 시트에서 제외 (수급 전체 분석 시트에는 남김)",
+            "본질 통과 시트": (
+                "버핏 체크(필수 3개 + 선택 2개)를 통과하고 판단불가·주의·오너어닝 마이너스가 아닌 종목만 최종점수로 순위. "
+                "원리: 기업이 실제로 돈을 버는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
+            ),
+            "본질 탈락(참고) 시트": "나머지 종목(적자·경기민감·체크 미달·금융업·자료 부족)을 수급순위 순으로, 탈락 이유와 함께 표시. 최종점수 없음",
         }
         combined = ranked.head(80)[["종목명", "종목코드", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
-        # A stock missing from the valuation is neutral, so every stock still gets a total.
-        missing = combined["가치점수"].isna()
-        combined.loc[missing, "가치점수"] = 100.0
-        combined.loc[missing, "가치점수 근거"] = "가치평가 결과 없음 — 중립(100)"
+        combined["가치점수 근거"] = combined["가치점수 근거"].fillna("가치평가 결과 없음")
         # Raw supply scores spread ~230× (13–3,000) and would drown out the value score, so supply
-        # becomes a percentile within this list. The value score keeps its own scale (100 = neutral):
-        # a percentile would lift penalised stocks, which tie in large numbers at the bottom.
+        # becomes a percentile among all candidates. The value score keeps its own scale (100 = neutral).
         combined["수급백분위"] = combined["수급가격점수"].rank(pct=True) * 100
-        combined["최종점수"] = combined["수급백분위"] * combined["가치점수"] / 100
-        combined = combined.sort_values(["최종점수", "수급순위"], ascending=[False, True])
-        combined.insert(0, "최종순위", range(1, len(combined) + 1))
-        summary = ["최종순위", "종목명", "종목코드", "최종점수"]
         flow_group = [*flow_columns[:2], "수급백분위", *flow_columns[2:]]
-        value_group = VALUE_COLUMNS
-        groups = [("종합", summary), ("수급", flow_group), ("가치평가", value_group)]
-        sheets["수급+가치"] = (combined[summary + flow_group + value_group], groups)
+
+        # The business comes first: only companies that pass the Buffett gate are ranked at all.
+        # Smart-money buying confirms a good business; it cannot make up for a failing one.
+        passed = combined["가치점수 근거"].str.startswith("버핏 상승여력")
+        survivors = combined.loc[passed].copy()
+        survivors["최종점수"] = survivors["수급백분위"] * survivors["가치점수"] / 100
+        survivors = survivors.sort_values(["최종점수", "수급순위"], ascending=[False, True])
+        survivors.insert(0, "최종순위", range(1, len(survivors) + 1))
+        summary = ["최종순위", "종목명", "종목코드", "최종점수"]
+        groups = [("종합", summary), ("수급", flow_group), ("가치평가", VALUE_COLUMNS)]
+        sheets["본질 통과"] = (survivors[summary + flow_group + VALUE_COLUMNS], groups)
+
+        # Everything else stays visible for reference, in smart-money order, with the reason it failed.
+        dropped = combined.loc[~passed].sort_values("수급순위").copy()
+        dropped["탈락 이유"] = (
+            dropped["가치점수 근거"]
+            .str.replace(r"^기준 미달 감점 — ", "", regex=True)
+            .str.replace(r"\(상승여력 [-\d.]+% 적용\)", "", regex=True)
+            .str.replace(r",? ?[—-]? ?보수적 중립\([\d.]+\)\.?", "", regex=True)
+        )
+        dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
+        groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
+        sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_group, *dropped_value]], groups)
     else:
         sheets["수급 상위 80"] = (ranked.head(80), None)
     sheets["수급 전체 분석"] = (ranked, None)
@@ -451,10 +468,7 @@ class App:
                     errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
                     metadata.update(dart_metadata)
                     metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
-                    metadata["수급+가치 시트"] = (
-                        "수급가격점수 상위 80개에 같은 종목코드의 가치 지표를 붙이고 최종점수 순으로 정렬 "
-                        "(가치점수 없는 종목은 아래쪽에 수급순위 순)"
-                    )
+                    metadata["대상 종목"] = "수급가격점수 상위 80개 (우선주·신규상장 제외)"
                 except Exception as exc:
                     skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
             if skipped:
