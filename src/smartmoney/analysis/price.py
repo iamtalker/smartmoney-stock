@@ -1,0 +1,157 @@
+"""Price and market-cap scoring ported from the existing HTML scanner."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime
+import json
+from urllib.request import Request, urlopen
+
+import pandas as pd
+
+
+BASE_URL = "https://aikstockdata.com/data/public"
+SOURCE_NAME = "한국주식데이터 (aikstockdata.com)"
+SOURCE_CITATION = "자료: 한국주식데이터(aikstockdata.com) — 원천: 금융감독원 DART · 금융위원회 공공데이터포털"
+MAX_WORKERS = 5
+
+
+def _get_json(url: str) -> dict:
+    request = Request(url, headers={"User-Agent": "SmartMoneyLocalAnalyzer/1.0"})
+    with urlopen(request, timeout=25) as response:
+        return json.load(response)
+
+
+def _subtract_months(day: date, months: int) -> date:
+    month_index = day.year * 12 + day.month - 1 - months
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    next_month = date(year + (month == 12), month % 12 + 1, 1)
+    last_day = (next_month - date.resolution).day
+    return date(year, month, min(day.day, last_day))
+
+
+def _parse_day(value: object) -> date:
+    text = str(value)
+    if len(text) == 8 and text.isdigit():
+        return datetime.strptime(text, "%Y%m%d").date()
+    return datetime.fromisoformat(text).date()
+
+
+def _analyze_one(name: str, smart_money: float, stock: dict, months: int) -> dict:
+    code = str(stock["code"]).zfill(6)
+    market_cap = float(stock["market_cap"])
+    if market_cap <= 0:
+        raise ValueError("시가총액 데이터가 없거나 0 이하입니다.")
+
+    history = _get_json(f"{BASE_URL}/s/{code}_history.json")
+    columns = history.get("columns", [])
+    rows = history.get("rows", [])
+    if not rows or "date" not in columns or "close" not in columns:
+        raise ValueError("종가 이력 형식이 올바르지 않습니다.")
+    date_index = columns.index("date")
+    close_index = columns.index("close")
+    rows = sorted(rows, key=lambda row: _parse_day(row[date_index]))
+
+    latest_row = rows[-1]
+    latest_day = _parse_day(latest_row[date_index])
+    target_day = _subtract_months(latest_day, months)
+    old_row = next(
+        (row for row in rows if _parse_day(row[date_index]) >= target_day),
+        None,
+    )
+    if old_row is None:
+        raise ValueError(f"{months}개월 전 기준 가격이 없습니다.")
+
+    latest_price = float(latest_row[close_index])
+    old_price = float(old_row[close_index])
+    if old_price <= 0:
+        raise ValueError("기준일 종가가 0 이하입니다.")
+    change = (latest_price - old_price) / old_price * 100
+    rate = smart_money / market_cap * 100
+    score = rate * (100 - change)
+
+    return {
+        "종목명": name,
+        "종목코드": code,
+        "스마트머니우위(원)": smart_money,
+        "시가총액(원)": market_cap,
+        "투입률(%)": rate,
+        "기준일": str(old_row[date_index]),
+        "기준일종가(원)": old_price,
+        "현재기준일": str(latest_row[date_index]),
+        "현재종가(원)": latest_price,
+        f"{months}개월변동률(%)": change,
+        "수급가격점수": score,
+    }
+
+
+def analyze_prices(
+    merged: pd.DataFrame,
+    months: int,
+    progress=None,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, str]]:
+    """Score every merged candidate; return valid scores, errors, and metadata."""
+    if months not in (1, 3, 6):
+        raise ValueError("가격 분석 기간은 1, 3, 6개월 중 선택해야 합니다.")
+
+    quotes = _get_json(f"{BASE_URL}/quotes.json")
+    quote_items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or quotes
+    if not isinstance(quote_items, list):
+        raise ValueError("시가총액 데이터 형식이 올바르지 않습니다.")
+
+    by_name: dict[str, dict] = {}
+    for item in quote_items:
+        name = item.get("종목명") or item.get("name_ko") or item.get("name")
+        code = item.get("종목코드") or item.get("code")
+        market_cap = item.get("mrktTotAmt") or item.get("market_cap_krw")
+        if name and code and market_cap is not None:
+            by_name[str(name)] = {"code": str(code), "market_cap": market_cap}
+
+    metadata = {
+        "시가총액 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
+        "가격 데이터 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
+        "데이터 출처": SOURCE_NAME,
+        "시세 데이터 URL": f"{BASE_URL}/quotes.json 및 종목별 종가 이력",
+        "출처 표시": SOURCE_CITATION,
+        "이용 조건": "출처 표시 · 비영리 이용 · 상업적 재배포 금지",
+        "가격 분석 기간": f"{months}개월",
+        "수급 입력 기간": "원본 Excel에 기간정보가 없어 확인 필요",
+        "기관·연기금 중복 여부": "미확인 — 기존 EXE처럼 별도 합산",
+        "계산식": "스마트머니 투입률 × (100 − 기간 주가변동률)",
+        "투입률 계산식": "스마트머니 우위 ÷ 시가총액 × 100",
+        "생성 시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+    targets: list[tuple[str, float, dict | None]] = []
+    for _, row in merged.iterrows():
+        name = str(row["종목명"]).strip()
+        amount = float(row["총합계(스마트머니우위)"])
+        targets.append((name, amount, by_name.get(name)))
+
+    scores: list[dict] = []
+    errors: list[dict] = []
+    jobs = {}
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        for name, amount, stock in targets:
+            if stock is None:
+                errors.append({"종목명": name, "오류": "시가총액 데이터에서 종목을 찾을 수 없습니다."})
+            else:
+                jobs[executor.submit(_analyze_one, name, amount, stock, months)] = name
+
+        complete = len(errors)
+        total = len(targets)
+        if progress and complete:
+            progress(complete, total, "시가총액 데이터 매칭")
+        for future in as_completed(jobs):
+            name = jobs[future]
+            complete += 1
+            if progress:
+                progress(complete, total, name)
+            try:
+                scores.append(future.result())
+            except Exception as exc:
+                errors.append({"종목명": name, "오류": str(exc)})
+
+    scores.sort(key=lambda item: item["수급가격점수"], reverse=True)
+    return pd.DataFrame(scores), pd.DataFrame(errors, columns=["종목명", "오류"]), metadata

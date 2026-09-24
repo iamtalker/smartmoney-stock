@@ -1,0 +1,244 @@
+공통문자 찾기 
+
+<html>
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>공통 문자 찾기</title>
+    <style>
+        /* CSS 스타일 (변경 없음) */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #f5f5f5;
+            padding: 20px;
+        }
+        
+        .container {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            width: 95%;
+            max-width: 1400px;
+            margin: 0 auto;
+            overflow: hidden;
+        }
+        
+        h1 {
+            color: white;
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 28px;
+        }
+        
+        .input-group {
+            margin-bottom: 20px;
+        }
+        
+        label {
+            display: block;
+            color: white;
+            font-weight: 600;
+            margin-bottom: 8px;
+            font-size: 16px;
+        }
+        
+        textarea {
+            width: 100%;
+            padding: 15px;
+            border: 2px solid #e0e0e0;
+            border-radius: 10px;
+            font-size: 16px;
+            font-family: inherit;
+            resize: vertical;
+            min-height: 200px;
+            line-height: 1.6;
+            transition: border-color 0.3s;
+        }
+        
+        textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        
+        button {
+            width: 100%;
+            padding: 16px;
+            background: white;
+            color: #667eea;
+            border: none;
+            border-radius: 10px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-top: 10px;
+        }
+        
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(255, 255, 255, 0.3);
+        }
+        
+        button:active {
+            transform: translateY(0);
+        }
+        
+        .result {
+            margin-top: 30px;
+            padding: 25px;
+            background: #f8f9fa;
+            border-radius: 10px;
+            min-height: 100px;
+            display: none;
+        }
+        
+        .result.show {
+            display: block;
+        }
+        
+        .result-label {
+            color: #666;
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 15px;
+        }
+        
+        .result-text {
+            color: #333;
+            font-size: 18px;
+            line-height: 2;
+            word-break: break-all;
+            white-space: pre-line;
+        }
+        
+        .empty-result {
+            color: #999;
+            font-style: italic;
+        }
+        
+        .example {
+            background: #f0f4ff;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-size: 14px;
+            color: #555;
+        }
+        
+        .example strong {
+            color: #667eea;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔍 공통 문자 찾기</h1>
+        
+        <div class="example">
+            <strong>예시:</strong> 각 줄에 항목을 입력하세요 (예: 삼성전자, 카카오, 하이닉스 등)
+        </div>
+        
+        <div class="input-group">
+            <label for="string1">첫 번째 문자열 목록</label>
+            <textarea id="string1" placeholder="삼성전자&#10;카카오&#10;하이닉스&#10;두산&#10;sk"></textarea>
+        </div>
+        
+        <div class="input-group">
+            <label for="string2">두 번째 문자열 목록</label>
+            <textarea id="string2" placeholder="lg전자&#10;삼성전자&#10;sk&#10;현대차"></textarea>
+        </div>
+        
+        <button onclick="findCommon()">공통 문자 찾기</button>
+        
+        <div class="result" id="result">
+            <div class="result-label">공통 문자:</div>
+            <div class="result-text" id="resultText"></div>
+        </div>
+    </div>
+    
+    <script>
+        // localStorage 키 정의
+        const TEXTAREA_1_KEY = 'string1Data';
+        const TEXTAREA_2_KEY = 'string2Data';
+
+        /**
+         * 입력 필드에 입력이 있을 때마다 localStorage에 현재 값을 저장합니다.
+         */
+        function saveData() {
+            const str1 = document.getElementById('string1').value;
+            const str2 = document.getElementById('string2').value;
+
+            localStorage.setItem(TEXTAREA_1_KEY, str1);
+            localStorage.setItem(TEXTAREA_2_KEY, str2);
+        }
+
+        /**
+         * 페이지 로드 시 localStorage에서 저장된 데이터를 불러와 입력 필드에 채웁니다.
+         */
+        function loadSavedData() {
+            const str1 = localStorage.getItem(TEXTAREA_1_KEY);
+            const str2 = localStorage.getItem(TEXTAREA_2_KEY);
+
+            const textarea1 = document.getElementById('string1');
+            const textarea2 = document.getElementById('string2');
+            
+            // 저장된 데이터가 있다면 입력 필드의 값으로 설정합니다.
+            if (str1 !== null) {
+                textarea1.value = str1;
+            }
+            if (str2 !== null) {
+                textarea2.value = str2;
+            }
+
+            // ⭐️ 입력이 발생할 때마다 saveData 함수를 실행하여 데이터를 자동 저장합니다.
+            textarea1.addEventListener('input', saveData);
+            textarea2.addEventListener('input', saveData);
+        }
+
+        /**
+         * 두 텍스트 영역의 내용을 줄 단위로 비교하여 공통 항목을 찾아 출력합니다. (기존 로직)
+         */
+        function findCommon() {
+            const str1 = document.getElementById('string1').value;
+            const str2 = document.getElementById('string2').value;
+            const resultDiv = document.getElementById('result');
+            const resultText = document.getElementById('resultText');
+            
+            if (!str1 || !str2) {
+                alert('두 문자열을 모두 입력해주세요!');
+                return;
+            }
+            
+            // 줄바꿈으로 분리, 공백 제거, 빈 줄 필터링
+            const lines1 = str1.split('\n').map(line => line.trim()).filter(line => line);
+            const lines2 = str2.split('\n').map(line => line.trim()).filter(line => line);
+            
+            // Set을 이용한 효율적인 공통 항목 검색
+            const set2 = new Set(lines2);
+            const common = lines1.filter(item => set2.has(item));
+            
+            // 결과 표시
+            resultDiv.classList.add('show');
+            if (common.length > 0) {
+                resultText.textContent = common.join('\n');
+                resultText.classList.remove('empty-result');
+            } else {
+                resultText.textContent = '공통 항목이 없습니다.';
+                resultText.classList.add('empty-result');
+            }
+        }
+
+        // ⭐️ 페이지 로드 시 loadSavedData 함수를 실행하여 데이터 유지 기능을 활성화합니다.
+        document.addEventListener('DOMContentLoaded', loadSavedData);
+    </script>
+</body>
+</html>
