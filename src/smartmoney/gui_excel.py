@@ -440,7 +440,7 @@ class App:
         period_row = ttk.Frame(body)
         period_row.pack(anchor="w", pady=(0, 10))
         ttk.Label(period_row, text="주가 변동 기준:").pack(side="left")
-        self.period = tk.StringVar(value="1")
+        self.period = tk.StringVar(value="3")
         ttk.Combobox(
             period_row,
             textvariable=self.period,
