@@ -34,6 +34,9 @@ MIN_OPTIONAL_CHECKS = 2  # of OPTIONAL_CHECKS
 # Owner earnings far above net income usually mean customer money or payables passing through
 # operating cash flow (payment processors, working-capital swings); fall back to net income then.
 OWNER_EARNINGS_CAP = 1.5
+# Latest-year profit this many times the five-year average marks a fast grower whose five-year
+# owner-earnings average (and so its 상승여력) likely understates today's earning power.
+FAST_GROWTH_RATIO = 2.0
 
 # KSIC prefixes Buffett would treat as commodity-like or highly cyclical businesses.
 CYCLICAL_INDUSTRIES = {
@@ -56,6 +59,10 @@ VALUE_SCORE_RULES = {
         f"{LONG_TERM_GROWTH:g}%), 적정주가 = 현재가 × 내재가치 ÷ 시가총액"
     ),
     "상승여력": "내재가치 ÷ 시가총액 − 1 (%) — 현재가가 적정주가보다 낮을수록 큼",
+    "급성장주 표시": (
+        f"최근 사업연도 순이익이 5년 평균의 {FAST_GROWTH_RATIO:g}배를 넘으면 `가치점수 근거`에 표시 — "
+        "5년 평균 기반 상승여력이 현재 이익 수준을 과소평가할 수 있음 (점수에는 영향 없음)"
+    ),
     "버핏 체크": (
         f"필수 3개(흑자: 5년 연속 흑자 · 현금: 오너어닝 양수 5년 중 4년↑ · 업종: 경기민감 아님) 모두 + "
         f"선택 3개(ROE {CHECK_ROE:g}% 이상인 해 5년 중 4년↑ · 저부채: 부채비율 {CHECK_MAX_DEBT:g}% 미만 · "
@@ -225,6 +232,10 @@ def buffett_assessment(
         for y in recent
         if y.get("operating_income") is not None and y.get("revenue")
     ]
+    latest_income = recent[0].get("net_income")
+    if net_incomes and latest_income:
+        income_mean = sum(net_incomes) / len(net_incomes)
+        result["_fast_growth"] = income_mean > 0 and latest_income > income_mean * FAST_GROWTH_RATIO
     if roes:
         result["5년 평균 ROE(%)"] = sum(roes) / len(roes)
     if margins:
@@ -333,6 +344,8 @@ def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float,
         basis += f" (현금흐름이 순이익의 {OWNER_EARNINGS_CAP:g}배 초과 → 순이익 기준)"
     elif flags.get("_owner_earnings_capped") == "연도":
         basis += f" (현금흐름이 튄 연도는 순이익의 {OWNER_EARNINGS_CAP:g}배로 제한)"
+    if flags.get("_fast_growth"):
+        basis += f" · 급성장주: 최근 순이익이 5년 평균의 {FAST_GROWTH_RATIO:g}배↑ — 상승여력이 낮게 나왔을 수 있음"
     return (100 + _clamp(row["상승여력(%)"], GAP_RANGE)) * (100 + growth) / 100, basis
 
 
