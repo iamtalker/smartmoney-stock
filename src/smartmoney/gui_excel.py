@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import queue
+import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -473,7 +474,7 @@ class App:
         ttk.Label(period_row, text="     분석 기준일:").pack(side="left")
         self.as_of = tk.StringVar(value="")
         ttk.Entry(period_row, textvariable=self.as_of, width=12).pack(side="left", padx=8)
-        ttk.Label(period_row, text="비우면 최신 · 과거 검증은 예: 2026-08-25 (KRX 파일도 그날까지 기간으로)").pack(side="left")
+        ttk.Label(period_row, text="비우면 최신 · 과거 검증은 예: 20260825 (KRX 파일도 그날까지 기간으로)").pack(side="left")
 
         dart = ttk.LabelFrame(body, text="OpenDART 가치평가 — 인증키가 없으면 수급 분석만 저장", padding=10)
         dart.pack(fill="x", pady=(4, 12))
@@ -529,9 +530,13 @@ class App:
         as_of = None
         if self.as_of.get().strip():
             try:
-                as_of = datetime.strptime(self.as_of.get().strip(), "%Y-%m-%d").date()
+                # 20260825, 2026-08-25 and 2026.08.25 all work: only the digits count.
+                digits = re.sub(r"\D", "", self.as_of.get())
+                if len(digits) != 8:  # strptime would read 2026910 as some date; demand all eight digits
+                    raise ValueError(digits)
+                as_of = datetime.strptime(digits, "%Y%m%d").date()
             except ValueError:
-                messagebox.showerror("기준일 오류", "분석 기준일은 2026-08-25처럼 입력하거나 비워두세요.")
+                messagebox.showerror("기준일 오류", "분석 기준일은 20260825처럼 8자리로 입력하거나 비워두세요.")
                 return
             if as_of >= datetime.now().date():
                 messagebox.showerror("기준일 오류", "과거 시점 분석은 오늘 이전 날짜만 가능합니다. 최신 분석은 비워두세요.")
