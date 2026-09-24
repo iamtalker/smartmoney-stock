@@ -15,14 +15,22 @@ MISMATCH_RATIO = 2.0  # price/EPS vs market-cap/net-income PER gap that suggests
 DISCOUNT_RATE = 10.0  # %, Buffett-style hurdle rate for intrinsic value
 LONG_TERM_GROWTH = 3.0  # %, conservative perpetual growth of owner earnings
 GAP_RANGE = (-50.0, 100.0)  # clamp for 상승여력 (%) inside the value score
-PENALTY_GAP = -75.0  # 상승여력 (%) applied when the Buffett bar is failed — below any expensive good company
+# 상승여력 (%) applied when the Buffett bar is failed — both sit below any expensive good company (50).
+STRUCTURAL_PENALTY_GAP = -75.0  # losses, negative owner earnings, no usable PER → at most 25
+CONDITIONAL_PENALTY_GAP = -60.0  # cyclical industry, weak checklist, one-off/data warnings → at most 40
 GROWTH_RANGE = (-50.0, 50.0)  # clamp for operating income growth (%) inside the value score
+# Value score when the method cannot judge (financials, too little cash-flow history). "If in doubt,
+# don't": an unjudged stock should not outrank one that passed the checklist, so it sits at the
+# floor of the scored range (an expensive good company) rather than at 100.
+UNJUDGED_SCORE = 50.0
 
 # Buffett checklist, adjusted to the Korean market (a 15% ROE bar would fail almost everyone).
 CHECK_ROE = 10.0  # %, ROE bar that must hold in most years
 CHECK_MAX_DEBT = 100.0  # %, 부채총계 ÷ 자본총계
 CHECK_MARGIN = 10.0  # %, 5-year average operating margin (pricing power / moat)
-MIN_CHECKS = 3  # checks needed (of 6) before a value score is given
+REQUIRED_CHECKS = ("흑자", "현금", "업종")  # every one must pass
+OPTIONAL_CHECKS = ("ROE", "저부채", "마진")
+MIN_OPTIONAL_CHECKS = 2  # of OPTIONAL_CHECKS
 # Owner earnings far above net income usually mean customer money or payables passing through
 # operating cash flow (payment processors, working-capital swings); fall back to net income then.
 OWNER_EARNINGS_CAP = 1.5
@@ -39,8 +47,9 @@ VALUE_SCORE_RULES = {
     "오너어닝": (
         "영업활동현금흐름 − 유지 설비투자 − 리스부채 상환 (사업보고서 최근 5개 연도 평균). "
         "유지 설비투자 = 현금흐름표에 감가상각비가 있으면 min(유형·무형자산 취득, 감가상각비), 없으면 "
-        "취득액 − 성장 투자(유형자산 ÷ 매출 × 매출 증가분) — 증설 투자는 비용으로 보지 않음. "
-        f"5년 평균이 순이익 5년 평균의 {OWNER_EARNINGS_CAP:g}배를 넘으면 고객 예치금 등이 섞인 것으로 보고 순이익으로 대체"
+        "취득액 − 성장 투자(5년 평균 유형자산/매출 비율 × 매출 증가분) — 증설 투자는 비용으로 보지 않음. "
+        f"5년 평균이 순이익 5년 평균의 {OWNER_EARNINGS_CAP:g}배를 넘으면 고객 예치금 등이 섞인 것으로 보고 순이익으로 대체, "
+        f"그렇지 않으면 연도별로 그해 순이익의 {OWNER_EARNINGS_CAP:g}배를 상한으로 적용"
     ),
     "적정주가": (
         f"내재가치 = 5년 평균 오너어닝 × 지배주주 몫 × (1 + {LONG_TERM_GROWTH:g}%) ÷ ({DISCOUNT_RATE:g}% − "
@@ -48,22 +57,28 @@ VALUE_SCORE_RULES = {
     ),
     "상승여력": "내재가치 ÷ 시가총액 − 1 (%) — 현재가가 적정주가보다 낮을수록 큼",
     "버핏 체크": (
-        f"6개 중 통과 수 — ROE {CHECK_ROE:g}% 이상인 해 5년 중 4년↑ · 5년 연속 흑자 · 부채비율 {CHECK_MAX_DEBT:g}% 미만 · "
-        f"오너어닝 양수 5년 중 4년↑ · 5년 평균 영업이익률 {CHECK_MARGIN:g}%↑이고 적자 연도 없음(해자) · 경기민감 업종 아님"
+        f"필수 3개(흑자: 5년 연속 흑자 · 현금: 오너어닝 양수 5년 중 4년↑ · 업종: 경기민감 아님) 모두 + "
+        f"선택 3개(ROE {CHECK_ROE:g}% 이상인 해 5년 중 4년↑ · 저부채: 부채비율 {CHECK_MAX_DEBT:g}% 미만 · "
+        f"마진: 5년 평균 영업이익률 {CHECK_MARGIN:g}%↑이고 적자 연도 없음=해자) 중 {MIN_OPTIONAL_CHECKS}개 이상"
     ),
     "경기민감 업종": ", ".join(f"{name}({code})" for code, name in CYCLICAL_INDUSTRIES.items()),
     "금융업": (
-        f"업종코드 64·65·66(지주회사 64992 제외) — 현금흐름 구조가 달라 버핏식 평가 불가, 가치점수 중립(100). "
+        f"업종코드 64·65·66(지주회사 64992 제외) — 현금흐름 구조가 달라 버핏식 평가 불가, 가치점수 {UNJUDGED_SCORE:g}. "
         f"상승여력 열은 적정 PBR = ROE ÷ {DISCOUNT_RATE:g}% 기준 참고값"
     ),
     "영업이익 증가율": "전년 같은 기간 대비 영업이익 증가율 (%), 전년 적자→올해 흑자는 상한값 적용",
     "가치점수": (
         f"(100 + 상승여력[{GAP_RANGE[0]:g}~{GAP_RANGE[1]:g}]) × (100 + 영업이익 증가율"
-        f"[{GROWTH_RANGE[0]:g}~{GROWTH_RANGE[1]:g}]) ÷ 100 — 기준 100. 버핏 체크 {MIN_CHECKS}개 미만·경기민감 업종·"
-        f"오너어닝 마이너스·판단불가·주의 종목은 상승여력 {PENALTY_GAP:g}%로 감점(증가율은 감점 방향만 반영, 최대 25), "
-        "금융업과 재무 자료가 없는 종목은 100(중립), 증가율이 없으면 0% — 근거는 `가치점수 근거` 열"
+        f"[{GROWTH_RANGE[0]:g}~{GROWTH_RANGE[1]:g}]) ÷ 100 — 기준 100. 기준 미달은 증가율을 감점 방향만 반영하고 "
+        f"구조적 문제(판단불가·적자 연도·오너어닝 마이너스)는 상승여력 {STRUCTURAL_PENALTY_GAP:g}%(최대 25), "
+        f"조건부 미달(경기민감·주의·현금 체크 미달·선택 체크 부족)은 {CONDITIONAL_PENALTY_GAP:g}%(최대 40). "
+        f"금융업·현금흐름 자료 부족은 {UNJUDGED_SCORE:g}(평가 불가 → 보수적 중립, 기준을 통과한 우량주보다 앞서지 않게), "
+        "증가율이 없으면 0% — 근거는 `가치점수 근거` 열"
     ),
-    "최종점수": "수급가격점수 × 가치점수 ÷ 100 — 가치점수가 100이면 수급가격점수와 같음",
+    "최종점수": (
+        "수급백분위 × 가치점수 ÷ 100 — 수급백분위는 수급+가치 시트 종목 안에서 수급가격점수의 순위 백분율(0~100). "
+        "수급가격점수는 종목 간 수백 배 차이가 나 가치점수를 압도하므로 백분위로 바꾸고, 가치점수는 100 = 중립 척도를 그대로 사용"
+    ),
 }
 
 LABEL_RULES = {
@@ -132,12 +147,14 @@ def cyclical_industry(industry_code: str) -> str | None:
     return None
 
 
-def owner_earnings(years: dict[int, dict[str, float | None]], year: int) -> float | None:
+def owner_earnings(
+    years: dict[int, dict[str, float | None]], year: int, ppe_to_sales: float | None
+) -> float | None:
     """Operating cash flow − maintenance capex − lease repayments for one fiscal year.
 
     Only maintenance capex is a cost of staying in business. It is depreciation when the cash
     flow statement shows it; otherwise purchases minus the growth share (Greenwald): the
-    PP&E needed per won of sales times the year's sales increase.
+    PP&E needed per won of sales (averaged over the years) times the year's sales increase.
     """
     data = years[year]
     cfo, purchases = data.get("cfo"), data.get("purchases")
@@ -145,13 +162,11 @@ def owner_earnings(years: dict[int, dict[str, float | None]], year: int) -> floa
         return None
     maintenance = purchases
     depreciation = data.get("depreciation")
-    previous = years.get(year - 1, {})
-    revenue, prior_revenue, ppe = data.get("revenue"), previous.get("revenue"), data.get("ppe")
+    revenue, prior_revenue = data.get("revenue"), years.get(year - 1, {}).get("revenue")
     if depreciation is not None:
         maintenance = min(purchases, depreciation)
-    elif revenue and prior_revenue and ppe is not None and revenue > prior_revenue:
-        growth_capex = ppe / revenue * (revenue - prior_revenue)
-        maintenance = max(purchases - growth_capex, 0.0)
+    elif ppe_to_sales is not None and revenue and prior_revenue and revenue > prior_revenue:
+        maintenance = max(purchases - ppe_to_sales * (revenue - prior_revenue), 0.0)
     return cfo - maintenance - (data.get("lease") or 0)
 
 
@@ -178,7 +193,8 @@ def buffett_assessment(
         "5년 평균 영업이익률(%)": None,
         "부채비율(%)": debt_ratio,
         # Internal flags for value_score; the caller strips keys that start with "_".
-        "_checks": 0,
+        "_failed_required": [],
+        "_optional_passed": 0,
         "_financial": is_financial(industry_code),
         "_cyclical": False,
         "_owner_earnings": None,
@@ -190,6 +206,8 @@ def buffett_assessment(
     recent = [years[year] for year in recent_years]
     if len(recent) < 3:
         result["버핏 체크"] = "적용불가(연간 자료 3년 미만)"
+        # Too little history is a data gap, not a verdict on the business.
+        result["_insufficient"] = True
         return result
 
     def values(key: str) -> list[float]:
@@ -197,7 +215,10 @@ def buffett_assessment(
 
     roes = [y["net_income"] / y["equity"] * 100 for y in recent if y.get("net_income") is not None and y.get("equity")]
     net_incomes = values("net_income")
-    earnings = [value for value in (owner_earnings(years, year) for year in recent_years) if value is not None]
+    ratios = [y["ppe"] / y["revenue"] for y in recent if y.get("ppe") is not None and y.get("revenue")]
+    ppe_to_sales = sum(ratios) / len(ratios) if ratios else None
+    yearly = {year: owner_earnings(years, year, ppe_to_sales) for year in recent_years}
+    earnings = [value for value in yearly.values() if value is not None]
     margins = [
         y["operating_income"] / y["revenue"] * 100
         for y in recent
@@ -220,7 +241,8 @@ def buffett_assessment(
         "업종": cyclical is None,
     }
     passed = [name for name, ok in checks.items() if ok]
-    result["_checks"] = len(passed)
+    result["_failed_required"] = [name for name in REQUIRED_CHECKS if not checks[name]]
+    result["_optional_passed"] = sum(checks[name] for name in OPTIONAL_CHECKS)
     result["_cyclical"] = cyclical is not None
     result["버핏 체크"] = f"{len(passed)}/6 ({'·'.join(passed) or '없음'})" + (f" — 경기민감: {cyclical}" if cyclical else "")
 
@@ -228,8 +250,20 @@ def buffett_assessment(
         average = sum(earnings) / len(earnings)
         income_average = sum(net_incomes) / len(net_incomes) if net_incomes else None
         if income_average and income_average > 0 and average > income_average * OWNER_EARNINGS_CAP:
+            # Cash flow runs far above profit every year: customer money, not owner earnings.
             average = income_average
-            result["_owner_earnings_capped"] = True
+            result["_owner_earnings_capped"] = "평균"
+        else:
+            # A single year's cash-flow spike is held to the same multiple of that year's profit.
+            capped = []
+            for year, value in yearly.items():
+                income = years[year].get("net_income")
+                if value is not None and income and income > 0 and value > income * OWNER_EARNINGS_CAP:
+                    value = income * OWNER_EARNINGS_CAP
+                    result["_owner_earnings_capped"] = "연도"
+                if value is not None:
+                    capped.append(value)
+            average = sum(capped) / len(capped)
         result["오너어닝(5년 평균, 억원)"] = average / 1e8
         result["_owner_earnings"] = average
         if average > 0:
@@ -259,29 +293,45 @@ def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float,
         return 100.0, "재무 자료 없음 — 중립(100)"
     growth = row.get("영업이익 증가율(%)")
     growth = 0.0 if growth is None else _clamp(growth, GROWTH_RANGE)
-    shortfalls: list[str] = []
-    if row.get("가치 판단") in ("판단불가", "주의(일회성 의심)", "주의(데이터 확인)"):
-        shortfalls.append(row["가치 판단"])
+    structural: list[str] = []  # the business itself is failing
+    conditional: list[str] = []  # a good business in the wrong place, or data to double-check
+    label = row.get("가치 판단")
+    if label == "판단불가":
+        structural.append(label)
+    elif label in ("주의(일회성 의심)", "주의(데이터 확인)"):
+        conditional.append(label)
     if flags.get("_cyclical"):
-        shortfalls.append("경기민감 업종")
-    if not flags.get("_financial"):
-        if flags.get("_checks", 0) < MIN_CHECKS:
-            shortfalls.append(f"버핏 체크 {flags.get('_checks', 0)}/6")
+        conditional.append("경기민감 업종")
+    if not flags.get("_financial") and not flags.get("_insufficient"):
+        failed = flags.get("_failed_required", [])
+        if "흑자" in failed:
+            structural.append("5년 중 적자 연도")
         owner = flags.get("_owner_earnings")
         if owner is not None and owner <= 0:
-            shortfalls.append("오너어닝 마이너스")
-    if shortfalls:
+            structural.append("오너어닝 마이너스")
+        elif "현금" in failed:
+            conditional.append("오너어닝 마이너스 연도 2년↑")
+        optional = flags.get("_optional_passed", 0)
+        if optional < MIN_OPTIONAL_CHECKS:
+            conditional.append(f"ROE·저부채·마진 중 {optional}개 통과")
+    if structural or conditional:
         # Growth can only lower a failed stock's score, never lift it back up.
-        basis = f"기준 미달 감점(상승여력 {PENALTY_GAP:g}% 적용): " + ", ".join(shortfalls)
-        return (100 + PENALTY_GAP) * (100 + min(growth, 0.0)) / 100, basis
+        gap = STRUCTURAL_PENALTY_GAP if structural else CONDITIONAL_PENALTY_GAP
+        kind = "구조적 문제" if structural else "조건부 미달"
+        basis = f"기준 미달 감점 — {kind}(상승여력 {gap:g}% 적용): " + ", ".join(structural + conditional)
+        return (100 + gap) * (100 + min(growth, 0.0)) / 100, basis
     if flags.get("_financial"):
-        # Korean financials trade far below book, so a PBR·ROE gap overstates them; stay neutral.
-        return 100.0, "금융업 — 버핏식 평가 불가, 중립(100). 상승여력은 PBR·ROE 기준 참고값"
+        # Korean financials trade far below book, so a PBR·ROE gap overstates them.
+        return UNJUDGED_SCORE, (
+            f"금융업 — 버핏식 평가 불가, 보수적 중립({UNJUDGED_SCORE:g}). 상승여력은 PBR·ROE 기준 참고값"
+        )
     if row.get("상승여력(%)") is None:
-        return 100.0, "현금흐름 자료 부족으로 상승여력 계산 불가 — 중립(100)"
+        return UNJUDGED_SCORE, f"현금흐름 자료 부족으로 상승여력 계산 불가 — 보수적 중립({UNJUDGED_SCORE:g})"
     basis = "버핏 상승여력"
-    if flags.get("_owner_earnings_capped"):
+    if flags.get("_owner_earnings_capped") == "평균":
         basis += f" (현금흐름이 순이익의 {OWNER_EARNINGS_CAP:g}배 초과 → 순이익 기준)"
+    elif flags.get("_owner_earnings_capped") == "연도":
+        basis += f" (현금흐름이 튄 연도는 순이익의 {OWNER_EARNINGS_CAP:g}배로 제한)"
     return (100 + _clamp(row["상승여력(%)"], GAP_RANGE)) * (100 + growth) / 100, basis
 
 

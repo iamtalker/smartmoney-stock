@@ -173,7 +173,8 @@ VALUE_COLUMNS = [
 ]
 LOOKUP_COLUMNS = ["현재가 기준일", "EPS 기준", "사업연도", "보고서코드", "재무제표 기준", "업종코드", "상태"]
 NUMBER_FORMATS = {
-    "최종점수": "#,##0.00",
+    "최종점수": "0.00",
+    "수급백분위": "0.0",
     "가치점수": "0.00",
     "상승여력(%)": "0.0",
     "영업이익 증가율(%)": "0.0",
@@ -265,12 +266,18 @@ def write_analysis_report(
         missing = combined["가치점수"].isna()
         combined.loc[missing, "가치점수"] = 100.0
         combined.loc[missing, "가치점수 근거"] = "가치평가 결과 없음 — 중립(100)"
-        combined["최종점수"] = combined["수급가격점수"] * combined["가치점수"] / 100
+        # Raw supply scores spread ~230× (13–3,000) and would drown out the value score, so supply
+        # becomes a percentile within this list. The value score keeps its own scale (100 = neutral):
+        # a percentile would lift penalised stocks, which tie in large numbers at the bottom.
+        combined["수급백분위"] = combined["수급가격점수"].rank(pct=True) * 100
+        combined["최종점수"] = combined["수급백분위"] * combined["가치점수"] / 100
         combined = combined.sort_values(["최종점수", "수급순위"], ascending=[False, True])
         combined.insert(0, "최종순위", range(1, len(combined) + 1))
         summary = ["최종순위", "종목명", "종목코드", "최종점수"]
-        groups = [("종합", summary), ("수급", flow_columns), ("가치평가", VALUE_COLUMNS)]
-        sheets["수급+가치"] = (combined[summary + flow_columns + VALUE_COLUMNS], groups)
+        flow_group = [*flow_columns[:2], "수급백분위", *flow_columns[2:]]
+        value_group = VALUE_COLUMNS
+        groups = [("종합", summary), ("수급", flow_group), ("가치평가", value_group)]
+        sheets["수급+가치"] = (combined[summary + flow_group + value_group], groups)
     else:
         sheets["수급 상위 80"] = (ranked.head(80), None)
     sheets["수급 전체 분석"] = (ranked, None)
