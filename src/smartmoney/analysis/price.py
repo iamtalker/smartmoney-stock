@@ -69,7 +69,9 @@ def _analyze_one(name: str, smart_money: float, stock: dict, months: int) -> dic
         raise ValueError("기준일 종가가 0 이하입니다.")
     change = (latest_price - old_price) / old_price * 100
     rate = smart_money / market_cap * 100
-    score = rate * (100 - change)
+    # Squared price factor (user decision 2026-09-25): a 20% rise keeps 0.64 of the score and a 20%
+    # fall lifts it 1.44×, versus 0.8/1.2 before. Floored at zero so a 100%+ rise cannot flip the sign.
+    score = rate * max(100 - change, 0) ** 2 / 100
 
     return {
         "종목명": name,
@@ -118,7 +120,7 @@ def analyze_prices(
         "가격 분석 기간": f"{months}개월",
         "수급 입력 기간": "원본 Excel에 기간정보가 없어 확인 필요",
         "기관·연기금 중복 여부": "미확인 — 기존 EXE처럼 별도 합산",
-        "계산식": "스마트머니 투입률 × (100 − 기간 주가변동률)",
+        "계산식": "스마트머니 투입률 × max(100 − 기간 주가변동률, 0)² ÷ 100 (주가 반영 2배 강화, 2026-09-25)",
         "투입률 계산식": "스마트머니 우위 ÷ 시가총액 × 100",
         "생성 시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }

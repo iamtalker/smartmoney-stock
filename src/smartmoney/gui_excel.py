@@ -13,6 +13,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
 from smartmoney.analysis.price import analyze_prices
+from smartmoney.analysis.tracking import record_picks, track_performance
 from smartmoney.analysis.opendart import (
     REPORT_CODES,
     fetch_per_batch,
@@ -239,8 +240,13 @@ def write_analysis_report(
     metadata: dict[str, str],
     months: int,
     output_dir: Path,
+    history_path: Path | None = None,
 ) -> Path:
-    """Write the smart-money scores, joined with value metrics when a valuation ran."""
+    """Write the smart-money scores, joined with value metrics when a valuation ran.
+
+    With history_path, this run's picks (and a supply-only comparison group) are appended to the
+    record and every past record is priced against the market in the 성과 sheets.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"스마트머니_분석_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
@@ -310,6 +316,29 @@ def write_analysis_report(
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
         groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
         sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_group, *dropped_value]], groups)
+
+        if history_path is not None:
+            as_of = next((day for day in valuation["현재가 기준일"].dropna().astype(str) if day), "")
+            supply_only = combined.sort_values("수급순위")
+            try:
+                if as_of:
+                    record_picks(history_path, survivors, supply_only, as_of, months)
+                tracked = track_performance(history_path)
+            except Exception as exc:  # tracking must never cost the user the main report
+                tracked = None
+                metadata = {**metadata, "성과 추적": f"이번 실행에서는 성과 추적을 만들지 못했습니다: {exc}"}
+            if tracked is not None:
+                summary_frame, detail_frame = tracked
+                sheets["성과 요약"] = (summary_frame, None)
+                sheets["성과 추적 상세"] = (detail_frame, None)
+                metadata = {
+                    **metadata,
+                    "성과 추적": (
+                        f"매 실행의 본질 통과 종목과 비교군(수급만 상위 10)을 {history_path.name}에 기록하고, "
+                        "기준일 종가 대비 현재 종가 수익률과 같은 시장 지수(코스피·코스닥) 대비 초과수익률을 계산. "
+                        "액면분할·병합이 있으면 수익률이 왜곡될 수 있음"
+                    ),
+                }
     else:
         sheets["수급 상위 80"] = (ranked.head(80), None)
     sheets["수급 전체 분석"] = (ranked, None)
@@ -489,7 +518,10 @@ class App:
             if skipped:
                 metadata["가치평가"] = skipped
 
-            output = write_analysis_report(scores, valuation, errors, metadata, months, output_dir)
+            output = write_analysis_report(
+                scores, valuation, errors, metadata, months, output_dir,
+                history_path=output_dir / "history" / "추천기록.csv",
+            )
             self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
         except Exception as exc:
             self.events.put(("error", str(exc)))

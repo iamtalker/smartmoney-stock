@@ -1,0 +1,143 @@
+"""Keep every run's picks and measure how they have done since.
+
+There is no historical investor-flow data to backtest with, so the tool builds its own record:
+each run appends the stocks it selected, and later runs price those records against the market.
+A supply-only group is recorded beside the gated picks so the value gate can be judged on results.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+
+import pandas as pd
+
+from .price import BASE_URL, _get_json
+
+HISTORY_COLUMNS = [
+    "기준일", "기록시각", "그룹", "순위", "종목코드", "종목명", "기준가(원)",
+    "수급가격점수", "가치점수", "최종점수", "상승여력(%)",
+]
+GROUP_PICKS = "본질 통과"
+GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
+SUPPLY_ONLY_COUNT = 10
+INDEX_BY_MARKET = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+
+
+def _day(value: object) -> date | None:
+    text = str(value or "").strip().replace("-", "")[:8]
+    try:
+        return datetime.strptime(text, "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
+def record_picks(
+    history_path: Path, picks: pd.DataFrame, supply_ranked: pd.DataFrame, as_of: str, months: int
+) -> None:
+    """Append this run's picks and the supply-only comparison group.
+
+    Groups carry the supply period, so 1·3·6-month runs on the same day are kept apart and can be
+    compared later; rerunning the same period on the same 기준일 replaces that run's rows.
+    """
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def rows(frame: pd.DataFrame, group: str, rank_column: str) -> pd.DataFrame:
+        def numbers(column: str):
+            # The comparison group has no 최종점수; keep a float column so concat stays well-typed.
+            return frame[column].astype(float).to_numpy() if column in frame else float("nan")
+
+        out = pd.DataFrame({
+            "기준일": as_of,
+            "기록시각": stamp,
+            "그룹": group,
+            "순위": frame[rank_column].to_numpy(),
+            "종목코드": frame["종목코드"].astype(str).str.zfill(6).to_numpy(),
+            "종목명": frame["종목명"].to_numpy(),
+            "기준가(원)": numbers("현재종가(원)"),
+            "수급가격점수": numbers("수급가격점수"),
+            "가치점수": numbers("가치점수"),
+            "최종점수": numbers("최종점수"),
+            "상승여력(%)": numbers("상승여력(%)"),
+        }, index=range(len(frame)))
+        return out[HISTORY_COLUMNS]
+
+    period = f" ({months}개월)"
+    new = pd.concat([
+        rows(picks, GROUP_PICKS + period, "최종순위"),
+        rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),
+    ], ignore_index=True)
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    if history_path.exists():
+        old = pd.read_csv(history_path, dtype={"종목코드": str, "기준일": str}, encoding="utf-8-sig")
+        old = old.loc[~((old["기준일"] == as_of) & old["그룹"].isin(set(new["그룹"])))]
+        new = pd.concat([old, new], ignore_index=True)
+    new.to_csv(history_path, index=False, encoding="utf-8-sig")
+
+
+def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """Price every recorded pick at the latest close and compare with its market index."""
+    if not history_path.exists():
+        return None
+    history = pd.read_csv(history_path, dtype={"종목코드": str, "기준일": str}, encoding="utf-8-sig")
+    if history.empty:
+        return None
+
+    quotes = _get_json(f"{BASE_URL}/quotes.json")
+    items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or []
+    latest_day = str(quotes.get("as_of_iso") or quotes.get("as_of") or "")
+    by_code = {
+        str(item.get("종목코드") or item.get("code") or "").zfill(6): item for item in items
+    }
+    index_series = _get_json(f"{BASE_URL}/market_index_history.json").get("series", {})
+    index_rows = {
+        name: sorted((_day(day), float(close)) for day, close in series.get("rows", []) if _day(day))
+        for name, series in index_series.items()
+    }
+
+    def index_close(name: str, day: date | None) -> float | None:
+        rows = index_rows.get(name) or []
+        found = [close for when, close in rows if day and when <= day]
+        return found[-1] if found else None
+
+    today = _day(latest_day)
+    current, markets = [], []
+    for code in history["종목코드"]:
+        item = by_code.get(str(code).zfill(6), {})
+        price = item.get("clpr", item.get("close"))
+        current.append(float(price) if price not in (None, "") else None)
+        markets.append(item.get("mrktCtg", ""))
+    history["현재가(원)"] = current
+    history["현재가 기준일"] = latest_day
+    history["시장"] = markets
+    history["경과일"] = [
+        (today - start).days if today and (start := _day(day)) else None for day in history["기준일"]
+    ]
+    history["수익률(%)"] = (history["현재가(원)"] / history["기준가(원)"] - 1) * 100
+    market_returns = []
+    for market, day in zip(history["시장"], history["기준일"]):
+        name = INDEX_BY_MARKET.get(str(market))
+        start, end = (index_close(name, _day(day)), index_close(name, today)) if name else (None, None)
+        market_returns.append((end / start - 1) * 100 if start and end else None)
+    history["시장지수 수익률(%)"] = market_returns
+    history["초과수익률(%)"] = history["수익률(%)"] - history["시장지수 수익률(%)"]
+
+    summary = (
+        history.groupby(["기준일", "그룹"], sort=False)
+        .agg(
+            종목수=("종목코드", "count"),
+            경과일=("경과일", "first"),
+            평균수익률=("수익률(%)", "mean"),
+            평균초과수익률=("초과수익률(%)", "mean"),
+            상승종목비율=("수익률(%)", lambda values: (values > 0).mean() * 100),
+        )
+        .reset_index()
+        .rename(columns={
+            "평균수익률": "평균 수익률(%)",
+            "평균초과수익률": "평균 초과수익률(%)",
+            "상승종목비율": "오른 종목 비율(%)",
+        })
+        .sort_values(["기준일", "그룹"], ascending=[False, True])
+    )
+    detail = history.sort_values(["기준일", "그룹", "순위"], ascending=[False, True, True])
+    return summary, detail
