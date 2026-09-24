@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
 from smartmoney.analysis.price import analyze_prices
@@ -149,38 +150,28 @@ def latest_report_default(today: datetime) -> tuple[int, str]:
 
 
 VALUE_COLUMNS = [
+    "가치점수",
+    "가치점수 근거",
     "가치 판단",
     "주의 신호",
-    "가치점수",
     "괴리율(%)",
     "영업이익 증가율(%)",
-    "버핏 체크",
+    "현재종가(원)",
     "적정주가(원)",
-    "오너어닝(5년 평균, 억원)",
-    "5년 평균 ROE(%)",
-    "5년 평균 영업이익률(%)",
-    "부채비율(%)",
+    "버핏 체크",
     "PER(배)",
     "PBR(배)",
     "ROE(%)",
+    "5년 평균 ROE(%)",
+    "5년 평균 영업이익률(%)",
+    "부채비율(%)",
+    "오너어닝(5년 평균, 억원)",
     "ROA(총자산영업이익률, %)",
     "EPS_TTM(원)",
     "순이익(TTM, 억원)",
     "영업이익(TTM, 억원)",
 ]
-VALUATION_SHEET_COLUMNS = [
-    "종목코드",
-    "종목명",
-    *VALUE_COLUMNS,
-    "현재종가(원)",
-    "현재가 기준일",
-    "EPS 기준",
-    "사업연도",
-    "보고서코드",
-    "재무제표 기준",
-    "업종코드",
-    "상태",
-]
+LOOKUP_COLUMNS = ["현재가 기준일", "EPS 기준", "사업연도", "보고서코드", "재무제표 기준", "업종코드", "상태"]
 NUMBER_FORMATS = {
     "최종점수": "#,##0.00",
     "가치점수": "0.00",
@@ -205,6 +196,37 @@ NUMBER_FORMATS = {
     "순이익(TTM, 억원)": "#,##0",
     "영업이익(TTM, 억원)": "#,##0",
 }
+GROUP_COLORS = {"종합": "D9D9D9", "종목": "D9D9D9", "수급": "DDEBF7", "가치평가": "E2EFDA", "조회 정보": "F2F2F2"}
+
+
+def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dict[str, str]) -> None:
+    """Group-header row, frozen panes, filter, number formats and widths for one sheet."""
+    header_row = 2 if groups else 1
+    if groups:
+        column = 1
+        for name, columns in groups:
+            fill = PatternFill("solid", fgColor=GROUP_COLORS[name])
+            last = column + len(columns) - 1
+            sheet.merge_cells(start_row=1, start_column=column, end_row=1, end_column=last)
+            label = sheet.cell(row=1, column=column, value=name)
+            label.font = Font(bold=True)
+            label.alignment = Alignment(horizontal="center")
+            for index in range(column, last + 1):
+                sheet.cell(row=1, column=index).fill = fill
+                sheet.cell(row=2, column=index).fill = fill
+            column = last + 1
+        # Keep the first group (stock identity and total) visible while scrolling.
+        sheet.freeze_panes = sheet.cell(row=3, column=len(groups[0][1]) + 1)
+    else:
+        sheet.freeze_panes = "C2" if sheet.max_column > 4 else "A2"
+    sheet.auto_filter.ref = f"A{header_row}:{sheet.cell(row=sheet.max_row, column=sheet.max_column).coordinate}"
+    for cells in sheet.iter_cols(min_row=header_row):
+        number_format = formats.get(cells[0].value)
+        if number_format:
+            for cell in cells[1:]:
+                cell.number_format = number_format
+        width = max(len(str(cell.value or "")) for cell in cells)
+        sheet.column_dimensions[cells[0].column_letter].width = min(max(width + 2, 10), 40)
 
 
 def write_analysis_report(
@@ -219,49 +241,50 @@ def write_analysis_report(
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"스마트머니_분석_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
+    flow_columns = ["수급순위", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
     ranked = scores.copy()
     ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
-    sheets: dict[str, pd.DataFrame] = {}
+    sheets: dict[str, tuple[pd.DataFrame, list[tuple[str, list[str]]] | None]] = {}
     if valuation is not None:
-        valuation = valuation.reindex(columns=VALUATION_SHEET_COLUMNS)
-        combined = ranked.head(80)[
-            ["수급순위", "종목명", "종목코드", "수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
-        ].merge(valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left")
-        combined["최종점수"] = combined["수급가격점수"] * combined["가치점수"] / 100
-        combined = combined[
-            ["최종점수", "수급순위", "종목명", "종목코드", "가치 판단", "주의 신호", "수급가격점수", "투입률(%)", change,
-             *VALUE_COLUMNS[2:], "스마트머니우위(원)", "시가총액(원)"]
-        ]
-        combined["가치 판단"] = combined["가치 판단"].fillna("판단불가")
-        # Stocks without a value score keep their smart-money order below the scored ones.
-        sheets["수급+가치"] = combined.sort_values(
-            ["최종점수", "수급순위"], ascending=[False, True], na_position="last"
+        valuation = valuation.reindex(columns=["종목코드", "종목명", *VALUE_COLUMNS, *LOOKUP_COLUMNS])
+        # Preferred shares and fresh listings have no statements of their own; leave them out.
+        no_statements = valuation["재무제표 기준"].fillna("") == ""
+        excluded = valuation.loc[no_statements, ["종목코드", "종목명"]]
+        valuation = valuation.loc[~no_statements]
+        metadata = {
+            **metadata,
+            "제외 종목(재무 자료 없음)": ", ".join(excluded["종목명"]) or "없음",
+            "제외 기준": "우선주·신규상장 등 OpenDART 재무제표가 없는 종목은 수급+가치·가치평가 시트에서 제외 (수급 전체 분석 시트에는 남김)",
+        }
+        combined = ranked.head(80)[["종목명", "종목코드", *flow_columns]]
+        combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
+            valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
+        # A stock missing from the valuation is neutral, so every stock still gets a total.
+        missing = combined["가치점수"].isna()
+        combined.loc[missing, "가치점수"] = 100.0
+        combined.loc[missing, "가치점수 근거"] = "가치평가 결과 없음 — 중립(100)"
+        combined["최종점수"] = combined["수급가격점수"] * combined["가치점수"] / 100
+        combined = combined.sort_values(["최종점수", "수급순위"], ascending=[False, True])
+        combined.insert(0, "최종순위", range(1, len(combined) + 1))
+        summary = ["최종순위", "종목명", "종목코드", "최종점수"]
+        groups = [("종합", summary), ("수급", flow_columns), ("가치평가", VALUE_COLUMNS)]
+        sheets["수급+가치"] = (combined[summary + flow_columns + VALUE_COLUMNS], groups)
     else:
-        sheets["수급 상위 80"] = ranked.head(80)
-    sheets["수급 전체 분석"] = ranked
+        sheets["수급 상위 80"] = (ranked.head(80), None)
+    sheets["수급 전체 분석"] = (ranked, None)
     if valuation is not None:
-        sheets["가치평가 전체"] = valuation
-    sheets["조회 오류"] = pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"])
-    sheets["조회 기준"] = pd.DataFrame(metadata.items(), columns=["항목", "값"])
+        groups = [("종목", ["종목코드", "종목명"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
+        sheets["가치평가 전체"] = (valuation, groups)
+    sheets["조회 오류"] = (pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"]), None)
+    sheets["조회 기준"] = (pd.DataFrame(metadata.items(), columns=["항목", "값"]), None)
 
-    frozen = {"수급+가치": "D2", "수급 상위 80": "C2", "수급 전체 분석": "C2", "가치평가 전체": "C2"}
     formats = {**NUMBER_FORMATS, change: "0.00"}
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        for name, frame in sheets.items():
-            frame.to_excel(writer, index=False, sheet_name=name)
-        for sheet in writer.sheets.values():
-            sheet.freeze_panes = frozen.get(sheet.title, "A2")
-            sheet.auto_filter.ref = sheet.dimensions
-            for cells in sheet.columns:
-                number_format = formats.get(cells[0].value)
-                if number_format:
-                    for cell in cells[1:]:
-                        cell.number_format = number_format
-                letter = cells[0].column_letter
-                width = max(len(str(cell.value or "")) for cell in cells)
-                sheet.column_dimensions[letter].width = min(max(width + 2, 12), 45)
+        for name, (frame, groups) in sheets.items():
+            frame.to_excel(writer, index=False, sheet_name=name, startrow=1 if groups else 0)
+            _style_sheet(writer.sheets[name], groups, formats)
     return output
 
 

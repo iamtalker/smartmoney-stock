@@ -19,6 +19,7 @@ from .valuation import (
     LABEL_RULES,
     VALUE_SCORE_RULES,
     buffett_assessment,
+    financial_fair_value,
     is_financial,
     operating_growth,
     value_label,
@@ -737,6 +738,7 @@ def fetch_per_batch(
             "영업이익(TTM, 억원)": None,
             "영업이익 증가율(%)": None,
             "가치점수": None,
+            "가치점수 근거": "",
             "적정주가(원)": None,
             "괴리율(%)": None,
             "버핏 체크": "",
@@ -755,7 +757,7 @@ def fetch_per_batch(
         negative_equity = False
         parent_income: float | None = None
         net_income_ttm: float | None = None
-        checks = 0
+        flags: dict = {}
 
         def note(message: str) -> None:
             notes.append(message)
@@ -868,7 +870,7 @@ def fetch_per_batch(
                     market_cap=market_cap,
                     close=quote["close"] if quote else None,
                 )
-                checks = buffett.pop("_checks")
+                flags = {key: buffett.pop(key) for key in [key for key in buffett if key.startswith("_")]}
                 row.update(buffett)
             except Exception as exc:
                 note(str(exc))
@@ -881,7 +883,11 @@ def fetch_per_batch(
         )
         row["주의 신호"] = ", ".join(signals)
         row["가치 판단"] = value_label(row, signals)
-        row["가치점수"] = value_score(row, checks)
+        if flags.get("_financial"):
+            row.update(financial_fair_value(row))
+        row["가치점수"], row["가치점수 근거"] = value_score(
+            row, flags, has_statements=bool(row["재무제표 기준"])
+        )
         if notes:
             row["상태"] = "; ".join(notes)
         output_rows.append(row)
