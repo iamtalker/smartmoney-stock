@@ -65,6 +65,8 @@ RULES = {
         "수급 상위 30개 중 코스피·코스닥 각각 ROE 상위 5개씩 — 한 시장이 5개 미만이면 빈자리 안 채움 "
         "(D가 코스닥 73%로 쏠리고 코스닥 종목의 큰 손실이 잦아 사용자 제안, 2026-09-25 등록 — 그 이후 기준일로만 판단)"
     ),
+    "D-ROA 수급 상위 30 중 ROA 상위 10": "D에서 ROE 대신 총자산영업이익률(ROA 열)로 순위 (진단)",
+    "D-RR 수급 상위 30 중 ROE·ROA 순위 합 상위 10": "상위 30개 안에서 ROE 순위와 ROA 순위를 더해 작은 순 10개 — 둘 다 좋은 종목 (진단)",
     "D-X 발견 5가지 모두 적용": (
         "흑자(ROE>0)·120일선 위 종목만 → 주가 감점 없이 투입률 순 상위 30 → 코스피·코스닥 각각 ROE 상위 5 "
         "(2026-09-25 상·하위 10% 종목 공통점에서 도출, 사용자 결정으로 등록 — 같은 데이터로 만든 규칙이라 과거 성과는 부풀려짐, 이후 기준일로만 판단)"
@@ -108,7 +110,7 @@ def _read_run(path: Path) -> tuple[pd.DataFrame, set[str]]:
     supply = supply.loc[supply["시가총액(원)"] >= MIN_MARKET_CAP].sort_values("수급가격점수", ascending=False)
     value = pd.read_excel(path, "가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
     value["종목코드"] = value["종목코드"].str.zfill(6)
-    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드"]
+    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드", "ROA(총자산영업이익률, %)"]
     frame = supply.merge(value[keep], on="종목코드", how="left")
     picks = pd.read_excel(path, "본질 통과", header=1, dtype={"종목코드": str})
     picks = picks.loc[pd.to_numeric(picks["최종순위"], errors="coerce").notna()]
@@ -199,6 +201,12 @@ def _picks(
             code for name in ("KOSPI", "KOSDAQ")
             for code in pool.loc[pool["종목코드"].map(market_of) == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
         ],
+        "D-ROA 수급 상위 30 중 ROA 상위 10": frame.head(ROE_POOL).dropna(subset=["ROA(총자산영업이익률, %)"]).nlargest(PICK_COUNT, "ROA(총자산영업이익률, %)")["종목코드"].tolist(),
+        "D-RR 수급 상위 30 중 ROE·ROA 순위 합 상위 10": (
+            frame.head(ROE_POOL).dropna(subset=["ROE(%)", "ROA(총자산영업이익률, %)"])
+            .assign(_rank=lambda f: f["ROE(%)"].rank(ascending=False) + f["ROA(총자산영업이익률, %)"].rank(ascending=False))
+            .nsmallest(PICK_COUNT, "_rank")["종목코드"].tolist()
+        ),
         "D-X 발견 5가지 모두 적용": combo(),
         "D-X−흑자": combo(profitable=False),
         "D-X−120일선": combo(trend=False),
