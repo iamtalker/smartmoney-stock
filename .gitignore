@@ -8,5 +8,11 @@ build/
 *.exe
 *.xlsx
 *.xls
-output/
-krx_data/
+# Result workbooks can be rebuilt from krx_data + code; the OpenDART key must never be recorded.
+output/*
+# ...but the performance record is the one thing that cannot be rebuilt (the real, forward test).
+!output/history/
+output/history/*
+!output/history/추천기록.csv
+# KRX downloads are original data that cannot be recreated and never change once saved.
+!krx_data/**/*.xlsx
