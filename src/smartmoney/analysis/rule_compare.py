@@ -76,6 +76,10 @@ RULES = {
     "D-V근접 상위30 중 해자+상승여력>-20%": "외부 검토 제안: D-V의 저평가 조건을 상승여력 > -20%로 완화 (진단)",
     "D-V상승여력순 D-V를 상승여력 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 상승여력 순 (진단)",
     "D-V수급순 D-V를 수급가격점수 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 수급가격점수 순 (진단)",
+    "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": (
+        "주 추천(2026-09-25~): 수급 상위 30개 중 장기보유 조건 통과이고 기본·보수적·순현금 반영 상승여력의 평균 > 0인 종목, ROE 순 최대 10 "
+        "(사용자 결정 2026-09-25 등록 — 그 이후 기준일로만 판단)"
+    ),
     "D-Q 수급 상위 30 중 해자만": "D-V에서 저평가 조건을 뺌(버핏 게이트만) — 내재가치 모델이 성장주에 가혹한지 확인 (2026-09-25 등록)",
     "D-X 발견 5가지 모두 적용": (
         "흑자(ROE>0)·120일선 위 종목만 → 주가 감점 없이 투입률 순 상위 30 → 코스피·코스닥 각각 ROE 상위 5 "
@@ -95,7 +99,7 @@ RULES = {
 PREREGISTERED = (
     "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
     "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)", "D-M D 시장 균형 5+5", "D-X 발견 5가지 모두 적용",
-    "D-V 수급 상위 30 중 해자+저평가만", "D-Q 수급 상위 30 중 해자만",
+    "D-V 수급 상위 30 중 해자+저평가만", "D-Q 수급 상위 30 중 해자만", "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0",
 )
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
@@ -124,8 +128,9 @@ def _read_run(path: Path) -> tuple[pd.DataFrame, set[str]]:
     supply = supply.loc[supply["시가총액(원)"] >= MIN_MARKET_CAP].sort_values("수급가격점수", ascending=False)
     value = pd.read_excel(path, "가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
     value["종목코드"] = value["종목코드"].str.zfill(6)
-    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드", "ROA(총자산영업이익률, %)", "가치점수 근거", "상승여력(%)"]
+    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드", "ROA(총자산영업이익률, %)", "가치점수 근거", "상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)"]
     frame = supply.merge(value[keep], on="종목코드", how="left")
+    frame["평균 상승여력"] = frame[["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)"]].mean(axis=1)
     picks = pd.read_excel(path, "본질 통과", header=1, dtype={"종목코드": str})
     picks = picks.loc[pd.to_numeric(picks["최종순위"], errors="coerce").notna()]
     return frame.reset_index(drop=True), set(picks["종목코드"].str.zfill(6))
@@ -180,12 +185,14 @@ def _picks(
             for code in chosen.loc[place == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
         ]
 
-    def moat_top(cheap: bool, floor: float = 0.0, pool_size: int | None = ROE_POOL, order: str = "ROE(%)") -> list[str]:
+    def moat_top(
+        cheap: bool, floor: float = 0.0, pool_size: int | None = ROE_POOL, order: str = "ROE(%)", column: str = "상승여력(%)"
+    ) -> list[str]:
         # Same gate as the program's 본질 통과 sheet: "버핏 상승여력…" means every Buffett check passed.
         top30 = frame.head(pool_size) if pool_size else frame
         keep = top30["가치점수 근거"].fillna("").str.startswith("버핏 상승여력")
         if cheap:
-            keep &= top30["상승여력(%)"] > floor
+            keep &= top30[column] > floor
         chosen = top30.loc[keep].dropna(subset=["ROE(%)"])
         if order == "수급":  # frame is already in supply-score order
             return chosen["종목코드"].head(PICK_COUNT).tolist()
@@ -234,6 +241,7 @@ def _picks(
         ),
         "D-V 수급 상위 30 중 해자+저평가만": moat_top(cheap=True),
         "D-Q 수급 상위 30 중 해자만": moat_top(cheap=False),
+        "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": moat_top(cheap=True, column="평균 상승여력"),
         "D-V전체 해자+저평가 먼저, 수급순 10": moat_top(cheap=True, pool_size=None, order="수급"),
         "D-V근접 상위30 중 해자+상승여력>-20%": moat_top(cheap=True, floor=-20.0),
         "D-V상승여력순 D-V를 상승여력 순으로": moat_top(cheap=True, order="상승여력(%)"),

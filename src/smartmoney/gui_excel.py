@@ -122,7 +122,8 @@ MIN_MARKET_CAP = 1_000 * 1e8
 # list against the market in both rising and falling markets; that list stays as a reference sheet.
 ROE_POOL = 30
 ROE_PICKS = 10
-NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, 상승여력 between this and 0
+NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, 평균 상승여력 between this and 0
+UPSIDE_COLUMNS = ["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)"]  # averaged; a missing one is skipped
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
 
@@ -436,13 +437,16 @@ def write_analysis_report(
                 "장기보유 조건 = 버핏 체크(필수: 5년 흑자·오너어닝·비경기민감, 선택 2개: ROE·저부채·마진) 통과 + 주의 신호 없음 + "
                 "최근 2년 영업이익 연속 감소 아님. 해자를 직접 재는 게 아니라 해자의 간접 흔적이라 '장기보유 조건'이라 부름. "
                 f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 장기보유 조건 통과이고 "
-                f"상승여력 > 0(내재가치보다 쌈)인 종목만 ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V): 개별 종목 "
-                "3개월 −20% 이하 비율 3%(수급+ROE 18%), 최악 기준일 12개월 +3.6%. 기준일당 0~6개로 적어 매달 조금씩 사 모으는 방식에 맞음. "
+                "평균 상승여력 > 0인 종목만 — 평균 상승여력 = 기본(할인율 10%·성장률 3%)·보수적(11%·2%)·순현금 반영, 세 방식 상승여력의 평균"
+                "(한 방식의 오차로 싸 보이는 종목을 막음, 2026-09-25 사용자 결정) — "
+                f"ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V평균, 과거를 본 뒤 정한 규칙이라 참고치): "
+                "3개월 −20% 이하 하락 0/32(수급+ROE 31/170), 12개월 개별 종목 중앙값 +30.7%. 기준일당 평균 1.6개, 22개 중 8개 기준일은 0개 — "
+                "매달 조금씩 사 모으는 방식에 맞음. 수익은 수급+ROE보다 덜 날 수 있음(원칙에 따른 선택). "
                 "팔 때: 주가가 아니라 장기보유 조건·저평가가 깨졌을 때(다음 실행에서 이 목록에서 빠지거나 버틸 근거가 바뀜) 또는 적정주가 도달"
             ),
             "근접 후보(참고) 시트": (
-                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 상승여력이 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(상승여력 높은 순). "
-                "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 상승여력이 0을 넘으면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
+                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 평균 상승여력이 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(높은 순). "
+                "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 평균 상승여력이 0을 넘으면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
             ),
             "수급+ROE (참고) 시트": (
                 f"이전 주 추천(2026-09-25까지). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
@@ -472,11 +476,16 @@ def write_analysis_report(
         quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
         cheap = combined["상승여력(%)"] > 0
         passed = quality & cheap
+        # The main list judges "cheap" by the average of the three valuations (basic, conservative,
+        # with net cash) — one method's error cannot carry a stock in on its own (user decision
+        # 2026-09-25, "세 감정사 평균"). 본질 통과 keeps its original single-value rule for comparison.
+        combined["평균 상승여력(%)"] = combined[UPSIDE_COLUMNS].mean(axis=1)
+        value_ok = quality & (combined["평균 상승여력(%)"] > 0)
         # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
         # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
         combined["버틸 근거"] = "❌ 해당 없음"
         combined.loc[quality, "버틸 근거"] = "⚠️ 장기보유만(비쌈)"
-        combined.loc[passed, "버틸 근거"] = "✅ 장기보유+저평가"
+        combined.loc[value_ok, "버틸 근거"] = "✅ 장기보유+저평가"
         survivors = combined.loc[passed].copy()
         # Both sides must be strong: each becomes a percentile among the passing stocks and the
         # weaker one is the final score, so a top supply score cannot carry a weak value score or
@@ -522,7 +531,7 @@ def write_analysis_report(
             combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
-        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)"]
+        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)"]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
         # Reference list from the 2026-09-25 study of the best and worst candidates (rule D-X in
@@ -534,12 +543,12 @@ def write_analysis_report(
             dx_pool.loc[dx_pool["시장"] == market].nlargest(DX_PER_MARKET, "ROE(%)") for market in ("코스피", "코스닥")
         ])
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
-        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)", "120일선 위"]
+        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)", "120일선 위"]
         # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
         # hold through a fall. No filling empty places: on a day without one, nothing is bought.
         main_picks = (
-            combined.loc[combined["종목코드"].isin(pool) & passed].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
+            combined.loc[combined["종목코드"].isin(pool) & value_ok].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
         main_picks.insert(0, "추천순위", range(1, len(main_picks) + 1))
         main_sheet = (main_picks[roe_summary + flow_columns + roe_value], groups) if len(main_picks) else (
@@ -550,10 +559,10 @@ def write_analysis_report(
             None,
         )
         near_picks = combined.loc[
-            combined["종목코드"].isin(pool) & quality & (combined["상승여력(%)"] > NEAR_FLOOR) & ~cheap
-        ].sort_values("상승여력(%)", ascending=False)
+            combined["종목코드"].isin(pool) & quality & (combined["평균 상승여력(%)"] > NEAR_FLOOR) & ~value_ok
+        ].sort_values("평균 상승여력(%)", ascending=False)
         near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
-        near_summary = ["순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)"]
+        near_summary = ["순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)"]
         sheets = {
             "장기보유+저평가 추천": main_sheet,
             "근접 후보(참고)": (
