@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 from pathlib import Path
 import queue
 import re
@@ -28,6 +29,69 @@ from smartmoney.analysis.opendart import (
 # The KRX 기관 file is 기관합계, which already includes 연기금 (user confirmed 2026-09-25), so no
 # separate 연기금 file is read.
 CATEGORIES = ("외국인", "기관", "개인")
+# KRX files carry no dates and the user renames every download to the same three names, so each
+# run files its inputs away as krx_data/{시작일~기준일}/ (made automatically; 2026-09-25 user request).
+KRX_DATA = "krx_data"
+
+
+def _file_digest(path: Path) -> str:
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def archive_krx_inputs(files: dict[str, Path], start, end, root: Path) -> Path:
+    """Copy the three inputs to krx_data/{start~end}/ unless that exact data is already there."""
+    base = root / KRX_DATA
+    name = f"{start:%Y%m%d}~{end:%Y%m%d}"
+    target = base / name
+    if target.exists():
+        stored = {category: target / f"{category}.xlsx" for category in files}
+        if all(p.exists() and _file_digest(p) == _file_digest(files[c]) for c, p in stored.items()):
+            return target
+        # Same period downloaded again with different contents: keep both rather than overwrite.
+        target = base / f"{name}_{datetime.now():%Y%m%d_%H%M%S}"
+    target.mkdir(parents=True, exist_ok=True)
+    for category, path in files.items():
+        shutil.copy2(path, target / f"{category}.xlsx")
+    return target
+
+
+def stale_input_warning(files: dict[str, Path], start, end, root: Path) -> str:
+    """Name an archived folder of another period holding these same files (a forgotten download)."""
+    base = root / KRX_DATA
+    if not base.is_dir():
+        return ""
+    try:
+        digests = {category: _file_digest(path) for category, path in files.items()}
+    except OSError:
+        return ""
+    this_period = f"{start:%Y%m%d}~{end:%Y%m%d}"
+    for folder in sorted(base.iterdir()):
+        if not folder.is_dir() or folder.name.startswith(this_period):
+            continue
+        for category, digest in digests.items():
+            stored = folder / f"{category}.xlsx"
+            if stored.exists() and _file_digest(stored) == digest:
+                return f"{category} 파일이 이미 보관된 다른 기간({folder.name})의 파일과 똑같습니다."
+    return ""
+
+
+def find_krx_folder(end) -> Path | None:
+    """The newest archived input folder whose period ends on this 기준일."""
+    base = Path.cwd() / KRX_DATA
+    if not base.is_dir():
+        return None
+    matches = sorted(p for p in base.iterdir() if p.is_dir() and p.name[9:17] == f"{end:%Y%m%d}")
+    return matches[-1] if matches else None
+
+
+def folder_months(folder: Path) -> int | None:
+    """The price period a krx_data folder was stored for, read back from its 시작일~기준일 name."""
+    try:
+        start = datetime.strptime(folder.name[:8], "%Y%m%d").date()
+        end = datetime.strptime(folder.name[9:17], "%Y%m%d").date()
+    except ValueError:
+        return None
+    return next((m for m in range(1, 13) if _subtract_months(end, m) == start), None)
 # Micro caps reach a high 투입률 on small amounts and are hard to trade; the user set the floor at
 # 1,000억 (2026-09-25). Every stock above the floor that passes the supply filter is evaluated
 # (the old top-80 cut from the original EXE was dropped the same day at the user's request).
@@ -512,7 +576,7 @@ class App:
 
         ttk.Label(
             body,
-            text="기관 파일은 KRX '기관합계'(연기금 포함)로 받으세요. 외국인·기관합계 순매수, 개인 순매도 종목을 고릅니다. 3개 파일의 조회 기간과 아래 주가 변동 기준을 같게 맞추세요.",
+            text="기관 파일은 KRX '기관합계'(연기금 포함)로 받으세요. 외국인·기관합계 순매수, 개인 순매도 종목을 고릅니다. 3개 파일의 조회 기간과 아래 주가 변동 기준을 같게 맞추세요. 실행하면 입력 파일이 krx_data\\시작일~기준일 폴더에 자동 보관됩니다.",
             wraplength=670,
         ).pack(anchor="w", pady=(14, 10))
         period_row = ttk.Frame(body)
@@ -610,6 +674,14 @@ class App:
                 messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
                 return
         files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
+        if as_of is not None:
+            months = int(self.period.get())
+            warning = stale_input_warning(files, _subtract_months(as_of, months), as_of, Path.cwd())
+            if warning and not messagebox.askyesno(
+                "입력 파일 확인",
+                f"{warning}\n새로 받은 파일로 바꾸지 않은 것 같습니다. 그래도 실행할까요?",
+            ):
+                return
         self.run_button.configure(state="disabled")
         self.status.set("파일을 읽고 합산하는 중...")
         threading.Thread(
@@ -685,12 +757,16 @@ class App:
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
             )
-            # KRX files carry no dates and get overwritten by the next download; keep this run's
-            # inputs beside the result so the run can be redone (a price-data fix needed exactly that).
-            inputs = output_dir / "krx_inputs" / output.stem
-            inputs.mkdir(parents=True, exist_ok=True)
-            for category, path in files.items():
-                shutil.copy2(path, inputs / f"{category}.xlsx")
+            # KRX files carry no dates and get overwritten by the next download; file this run's inputs
+            # under their period so it can be redone (a price-data fix needed exactly that).
+            period = re.search(r"(\d{8})~(\d{8})", output.name)
+            if period:
+                start, end = (datetime.strptime(day, "%Y%m%d").date() for day in period.groups())
+                if as_of is None:  # a past-date run was already checked before it started
+                    warning = stale_input_warning(files, start, end, Path.cwd())
+                    if warning:
+                        skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
+                archive_krx_inputs(files, start, end, Path.cwd())
             self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
         except Exception as exc:
             self.events.put(("error", str(exc)))

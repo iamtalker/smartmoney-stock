@@ -9,3 +9,4 @@ build/
 *.xlsx
 *.xls
 output/
+krx_data/
