@@ -17,6 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+from openpyxl import load_workbook
 
 from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months
 from .valuation import cyclical_industry
@@ -108,6 +109,9 @@ def _runs() -> dict[date, Path]:
         if not match:
             continue
         day = datetime.strptime(match[1], "%Y%m%d").date()
+        # A run without financials (no key, or the OpenDART daily limit) cannot be replayed here.
+        if "가치평가 전체" not in load_workbook(path, read_only=True).sheetnames:
+            continue
         if day not in runs or match[2] > runs[day][0]:
             runs[day] = (match[2], path)
     return {day: path for day, (_, path) in sorted(runs.items())}
