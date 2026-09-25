@@ -152,7 +152,12 @@ def record_picks(
     history_path.parent.mkdir(parents=True, exist_ok=True)
     if history_path.exists():
         old = pd.read_csv(history_path, dtype={"종목코드": str, "기준일": str}, encoding="utf-8-sig")
-        old = old.loc[~((old["기준일"] == as_of) & old["그룹"].isin(set(new["그룹"])))]
+        # A list that came out empty this time still replaces that day's earlier rows, so a stock
+        # no longer picked under the current rule does not linger in the record.
+        replaced = set(new["그룹"])
+        replaced |= {GROUP_MAIN + period} if main_picks is not None else set()
+        replaced |= {GROUP_DX + period} if dx_picks is not None else set()
+        old = old.loc[~((old["기준일"] == as_of) & old["그룹"].isin(replaced))]
         new = pd.concat([old, new], ignore_index=True)
     new.to_csv(history_path, index=False, encoding="utf-8-sig")
 
