@@ -65,6 +65,14 @@ RULES = {
         "수급 상위 30개 중 코스피·코스닥 각각 ROE 상위 5개씩 — 한 시장이 5개 미만이면 빈자리 안 채움 "
         "(D가 코스닥 73%로 쏠리고 코스닥 종목의 큰 손실이 잦아 사용자 제안, 2026-09-25 등록 — 그 이후 기준일로만 판단)"
     ),
+    "D-X 발견 5가지 모두 적용": (
+        "흑자(ROE>0)·120일선 위 종목만 → 주가 감점 없이 투입률 순 상위 30 → 코스피·코스닥 각각 ROE 상위 5 "
+        "(2026-09-25 상·하위 10% 종목 공통점에서 도출, 사용자 결정으로 등록 — 같은 데이터로 만든 규칙이라 과거 성과는 부풀려짐, 이후 기준일로만 판단)"
+    ),
+    "D-X−흑자": "D-X에서 흑자 조건만 뺌 (요소 기여 확인용)",
+    "D-X−120일선": "D-X에서 120일선 조건만 뺌 (요소 기여 확인용)",
+    "D-X−감점없음": "D-X에서 주가 감점을 되살림(수급가격점수 순) (요소 기여 확인용)",
+    "D-X−시장균형": "D-X에서 5+5 대신 ROE 상위 10 (요소 기여 확인용)",
     "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": (
         f"D의 10종목 중 {TREND_DAYS}일 이동평균 아래 종목만 빼고 나머지만 보유 — 대체 종목 없음 "
         f"(사용자 제안, {TREND_RULE_REGISTERED} 등록 — 그 이후 기준일로만 판단)"
@@ -74,7 +82,7 @@ RULES = {
 # Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
 PREREGISTERED = (
     "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
-    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)", "D-M D 시장 균형 5+5",
+    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)", "D-M D 시장 균형 5+5", "D-X 발견 5가지 모두 적용",
 )
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
@@ -138,6 +146,24 @@ def _picks(
     spiked = frame["종목코드"].map(lambda code: (runup.get(code) or 0) > RUNUP_LIMIT)
     falling = frame["종목코드"].map(lambda code: downtrend.get(code, False))
 
+    def combo(profitable=True, trend=True, no_penalty=True, balance=True) -> list[str]:
+        keep = frame["ROE(%)"].notna()
+        if profitable:
+            keep &= frame["ROE(%)"] > 0
+        if trend:
+            keep &= ~frame["종목코드"].map(lambda code: downtrend.get(code, False))
+        chosen = frame.loc[keep]
+        if no_penalty:
+            chosen = chosen.sort_values("투입률(%)", ascending=False)
+        chosen = chosen.head(ROE_POOL)
+        if not balance:
+            return chosen.nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
+        place = chosen["종목코드"].map(market_of)
+        return [
+            code for name in ("KOSPI", "KOSDAQ")
+            for code in chosen.loc[place == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
+        ]
+
     def roe_top_without(mask: pd.Series) -> list[str]:
         kept = frame.head(ROE_POOL).loc[~mask.head(ROE_POOL)].dropna(subset=["ROE(%)"])
         return kept.nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
@@ -173,6 +199,11 @@ def _picks(
             code for name in ("KOSPI", "KOSDAQ")
             for code in pool.loc[pool["종목코드"].map(market_of) == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
         ],
+        "D-X 발견 5가지 모두 적용": combo(),
+        "D-X−흑자": combo(profitable=False),
+        "D-X−120일선": combo(trend=False),
+        "D-X−감점없음": combo(no_penalty=False),
+        "D-X−시장균형": combo(balance=False),
         "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": [
             code for code in pool.nlargest(PICK_COUNT, "ROE(%)")["종목코드"] if not downtrend.get(code, False)
         ],
@@ -211,7 +242,7 @@ def compare() -> Path:
         # Size terciles of this day's candidates, for a same-market, same-size benchmark.
         edges = frame["시가총액(원)"].quantile([1 / 3, 2 / 3]).tolist()
         runup, downtrend = {}, {}
-        for code in frame["종목코드"].head(ROE_POOL):
+        for code in frame["종목코드"]:
             past = [close for when, close in series.get(code, ([], []))[0] if when <= day]
             # Too short a history to have a 120-day average counts as no downtrend.
             downtrend[code] = len(past) >= TREND_DAYS and past[-1] < sum(past[-TREND_DAYS:]) / TREND_DAYS
