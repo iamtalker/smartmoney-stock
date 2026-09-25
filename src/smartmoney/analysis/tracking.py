@@ -7,12 +7,13 @@ A supply-only group is recorded beside the gated picks so the value gate can be 
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
-from .price import BASE_URL, _get_json
+from .price import BASE_URL, MAX_WORKERS, _get_json
 
 HISTORY_COLUMNS = [
     "기준일", "기록시각", "그룹", "순위", "종목코드", "종목명", "기준가(원)",
@@ -31,6 +32,37 @@ def _day(value: object) -> date | None:
         return datetime.strptime(text, "%Y%m%d").date()
     except ValueError:
         return None
+
+
+def _closes(code: str) -> tuple[list[tuple[date, float]], list[date]]:
+    """Daily closes (oldest first) and split/merger dates for one stock; empty when unavailable."""
+    try:
+        history = _get_json(f"{BASE_URL}/s/{code}_history.json")
+        columns = history.get("columns", [])
+        day_at, close_at = columns.index("date"), columns.index("close")
+    except Exception:
+        return [], []
+    closes = sorted(
+        (when, float(row[close_at]))
+        for row in history.get("rows", [])
+        if (when := _day(row[day_at])) and row[close_at] not in (None, "")
+    )
+    return closes, [when for day in history.get("breaks") or [] if (when := _day(day))]
+
+
+def _peak(closes: list[tuple[date, float]], breaks: list[date], start: date | None, base: float):
+    """Best close after 기준일 as a return on the 기준가, and its date.
+
+    Closes only (no intraday highs in the data). A split or merger after 기준일 changes the price
+    scale, so no peak is reported then.
+    """
+    if not start or not base or any(when > start for when in breaks):
+        return None, ""
+    later = [(close, when) for when, close in closes if when > start]
+    if not later:
+        return None, ""
+    close, when = max(later)
+    return (close / base - 1) * 100, f"{when:%Y-%m-%d}"
 
 
 def record_picks(
@@ -131,6 +163,17 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
     history["시장지수 수익률(%)"] = market_returns
     history["초과수익률(%)"] = history["수익률(%)"] - history["시장지수 수익률(%)"]
 
+    # Where a stock went at its best since 기준일, so a later slide does not hide that the pick worked.
+    codes = sorted(set(history["종목코드"].astype(str).str.zfill(6)))
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        series = dict(zip(codes, executor.map(_closes, codes)))
+    peaks = [
+        _peak(*series[str(code).zfill(6)], _day(day), base)
+        for code, day, base in zip(history["종목코드"], history["기준일"], history["기준가(원)"])
+    ]
+    history["최대 상승률(%)"] = [peak for peak, _ in peaks]
+    history["최고 종가일"] = [when for _, when in peaks]
+
     summary = (
         history.groupby(["기준일", "그룹"], sort=False)
         .agg(
@@ -139,12 +182,16 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
             평균수익률=("수익률(%)", "mean"),
             평균초과수익률=("초과수익률(%)", "mean"),
             상승종목비율=("수익률(%)", lambda values: (values > 0).mean() * 100),
+            평균최대상승률=("최대 상승률(%)", "mean"),
+            중앙최대상승률=("최대 상승률(%)", "median"),
         )
         .reset_index()
         .rename(columns={
             "평균수익률": "평균 수익률(%)",
             "평균초과수익률": "평균 초과수익률(%)",
             "상승종목비율": "오른 종목 비율(%)",
+            "평균최대상승률": "평균 최대 상승률(%)",
+            "중앙최대상승률": "최대 상승률 중앙값(%)",
         })
         .sort_values(["기준일", "그룹"], ascending=[False, True])
     )
