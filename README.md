@@ -80,7 +80,7 @@ PBR = 현재 시가총액 ÷ 보고서 기준일 지배주주지분입니다. �
 - 실행마다 KRX 입력 3개를 프로젝트 폴더의 `krx_data/{시작일~기준일}/`에 프로그램이 자동으로 폴더를 만들어 복사(2026-09-25 사용자 요청 — 사용자는 지금처럼 받아서 이름만 바꾸고 실행; 폴더를 직접 만들게 하지 말 것). 같은 기간·같은 내용이면 다시 복사하지 않고, 같은 기간에 내용이 다르면 `_실행시각`을 붙인 새 폴더. 입력 파일이 다른 기간 보관본과 똑같으면(새로 받지 않은 경우) 과거 시점 실행 전 확인 창, 최신 실행은 완료 메시지에 경고. 예전 `output/krx_inputs/`의 1/26 보관본은 `krx_data/20251026~20260126/`으로 옮김.
 
 **검증 도구**
-- `src/smartmoney/analysis/rule_compare.py`: output의 모든 결과 파일로 여러 순위 방식(A~O)을 거꾸로 적용해 1·3·6·12개월 성과 비교 → `output/후보공식_비교_실행….xlsx`. 비교 기준: 지수 대비, 수급 후보 동일가중 대비, 같은 시장·시총 3분위 대비, 시장중립(코스피·코스닥 반씩), 비용 0.5% 차감. 실행: `PYTHONPATH=src .venv/Scripts/python -m smartmoney.analysis.rule_compare`.
+- `src/smartmoney/analysis/rule_compare.py`: output의 모든 결과 파일로 여러 순위 방식(A~O)을 거꾸로 적용해 1·3·6·12개월 성과 비교 → `output/비교도구/후보공식_비교_실행….xlsx`. 비교 기준: 지수 대비, 수급 후보 동일가중 대비, 같은 시장·시총 3분위 대비, 시장중립(코스피·코스닥 반씩), 비용 0.5% 차감. 실행: `PYTHONPATH=src .venv/Scripts/python -m smartmoney.analysis.rule_compare`.
 - `src/smartmoney/rerun.py YYYYMMDD [폴더]`: 창 없이 `분석 실행`과 똑같이 과거 기준일을 다시 돌림. 폴더를 안 주면 `krx_data`에서 그 기준일로 끝나는 폴더를 찾아 그 기간(개월)으로 실행, 폴더를 주면 3개월.
 
 **별도 운영 메모 — 분석 중 KRX 입력 파일 교체**
@@ -194,7 +194,7 @@ PBR = 현재 시가총액 ÷ 보고서 기준일 지배주주지분입니다. �
 ## 코드 위치
 
 - 과거 기준일 재실행(창 없이): `src/smartmoney/rerun.py YYYYMMDD [KRX 폴더]`
-- 후보 공식 비교(2026-09-25): `src/smartmoney/analysis/rule_compare.py` — output의 모든 결과 파일로 여러 순위 공식(수급만, 위험 제외, 흑자 전환 허용, ROE, 지금 방식, 20·60일선 전환)을 거꾸로 적용해 1·3개월 성과를 비교. 실행: `PYTHONPATH=src .venv/Scripts/python -m smartmoney.analysis.rule_compare` → `output/후보공식_비교_실행…xlsx`. 프로그램 본체는 바꾸지 않음.
+- 후보 공식 비교(2026-09-25): `src/smartmoney/analysis/rule_compare.py` — output의 모든 결과 파일로 여러 순위 공식(수급만, 위험 제외, 흑자 전환 허용, ROE, 지금 방식, 20·60일선 전환)을 거꾸로 적용해 1·3개월 성과를 비교. 실행: `PYTHONPATH=src .venv/Scripts/python -m smartmoney.analysis.rule_compare` → `output/비교도구/후보공식_비교_실행…xlsx`. 프로그램 본체는 바꾸지 않음.
 
 - 시작 파일: `스마트머니 분석 시작.cmd`
 - GUI와 Excel 작성: `src/smartmoney/gui_excel.py`

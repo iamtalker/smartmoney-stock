@@ -6,7 +6,7 @@ picks did over a fixed 1 and 3 months afterwards. Run with:
 
     .venv\\Scripts\\python -m smartmoney.analysis.rule_compare   (PYTHONPATH=src)
 
-It writes output/후보공식_비교_실행{시각}.xlsx and changes nothing else.
+It writes output/비교도구/후보공식_비교_실행{시각}.xlsx (keeping only the last few) and changes nothing else.
 """
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ PICK_COUNT = 10  # picks per supply-ranked rule, matching the 수급만 상위 1
 ROE_POOL = 30  # rule D takes the best ROE among this many top supply stocks
 MIN_MARKET_CAP = 1_000 * 1e8
 OUTPUT = Path("output")
+# A working file for checking the rules, not for the user: kept apart from the result workbooks.
+COMPARE_DIR = OUTPUT / "비교도구"
+KEEP_COMPARISONS = 3
 # Added 2026-09-25 after HJ중공업 (조선, +36% in the three weeks before 04-24) fell ~50% in D's picks.
 # Thresholds fixed before replaying; these are post-hoc diagnostics, not preregistered rules.
 RUNUP_DAYS = 20  # trading days before 기준일
@@ -402,7 +405,8 @@ def compare() -> Path:
         summary_rows.append(row)
     summary = pd.DataFrame(summary_rows)
 
-    output = OUTPUT / f"후보공식_비교_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    COMPARE_DIR.mkdir(parents=True, exist_ok=True)
+    output = COMPARE_DIR / f"후보공식_비교_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         summary.to_excel(writer, "요약", index=False)
         for months in HORIZONS:
@@ -429,6 +433,12 @@ def compare() -> Path:
                 "기준일이 적고 기간이 겹침(3개월 창이 1개월씩 밀려 실질 독립 표본은 더 적음). 이후 상장폐지·이름 변경 종목은 빠짐(생존 편향)",
             ],
         }).to_excel(writer, "설명", index=False)
+    # Every run is rebuilt from the result workbooks, so older comparisons are only clutter.
+    for old in sorted(COMPARE_DIR.glob("후보공식_비교_실행*.xlsx"))[:-KEEP_COMPARISONS]:
+        try:
+            old.unlink()
+        except OSError:  # open in Excel — leave it for next time
+            pass
     return output
 
 
