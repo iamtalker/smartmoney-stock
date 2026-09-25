@@ -21,6 +21,7 @@ HISTORY_COLUMNS = [
 ]
 GROUP_PICKS = "본질 통과"
 GROUP_ROE = "수급+ROE 추천"
+GROUP_DX = "D-X 참고"
 GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
@@ -106,6 +107,7 @@ def record_picks(
     as_of: str,
     period: str,
     roe_picks: pd.DataFrame | None = None,
+    dx_picks: pd.DataFrame | None = None,
 ) -> None:
     """Append this run's picks (the 수급+ROE list and the gated list) and two comparison groups.
 
@@ -139,6 +141,7 @@ def record_picks(
     period = f" ({period})"
     new = pd.concat([
         *([rows(roe_picks, GROUP_ROE + period, "추천순위")] if roe_picks is not None else []),
+        *([rows(dx_picks, GROUP_DX + period, "추천순위")] if dx_picks is not None and len(dx_picks) else []),
         rows(picks, GROUP_PICKS + period, "최종순위"),
         rows(dropped, GROUP_DROPPED + period, "수급순위"),
         rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),

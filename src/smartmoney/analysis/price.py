@@ -46,6 +46,7 @@ def break_days(history: dict) -> list[date]:
     ]
 
 
+TREND_DAYS = 120
 MARKET_NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스"}
 
 
@@ -92,6 +93,9 @@ def _analyze_one(
 
     latest_row = rows[-1]
     latest_day = _parse_day(latest_row[date_index])
+    # Half-year trend for the D-X reference list; too short a history counts as not falling.
+    recent = [float(row[close_index]) for row in rows[-TREND_DAYS:]]
+    above_trend = len(recent) < TREND_DAYS or recent[-1] >= sum(recent) / TREND_DAYS
     # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
     target_day = start or _subtract_months(latest_day, months)
     old_row = next(
@@ -124,6 +128,7 @@ def _analyze_one(
         "현재종가(원)": latest_price,
         change_column(months, start): change,
         "수급가격점수": score,
+        "120일선 위": above_trend,
     }
 
 

@@ -122,6 +122,7 @@ MIN_MARKET_CAP = 1_000 * 1e8
 # list against the market in both rising and falling markets; that list stays as a reference sheet.
 ROE_POOL = 30
 ROE_PICKS = 10
+DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
 
 def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
@@ -433,12 +434,18 @@ def write_analysis_report(
                 f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. 재무제표 없는 종목(우선주 등)은 "
                 "ROE가 없어 빠짐. 근거: 과거 기준일 재현 비교에서 버핏 게이트 방식보다 시장 대비 성과가 상승장·하락장 모두 나았음"
             ),
+            "D-X 참고 시트": (
+                "참고 목록(주 추천 아님, 2026-09-25 사용자 요청). 과거 수급 후보 중 6개월 성과 상·하위 10% 종목의 공통점 5가지를 적용: "
+                f"흑자(ROE>0)·120일선 위 종목만 → 주가 감점 없이 투입률 순 상위 {ROE_POOL}개 → 코스피·코스닥 각각 ROE 상위 {DX_PER_MARKET}개 "
+                "(한 시장이 모자라면 빈자리 안 채움). 과거 재현에서 3~6개월 손실 폭은 D보다 작았고 12개월 성과는 D가 나았음. "
+                "같은 데이터로 만든 규칙이라 앞으로의 기록으로 판단"
+            ),
             "본질 탈락(참고) 시트": (
                 "나머지 종목(우량하지만 비쌈·적자·경기민감·체크 미달·금융업·자료 부족)을 수급가격점수 높은 순으로, "
                 "탈락 이유와 함께 표시. 최종점수 없음"
             ),
         }
-        combined = ranked[["종목명", "종목코드", "시장", "수급순위", *flow_columns]]
+        combined = ranked[["종목명", "종목코드", "시장", "수급순위", "120일선 위", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
@@ -496,8 +503,22 @@ def write_analysis_report(
         roe_summary = ["추천순위", "종목명", "종목코드", "시장", "ROE(%)"]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
+        # Reference list from the 2026-09-25 study of the best and worst candidates (rule D-X in
+        # rule_compare.py): profitable and above the 120-day average only, ranked by 투입률 with no
+        # price penalty, then the best ROE per market. Shown beside D, not replacing it.
+        eligible = combined.loc[(combined["ROE(%)"] > 0) & combined["120일선 위"].fillna(True).astype(bool)]
+        dx_pool = eligible.sort_values("투입률(%)", ascending=False).head(ROE_POOL)
+        dx_picks = pd.concat([
+            dx_pool.loc[dx_pool["시장"] == market].nlargest(DX_PER_MARKET, "ROE(%)") for market in ("코스피", "코스닥")
+        ])
+        dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
+        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "ROE(%)", "120일선 위"]
         sheets = {
             "수급+ROE 추천": (roe_picks[roe_summary + flow_columns + roe_value], groups),
+            "D-X 참고": (
+                dx_picks[dx_summary + flow_columns + roe_value],
+                [("종합", dx_summary), ("수급", flow_columns), ("가치평가", roe_value)],
+            ),
             **sheets,
         }
 
@@ -507,7 +528,8 @@ def write_analysis_report(
             try:
                 if as_of:
                     record_picks(
-                        history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks
+                        history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
+                        dx_picks,
                     )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
@@ -832,6 +854,13 @@ class App:
                         ),
                         prices=past_prices(scores, as_of) if as_of is not None else None,
                     )
+                    # OpenDART allows about 20,000 calls a day; once over it every later company comes back empty,
+                    # and a list ranked on half the financials would look complete while it is not.
+                    if any("020" in str(error.get("오류", "")) for error in dart_errors):
+                        raise RuntimeError(
+                            "OpenDART 하루 조회 한도를 넘었습니다(오류 020). 재무가 일부 빠진 추천은 믿을 수 없어 "
+                            "수급 결과만 저장합니다. 한도가 풀리는 내일 다시 실행하세요"
+                        )
                     save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
                     valuation = pd.DataFrame(rows)
                     per_count = sum(row.get("PER(배)") is not None for row in rows)
