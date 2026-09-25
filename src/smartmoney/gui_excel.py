@@ -300,6 +300,7 @@ NUMBER_FORMATS = {
     "수급 백분위(전체)": "0.0",
     "가치 백분위(전체)": "0.0",
     "평균 상승여력(%)": "0.0",
+    "평균 적정주가(원)": "#,##0",
     "가치백분위": "0.0",
     "가치점수": "0.00",
     "상승여력(%)": "0.0",
@@ -483,6 +484,8 @@ def write_analysis_report(
         # with net cash) — one method's error cannot carry a stock in on its own (user decision
         # 2026-09-25, "세 감정사 평균"). 본질 통과 keeps its original single-value rule for comparison.
         combined["평균 상승여력(%)"] = combined[UPSIDE_COLUMNS].mean(axis=1)
+        # Same as averaging the three 적정주가, since each is today's close × (1 + its 상승여력).
+        combined["평균 적정주가(원)"] = combined["현재종가(원)"] * (1 + combined["평균 상승여력(%)"] / 100)
         value_ok = quality & (combined["평균 상승여력(%)"] > 0)
         # Where each stock stands among all of the day's candidates, shown beside the raw numbers
         # (the scores themselves stay as they are — user request 2026-09-25).
@@ -539,7 +542,8 @@ def write_analysis_report(
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
         roe_summary = [
-            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "ROE(%)",
+            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "평균 적정주가(원)",
+            "ROE(%)",
         ]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
@@ -554,7 +558,7 @@ def write_analysis_report(
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
         dx_summary = [
             "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)",
-            "ROE(%)", "120일선 위",
+            "평균 적정주가(원)", "ROE(%)", "120일선 위",
         ]
         # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
@@ -575,7 +579,8 @@ def write_analysis_report(
         ].sort_values("평균 상승여력(%)", ascending=False)
         near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
         near_summary = [
-            "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "ROE(%)",
+            "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "평균 적정주가(원)",
+            "ROE(%)",
         ]
         sheets = {
             "장기보유+저평가 추천": main_sheet,
