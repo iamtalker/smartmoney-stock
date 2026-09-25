@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+import gzip
 from io import BytesIO
 import json
 import ctypes
@@ -677,7 +679,51 @@ def _average_balance(
     return (end + start) / 2
 
 
+# A filed report does not change, so every statement fetched is kept and reused (user request
+# 2026-09-26: re-running past 기준일 hit the ~20,000-call daily limit). Only "no statement" answers
+# for reports whose filing deadline is still recent are fetched again, since a late filing can appear.
+STATEMENT_CACHE = Path("output") / "opendart" / "재무캐시"
+FILING_DEADLINE = {"11013": (5, 15), "11012": (8, 14), "11014": (11, 14)}  # 사업보고서: next March 31
+NO_STATEMENT_SETTLED = timedelta(days=60)
+
+
+def _statement_cache_path(corp_code: str, year: int, report_code: str, fs_div: str) -> Path:
+    return STATEMENT_CACHE / f"{corp_code}_{year}_{report_code}_{fs_div}.json.gz"
+
+
+def _deadline(year: int, report_code: str) -> date:
+    if report_code == "11011":
+        return date(year + 1, 3, 31)
+    month, day = FILING_DEADLINE[report_code]
+    return date(year, month, day)
+
+
 def _fetch_statement_rows(api_key: str, corp_code: str, year: int, report_code: str, fs_div: str) -> list[dict]:
+    cached = _statement_cache_path(corp_code, year, report_code, fs_div)
+    if cached.exists():
+        try:
+            saved = json.loads(gzip.decompress(cached.read_bytes()).decode("utf-8"))
+            if saved.get("status") == "013":
+                raise _NoStatement()
+            return saved.get("list", [])
+        except (OSError, ValueError):
+            pass  # a damaged cache file is simply fetched again
+    rows = _fetch_statement_rows_online(api_key, corp_code, year, report_code, fs_div)
+    return rows
+
+
+def _save_statement(corp_code: str, year: int, report_code: str, fs_div: str, result: dict) -> None:
+    try:
+        STATEMENT_CACHE.mkdir(parents=True, exist_ok=True)
+        payload = {"status": result.get("status"), "list": result.get("list", [])}
+        _statement_cache_path(corp_code, year, report_code, fs_div).write_bytes(
+            gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        )
+    except OSError:
+        pass  # caching is a convenience; the run goes on without it
+
+
+def _fetch_statement_rows_online(api_key: str, corp_code: str, year: int, report_code: str, fs_div: str) -> list[dict]:
     params = {
         "crtfc_key": api_key,
         "corp_code": corp_code,
@@ -689,9 +735,12 @@ def _fetch_statement_rows(api_key: str, corp_code: str, year: int, report_code: 
     assert isinstance(result, dict)
     status = result.get("status")
     if status == "013":
+        if date.today() - _deadline(year, report_code) > NO_STATEMENT_SETTLED:
+            _save_statement(corp_code, year, report_code, fs_div, result)
         raise _NoStatement()
     if status != "000":
         raise RuntimeError(f"OpenDART 오류 {status or '?'}: {result.get('message', '응답 오류')}")
+    _save_statement(corp_code, year, report_code, fs_div, result)
     return result.get("list", [])
 
 
