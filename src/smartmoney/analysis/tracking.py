@@ -23,6 +23,7 @@ GROUP_PICKS = "본질 통과"
 GROUP_ROE = "수급+ROE 추천"
 GROUP_DX = "D-X 참고"
 GROUP_MAIN = "장기보유+저평가 추천"
+GROUP_CUSTOM = "사용자 조건 추천"
 GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
@@ -110,6 +111,7 @@ def record_picks(
     roe_picks: pd.DataFrame | None = None,
     dx_picks: pd.DataFrame | None = None,
     main_picks: pd.DataFrame | None = None,
+    only_main: str | None = None,
 ) -> None:
     """Append this run's picks (the 수급+ROE list and the gated list) and two comparison groups.
 
@@ -141,6 +143,17 @@ def record_picks(
         return out[HISTORY_COLUMNS]
 
     period = f" ({period})"
+    if only_main:
+        # A run under user-chosen rules records only its picks, under its own group name.
+        group = only_main + period
+        new = rows(main_picks, group, "추천순위") if main_picks is not None and len(main_picks) else pd.DataFrame(columns=HISTORY_COLUMNS)
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        if history_path.exists():
+            old_rows = pd.read_csv(history_path, dtype={"종목코드": str, "기준일": str}, encoding="utf-8-sig")
+            old_rows = old_rows.loc[~((old_rows["기준일"] == as_of) & (old_rows["그룹"] == group))]
+            new = pd.concat([old_rows, new], ignore_index=True)
+        new.to_csv(history_path, index=False, encoding="utf-8-sig")
+        return
     new = pd.concat([
         *([rows(roe_picks, GROUP_ROE + period, "추천순위")] if roe_picks is not None else []),
         *([rows(dx_picks, GROUP_DX + period, "추천순위")] if dx_picks is not None and len(dx_picks) else []),

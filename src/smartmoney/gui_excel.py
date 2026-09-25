@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, fields
 from datetime import datetime
 import hashlib
 from pathlib import Path
@@ -17,8 +18,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
 from smartmoney.analysis.price import _subtract_months, analyze_prices, change_column, period_label
-from smartmoney.analysis.tracking import record_picks, track_performance
-from smartmoney.analysis.valuation import DISCOUNT_RATE
+from smartmoney.analysis.tracking import GROUP_CUSTOM, record_picks, track_performance
+from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
 from smartmoney.analysis.opendart import (
     REPORT_CODES,
     fetch_per_batch,
@@ -131,6 +132,109 @@ GRAHAM_MULTIPLE = 22.5  # PER 15 × PBR 1.5 (reference column only)
 # from the common 1 / 0.9 / 0.8 scenarios after seeing 0.8 and 0.9 on 월덱스; frozen from then on.
 RIM_PERSISTENCE = 0.9
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
+IT_CYCLICAL = ("261", "262", "282", "2927")  # 반도체·전자부품·2차전지·반도체 장비, added 2026-09-25
+PRICE_PENALTIES = ("제곱", "선형", "없음")
+VALUE_MODES = ("모두", "하나")
+
+
+@dataclass(frozen=True)
+class RuleParams:
+    """The main list's rules. The defaults are the rules frozen on 2026-09-25; the window lets the
+    user change them (2026-09-26), and a run with other values is kept apart from the frozen record."""
+
+    foreign_buy: bool = True
+    institution_buy: bool = True
+    individual_sell: bool = True
+    min_market_cap: float = 1_000.0  # 억 원
+    pool: int = 30
+    price_penalty: str = "제곱"
+    require_profit: bool = True
+    require_owner_earnings: bool = True
+    exclude_cyclical: bool = True
+    exclude_it_cyclical: bool = True
+    min_optional: int = 2
+    exclude_warnings: bool = True
+    exclude_op_decline: bool = True
+    value_mode: str = "모두"
+    margin: float = 0.0
+    rim_persistence: float = 0.9
+    max_picks: int = 10
+    near_floor: float = -20.0
+
+    def changes(self) -> list[str]:
+        """Plain-language list of every value that differs from the frozen rules."""
+        return [
+            f"{PARAM_LABELS[f.name]}: {_show(getattr(FROZEN_RULES, f.name))} → {_show(getattr(self, f.name))}"
+            for f in fields(self) if getattr(self, f.name) != getattr(FROZEN_RULES, f.name)
+        ]
+
+    def listing(self) -> list[tuple[str, str]]:
+        return [(PARAM_LABELS[f.name], _show(getattr(self, f.name))) for f in fields(self)]
+
+
+PARAM_LABELS = {
+    "foreign_buy": "외국인 순매수 > 0",
+    "institution_buy": "기관합계 순매수 > 0",
+    "individual_sell": "개인 순매도(순매수 < 0)",
+    "min_market_cap": "시가총액 하한(억 원)",
+    "pool": "수급 상위 몇 개에서 고를지",
+    "price_penalty": "주가 상승 감점 방식",
+    "require_profit": "5년 연속 흑자",
+    "require_owner_earnings": "오너어닝 5년 중 4년 플러스",
+    "exclude_cyclical": "경기민감 업종 제외(조선·철강·건설 등)",
+    "exclude_it_cyclical": "반도체·전자부품·2차전지·장비 제외",
+    "min_optional": "선택 조건(ROE·저부채·이익률) 최소 개수",
+    "exclude_warnings": "재무 주의 신호 있으면 탈락",
+    "exclude_op_decline": "최근 2년 영업이익 연속 감소면 탈락",
+    "value_mode": "저평가 판정(두 감정사 모두 / 하나만)",
+    "margin": "저평가 여유 기준(%, 이보다 커야 삼)",
+    "rim_persistence": "이익 감정사 감쇠(0~1)",
+    "max_picks": "최대 추천 수",
+    "near_floor": "근접 후보·재판단 하한(%)",
+}
+
+
+def _show(value) -> str:
+    if isinstance(value, bool):
+        return "켬" if value else "끔"
+    if isinstance(value, float):
+        return f"{value:g}"
+    return str(value)
+
+
+FROZEN_RULES = RuleParams()
+
+
+def long_hold_mask(frame: pd.DataFrame, rules: RuleParams) -> pd.Series:
+    """장기보유 조건, judged again from the saved check results so switches work without refetching.
+
+    With the frozen rules it matches the gate written when the statements were fetched
+    (가치점수 근거 starting with "버핏 상승여력").
+    """
+    check = frame["버핏 체크"].fillna("").astype(str)
+    passed = check.str.extract(r"\(([^)]*)\)")[0].fillna("")
+    has = lambda name: passed.str.split("·").map(lambda items: name in items)  # noqa: E731
+    label = frame["가치 판단"].fillna("").astype(str)
+    owner = pd.to_numeric(frame["오너어닝(5년 평균, 억원)"], errors="coerce")
+    code = frame["업종코드"].fillna("").astype(str)
+    it_cycle = code.str.startswith(IT_CYCLICAL)
+    base_cycle = code.map(lambda c: cyclical_industry(c) is not None) & ~it_cycle
+    optional = has("ROE").astype(int) + has("저부채").astype(int) + has("마진").astype(int)
+    ok = check.str.contains("/6") & (label != "판단불가") & frame["상승여력(%)"].notna()
+    if rules.require_profit:
+        ok &= has("흑자")
+    if rules.require_owner_earnings:
+        ok &= has("현금") & (owner > 0)
+    if rules.exclude_cyclical:
+        ok &= ~base_cycle
+    if rules.exclude_it_cyclical:
+        ok &= ~it_cycle
+    ok &= optional >= rules.min_optional
+    if rules.exclude_warnings:
+        ok &= ~label.isin(["주의(일회성 의심)", "주의(데이터 확인)"])
+    if rules.exclude_op_decline:
+        ok &= ~check.str.contains("영업이익 연속 감소")
+    return ok.fillna(False)
 
 
 # Price errors that are part of the method, not missing data: a split after a past 기준일, or a
@@ -141,7 +245,8 @@ DART_ERROR_LIMIT = 0.10  # share of requested companies whose statements failed 
 
 
 def missing_data_warnings(
-    scores: pd.DataFrame, valuation: pd.DataFrame | None, errors: list[dict], requested: int
+    scores: pd.DataFrame, valuation: pd.DataFrame | None, errors: list[dict], requested: int,
+    rules: RuleParams = FROZEN_RULES,
 ) -> list[str]:
     """Plain-language warnings when data the picks depend on did not arrive (user request 2026-09-26).
 
@@ -149,7 +254,7 @@ def missing_data_warnings(
     then an unusually high OpenDART failure rate, then price lookups that failed for no known reason.
     """
     warnings: list[str] = []
-    pool = eligible_scores(scores).sort_values("수급가격점수", ascending=False).head(ROE_POOL)
+    pool = eligible_scores(scores, rules).sort_values("수급가격점수", ascending=False).head(rules.pool)
     if valuation is not None:
         usable = valuation.loc[
             valuation["재무제표 기준"].fillna("").ne("") & valuation["ROE(%)"].notna(), "종목코드"
@@ -159,7 +264,7 @@ def missing_data_warnings(
         real = lacking[~lacking.index.isin(preferred.index)]
         if len(real):
             warnings.append(
-                f"수급 상위 {ROE_POOL}개 중 {len(real)}개 종목의 재무를 가져오지 못해 추천 판단에서 빠졌습니다: "
+                f"수급 상위 {rules.pool}개 중 {len(real)}개 종목의 재무를 가져오지 못해 추천 판단에서 빠졌습니다: "
                 + ", ".join(real) + " — '조회 오류' 시트에서 이유를 확인하세요"
             )
     dart = [e for e in errors if e.get("분류") == "OpenDART"]
@@ -176,9 +281,9 @@ def missing_data_warnings(
     return warnings
 
 
-def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
+def eligible_scores(scores: pd.DataFrame, rules: RuleParams = FROZEN_RULES) -> pd.DataFrame:
     """Supply scores for stocks at or above the market-cap floor, still in supply order."""
-    return scores.loc[scores["시가총액(원)"] >= MIN_MARKET_CAP]
+    return scores.loc[scores["시가총액(원)"] >= rules.min_market_cap * 1e8]
 
 
 def past_prices(scores: pd.DataFrame, as_of) -> dict[str, dict]:
@@ -226,7 +331,7 @@ def read_category_file(path: Path, category: str) -> pd.DataFrame:
     return frame
 
 
-def combine_files(files: dict[str, Path]) -> pd.DataFrame:
+def combine_files(files: dict[str, Path], rules: RuleParams = FROZEN_RULES) -> pd.DataFrame:
     parts: list[pd.DataFrame] = []
     for category in CATEGORIES:
         frame = read_category_file(files[category], category)
@@ -246,11 +351,14 @@ def combine_files(files: dict[str, Path]) -> pd.DataFrame:
         if category not in pivot:
             pivot[category] = 0
 
-    selected = pivot.loc[
-        (pivot["외국인"] > 0)
-        & (pivot["기관"] > 0)
-        & (pivot["개인"] < 0)
-    ].copy()
+    keep = pd.Series(True, index=pivot.index)
+    if rules.foreign_buy:
+        keep &= pivot["외국인"] > 0
+    if rules.institution_buy:
+        keep &= pivot["기관"] > 0
+    if rules.individual_sell:
+        keep &= pivot["개인"] < 0
+    selected = pivot.loc[keep].copy()
     selected["개인(부호반전)"] = -selected["개인"]
     selected["총합계(스마트머니우위)"] = (
         selected["외국인"]
@@ -271,9 +379,9 @@ def combine_files(files: dict[str, Path]) -> pd.DataFrame:
     return result.reset_index(drop=True)
 
 
-def filtered_stocks_with_codes(files: dict[str, Path]) -> list[dict[str, str]]:
+def filtered_stocks_with_codes(files: dict[str, Path], rules: RuleParams = FROZEN_RULES) -> list[dict[str, str]]:
     """Return the current EXE-equivalent candidates with their input stock codes."""
-    candidates = combine_files(files)
+    candidates = combine_files(files, rules)
     if candidates.empty:
         raise ValueError("현재 스마트머니 필터를 통과한 종목이 없습니다.")
 
@@ -438,6 +546,7 @@ def write_analysis_report(
     history_path: Path | None = None,
     as_of=None,
     start=None,
+    rules: RuleParams = FROZEN_RULES,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
 
@@ -454,20 +563,29 @@ def write_analysis_report(
         except ValueError:
             end = None
     period = f"{start or _subtract_months(end, months):%Y%m%d}~{end:%Y%m%d}_" if end else ""
-    output = output_dir / f"스마트머니_분석_{period}실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    custom = rules != FROZEN_RULES
+    suffix = "_사용자조건" if custom else ""
+    output = output_dir / f"스마트머니_분석_{period}실행{datetime.now():%Y%m%d_%H%M%S}{suffix}.xlsx"
     change = change_column(months, start)
+    if rules.price_penalty != "제곱" and change in scores:
+        # The same 투입률, with the price move counted linearly or not at all (user-chosen rule).
+        factor = (100 - scores[change]).clip(lower=0) if rules.price_penalty == "선형" else 100.0
+        scores = scores.assign(수급가격점수=scores["투입률(%)"] * factor).sort_values("수급가격점수", ascending=False)
     flow_columns = ["수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
     all_ranked = scores.copy()
-    ranked = eligible_scores(scores).copy()
+    ranked = eligible_scores(scores, rules).copy()
     # Kept for sorting and the performance record only; the sheets show 수급가격점수 itself,
     # since a rank beside the score it was taken from only confused the reader.
     ranked.insert(0, "수급순위", range(1, len(ranked) + 1))
     small_caps = len(scores) - len(ranked)
     metadata = {
         **metadata,
+        "적용 조건": (
+            "기본값(2026-09-25 동결 규칙)" if not custom else "사용자 조건 — 기본값과 다른 항목: " + " / ".join(rules.changes())
+        ),
         "시가총액 하한": (
-            f"{MIN_MARKET_CAP / 1e8:,.0f}억 원 미만 {small_caps}개를 평가 전에 제외 "
+            f"{rules.min_market_cap:,.0f}억 원 미만 {small_caps}개를 평가 전에 제외 "
             "(수급 전체 분석 시트에는 전 종목 유지)"
         ),
     }
@@ -494,18 +612,18 @@ def write_analysis_report(
                 "장기보유 조건과 저평가를 모두 갖춘 종목만 산다 — 떨어져도 오래 버틸 근거. 조건을 만족하는 종목이 없으면 사지 않고 기다린다. "
                 "장기보유 조건 = 버핏 체크(필수: 5년 흑자·오너어닝·비경기민감, 선택 2개: ROE·저부채·마진) 통과 + 주의 신호 없음 + "
                 "최근 2년 영업이익 연속 감소 아님. 해자를 직접 재는 게 아니라 해자의 간접 흔적이라 '장기보유 조건'이라 부름. "
-                f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 장기보유 조건 통과이고 "
+                f"규칙: 시총 {rules.min_market_cap:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {rules.pool}개에서 장기보유 조건 통과이고 "
                 "두 감정사가 모두 싸다고 한 종목만 — 현금 감정사 = 보수적 오너어닝 가치(할인율 11%·성장률 2%) + 순현금, "
-                f"이익 감정사 = RIM(적정 PBR = 1 + (5년 평균 ROE − 10%) × {RIM_PERSISTENCE:g} ÷ (1.1 − {RIM_PERSISTENCE:g}), 높은 ROE가 매년 조금씩 평범해진다고 봄). "
+                f"이익 감정사 = RIM(적정 PBR = 1 + (5년 평균 ROE − 10%) × {rules.rim_persistence:g} ÷ (1.1 − {rules.rim_persistence:g}), 높은 ROE가 매년 조금씩 평범해진다고 봄). "
                 "둘은 서로 다른 숫자(현금흐름표·재무상태표 vs 손익계산서·순자산)를 씀. 평균 대신 AND(2026-09-25 사용자 결정, 외부 검토 4건 반영) — "
-                f"ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V2, 과거를 본 뒤 정한 규칙이라 참고치): "
+                f"ROE 순 최대 {rules.max_picks}개(빈자리 안 채움). 과거 재현(rule_compare D-V2, 과거를 본 뒤 정한 규칙이라 참고치): "
                 "3개월 −20% 이하 하락 0/25(수급+ROE 31/170), 12개월 개별 종목 중앙값 +36.0%. 기준일당 평균 1.3개, 22개 중 10개 기준일은 0개 — "
                 "매달 조금씩 사 모으는 방식에 맞음. 수익은 수급+ROE보다 덜 날 수 있음(원칙에 따른 선택). "
                 "다시 판단할 때(2026-09-25 사용자 결정): 주가가 아니라 ① 버틸 근거가 ❌로 바뀌었을 때(장기보유 조건 탈락) "
-                f"② 저평가 여유가 {NEAR_FLOOR:g}% 아래로 떨어졌을 때만. 0 ~ {NEAR_FLOOR:g}%는 계속 보유(사는 기준과 간격)"
+                f"② 저평가 여유가 {rules.near_floor:g}% 아래로 떨어졌을 때만. 0 ~ {rules.near_floor:g}%는 계속 보유(사는 기준과 간격)"
             ),
             "근접 후보(참고) 시트": (
-                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 저평가 여유(두 감정사 중 낮은 쪽)가 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(높은 순). "
+                f"수급 상위 {rules.pool}개 중 장기보유 조건은 통과했지만 저평가 여유가 {rules.near_floor:g}% ~ {rules.margin:g}%로 조금 비싼 종목(높은 순). "
                 "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 두 감정사가 모두 플러스가 되면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
             ),
             "수급+ROE (참고) 시트": (
@@ -528,12 +646,12 @@ def write_analysis_report(
         }
         combined = ranked[["종목명", "종목코드", "시장", "수급순위", "120일선 위", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
-            valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
+            valuation[["종목코드", *VALUE_COLUMNS, "업종코드"]], on="종목코드", how="left"
         )
         combined["가치점수 근거"] = combined["가치점수 근거"].fillna("가치평가 결과 없음")
         # The business comes first: only good companies trading below intrinsic value are ranked at
         # all. Smart-money buying confirms such a stock; it cannot make up for a failing or dear one.
-        quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
+        quality = long_hold_mask(combined, rules)
         cheap = combined["상승여력(%)"] > 0
         passed = quality & cheap
         # "Cheap" for the main list = two strict appraisers that use different numbers must BOTH say so
@@ -552,14 +670,18 @@ def write_analysis_report(
         net_cash = (combined["순현금 반영 상승여력(%)"] - combined["상승여력(%)"]).fillna(0)
         combined["현금 감정사(%)"] = combined["보수적 상승여력(%)"] + net_cash
         rate = DISCOUNT_RATE / 100
-        fair_pbr = 1 + (roe5 / 100 - rate) * RIM_PERSISTENCE / (1 + rate - RIM_PERSISTENCE)
+        fair_pbr = 1 + (roe5 / 100 - rate) * rules.rim_persistence / (1 + rate - rules.rim_persistence)
         combined["이익 감정사(%)"] = (fair_pbr / pbr - 1) * 100
         close = combined["현재종가(원)"]
         combined["현금 적정주가(원)"] = close * (1 + combined["현금 감정사(%)"] / 100)
         combined["이익 적정주가(원)"] = close * (1 + combined["이익 감정사(%)"] / 100)
         # The weaker of the two decides — the margin both agree on.
-        combined["저평가 여유(%)"] = combined[["현금 감정사(%)", "이익 감정사(%)"]].min(axis=1, skipna=False)
-        value_ok = quality & (combined["저평가 여유(%)"] > 0)
+        appraisers = combined[["현금 감정사(%)", "이익 감정사(%)"]]
+        # "모두": the weaker of the two decides (frozen rule); "하나": the stronger one is enough.
+        combined["저평가 여유(%)"] = (
+            appraisers.min(axis=1, skipna=False) if rules.value_mode == "모두" else appraisers.max(axis=1)
+        )
+        value_ok = quality & (combined["저평가 여유(%)"] > rules.margin)
         # Where each stock stands among all of the day's candidates, shown beside the raw numbers
         # (the scores themselves stay as they are — user request 2026-09-25).
         combined["수급 백분위(전체)"] = combined["수급가격점수"].rank(pct=True) * 100
@@ -609,7 +731,9 @@ def write_analysis_report(
         )
 
         # Main list: strong supply first, then ROE as the one quality filter that held up in the replays.
+        # 수급+ROE and D-X are fixed reference rules and keep their own 30; the main list uses the rules.
         pool = set(ranked["종목코드"].head(ROE_POOL))
+        main_pool = set(ranked["종목코드"].head(rules.pool))
         roe_picks = (
             combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
@@ -637,32 +761,33 @@ def write_analysis_report(
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
         # hold through a fall. No filling empty places: on a day without one, nothing is bought.
         main_picks = (
-            combined.loc[combined["종목코드"].isin(pool) & value_ok].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
+            combined.loc[combined["종목코드"].isin(main_pool) & value_ok].dropna(subset=["ROE(%)"]).nlargest(rules.max_picks, "ROE(%)")
         )
         main_picks.insert(0, "추천순위", range(1, len(main_picks) + 1))
         main_sheet = (main_picks[roe_summary + flow_columns + roe_value], groups) if len(main_picks) else (
             pd.DataFrame({"안내": [
-                f"오늘은 수급 상위 {ROE_POOL}개 중 장기보유 조건과 저평가를 모두 갖춘 종목이 없습니다 — 사지 않고 기다립니다. "
+                f"오늘은 수급 상위 {rules.pool}개 중 장기보유 조건과 저평가를 모두 갖춘 종목이 없습니다 — 사지 않고 기다립니다. "
                 "조금 비싼 관찰 대상은 '근접 후보(참고)', 수급 후보는 '수급+ROE (참고)' 시트에서 볼 수 있습니다."
             ]}),
             None,
         )
         near_picks = combined.loc[
-            combined["종목코드"].isin(pool) & quality & (combined["저평가 여유(%)"] > NEAR_FLOOR) & ~value_ok
+            combined["종목코드"].isin(main_pool) & quality & (combined["저평가 여유(%)"] > rules.near_floor) & ~value_ok
         ].sort_values("저평가 여유(%)", ascending=False)
         near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
         near_summary = [
             "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "저평가 여유(%)",
             "현금 감정사(%)", "이익 감정사(%)", "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)",
         ]
-        pool_mask = combined["종목코드"].isin(pool)
+        pool_mask = combined["종목코드"].isin(main_pool)
         guide = _guide_frame(
             output.stem.removeprefix("스마트머니_분석_").split("_실행")[0],
             {
-                "수급": len(scores), "시총": len(ranked), "상위": min(ROE_POOL, len(ranked)),
+                "수급": len(scores), "시총": len(ranked), "상위": min(rules.pool, len(ranked)),
                 "장기보유": int((pool_mask & quality).sum()), "저평가": int((pool_mask & value_ok).sum()),
             },
             main_picks["종목명"].tolist(),
+            rules,
         )
         sheets = {
             "장기보유+저평가 추천": main_sheet,
@@ -683,7 +808,13 @@ def write_analysis_report(
             as_of = next((day for day in valuation["현재가 기준일"].dropna().astype(str) if day), "")
             supply_only = combined.sort_values("수급순위")
             try:
-                if as_of:
+                if as_of and custom:
+                    # A user-chosen rule is kept apart so the frozen rules' record stays clean.
+                    record_picks(
+                        history_path, survivors, dropped, supply_only, as_of, period_label(months, start),
+                        main_picks=main_picks, only_main=GROUP_CUSTOM,
+                    )
+                elif as_of:
                     record_picks(
                         history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
                         dx_picks, main_picks,
@@ -730,7 +861,7 @@ def write_analysis_report(
 GUIDE_SHEET = "읽는 법"
 
 
-def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.DataFrame:
+def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: RuleParams = FROZEN_RULES) -> pd.DataFrame:
     """A plain-language guide to this workbook: the rule, the funnel with today's numbers, sheets and columns."""
     rows = [
         ("이 파일", "", ""),
@@ -740,17 +871,21 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.Da
         ("", "혼돈과 고정점", "주가는 혼돈(예측 불가). 변하지 않는 것(고정점)에 기댄다: 첫째 내재가치(재무), 둘째 스마트머니(큰돈이 실제로 움직였다는 증거)"),
         ("", "시간 축소", "내재가치는 어디로 가는지, 스마트머니는 언제 가는지를 알려준다. 싸도 제값을 찾는 데 오래 걸리면 수익이 사라지니, 스마트머니가 시간을 줄여 주는 종목을 고른다"),
         ("", "본질의 사다리", "내재가치(가장 본질) → 수급(움직이는 힘) → 차트(겉으로 보이는 결과). 차트가 아니라 수급을 보는 이유"),
+        ("적용 조건", "", ""),
+        ("", "이번 실행", "기본값(2026-09-25 동결 규칙)" if rules == FROZEN_RULES else "★ 사용자 조건 — 성과는 동결 규칙과 따로 기록"),
+        *[("", ("★ " if value != _show(getattr(FROZEN_RULES, name)) else "") + label, value)
+          for (label, value), name in zip(rules.listing(), [f.name for f in fields(rules)])],
         ("원칙", "", ""),
         ("", "한 줄 요약", "스마트머니로 후보를 찾고, 떨어져도 버틸 수 있는(장기보유 조건) + 싼(현금으로 봐도, 이익으로 봐도) 종목만 산다. 없으면 기다린다."),
         ("", "왜 이렇게", "주가는 예측할 수 없다. 스마트머니는 오를 계기(촉매), 장기보유 조건은 버틸 이유, 저평가는 안전마진."),
         ("", "다시 판단할 때", "주가만 보고 팔지 않는다. ① 장기보유 조건이 깨졌을 때(버틸 근거가 ❌로 바뀜) ② 저평가 여유가 −20% 아래로 떨어졌을 때(많이 비싸짐)만 다시 판단한다. 조금 비싸진 것(0 ~ −20%)은 그대로 들고 간다 — 사는 기준(> 0)과 간격을 둬서 잘 오르는 종목을 일찍 팔지 않기 위함"),
         ("오늘 고른 과정", "", ""),
-        ("", "① 수급 조건", f"{counts['수급']}종목 — 기간 동안 외국인 순매수 > 0, 기관합계 순매수 > 0, 개인 순매수 < 0"),
-        ("", "② 시가총액", f"{counts['시총']}종목 — 1,000억 원 이상"),
+        ("", "① 수급 조건", f"{counts['수급']}종목 — 켜진 조건만: 외국인 순매수 > 0({_show(rules.foreign_buy)}), 기관합계 순매수 > 0({_show(rules.institution_buy)}), 개인 순매수 < 0({_show(rules.individual_sell)})"),
+        ("", "② 시가총액", f"{counts['시총']}종목 — {rules.min_market_cap:,.0f}억 원 이상"),
         ("", "③ 수급 상위", f"{counts['상위']}종목 — 수급가격점수 순. 시총 대비 큰손 유입이 크고 주가는 덜 오른 종목이 위"),
         ("", "④ 장기보유 조건", f"{counts['장기보유']}종목 — 5년 흑자·현금 창출·비경기민감(광업·정유·기초화학·철강·조선·건설·해운·항공·반도체·전자부품·디스플레이·2차전지·반도체 장비 제외) + (ROE·저부채·이익률 중 2개) + 주의 신호 없음 + 최근 2년 영업이익 연속 감소 아님"),
         ("", "⑤ 저평가", f"{counts['저평가']}종목 — 현금 감정사와 이익 감정사가 모두 플러스(둘 다 지금 주가보다 가치가 높다고 봄)"),
-        ("", "⑥ 주 추천", f"{len(picks)}종목 — ROE 순, 최대 10개. 모자라도 채우지 않음"),
+        ("", "⑥ 주 추천", f"{len(picks)}종목 — ROE 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
         ("", "장기보유+저평가 추천", "주 추천. 위 ①~⑥을 모두 통과한 종목"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
@@ -846,13 +981,16 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 주식 분석 — 엑셀 입력")
-        root.geometry("760x640")
-        root.minsize(690, 600)
+        root.geometry("1260x760")
+        root.minsize(1100, 680)
         self.events: queue.Queue[tuple] = queue.Queue()
 
         base = Path.cwd()
-        body = ttk.Frame(root, padding=20)
-        body.pack(fill="both", expand=True)
+        container = ttk.Frame(root)
+        container.pack(fill="both", expand=True)
+        body = ttk.Frame(container, padding=20)
+        body.pack(side="left", fill="both", expand=True)
+        self._build_rule_panel(container)
         ttk.Label(body, text="스마트머니 주식 분석", font=("맑은 고딕", 16, "bold")).pack(anchor="w")
         ttk.Label(
             body,
@@ -959,6 +1097,89 @@ class App:
         if selected:
             self.paths[category].set(selected)
 
+    def _build_rule_panel(self, parent) -> None:
+        panel = ttk.LabelFrame(parent, text="필터 조건 — 기본값 = 2026-09-25 동결 규칙", padding=12)
+        panel.pack(side="right", fill="y", padx=(0, 16), pady=16)
+        self.rule_vars: dict[str, tk.Variable] = {}
+        row = [0]
+
+        def place(widget, **grid) -> None:
+            widget.grid(row=row[0], sticky="w", **grid)
+
+        def section(title: str) -> None:
+            place(ttk.Label(panel, text=title, font=("맑은 고딕", 10, "bold")), column=0, columnspan=2, pady=(8, 2))
+            row[0] += 1
+
+        def check(name: str) -> None:
+            var = tk.BooleanVar(value=getattr(FROZEN_RULES, name))
+            place(ttk.Checkbutton(panel, text=PARAM_LABELS[name], variable=var), column=0, columnspan=2)
+            self.rule_vars[name] = var
+            row[0] += 1
+
+        def entry(name: str, choices: tuple[str, ...] | None = None) -> None:
+            var = tk.StringVar(value=_show(getattr(FROZEN_RULES, name)))
+            place(ttk.Label(panel, text=PARAM_LABELS[name]), column=0, padx=(0, 8))
+            widget = (
+                ttk.Combobox(panel, textvariable=var, values=choices, state="readonly", width=7)
+                if choices else ttk.Entry(panel, textvariable=var, width=8)
+            )
+            widget.grid(row=row[0], column=1, sticky="w")
+            self.rule_vars[name] = var
+            row[0] += 1
+
+        section("① 수급 조건")
+        for name in ("foreign_buy", "institution_buy", "individual_sell"):
+            check(name)
+        section("② 규모 · ③ 수급 순위")
+        entry("min_market_cap")
+        entry("pool")
+        entry("price_penalty", PRICE_PENALTIES)
+        section("④ 장기보유 조건")
+        for name in ("require_profit", "require_owner_earnings", "exclude_cyclical", "exclude_it_cyclical"):
+            check(name)
+        entry("min_optional", ("0", "1", "2", "3"))
+        check("exclude_warnings")
+        check("exclude_op_decline")
+        section("⑤ 저평가 · ⑥ 선정")
+        entry("value_mode", VALUE_MODES)
+        entry("margin")
+        entry("rim_persistence")
+        entry("max_picks")
+        entry("near_floor")
+        ttk.Button(panel, text="기본값(동결 규칙)으로", command=self.reset_rules).grid(
+            row=row[0], column=0, columnspan=2, sticky="ew", pady=(12, 4)
+        )
+        row[0] += 1
+        ttk.Label(
+            panel,
+            text="기본값과 다르게 돌리면 결과 파일 이름에 '_사용자조건'이 붙고, 성과는 동결 규칙과 따로 기록됩니다. "
+                 "ROE 10%·부채 100%·이익률 7% 같은 버핏 체크 기준값과 현금 감정사의 할인율은 재무를 받을 때 계산돼 여기서 바꿀 수 없습니다.",
+            wraplength=330,
+        ).grid(row=row[0], column=0, columnspan=2, sticky="w")
+
+    def reset_rules(self) -> None:
+        for name, var in self.rule_vars.items():
+            default = getattr(FROZEN_RULES, name)
+            var.set(default if isinstance(default, bool) else _show(default))
+
+    def read_rules(self) -> RuleParams:
+        values = {}
+        for f in fields(RuleParams):
+            raw = self.rule_vars[f.name].get()
+            default = getattr(FROZEN_RULES, f.name)
+            try:
+                values[f.name] = bool(raw) if isinstance(default, bool) else type(default)(str(raw).strip())
+            except ValueError:
+                raise ValueError(f"'{PARAM_LABELS[f.name]}'에 숫자를 입력하세요.") from None
+        rules = RuleParams(**values)
+        if rules.pool < 1 or rules.max_picks < 1:
+            raise ValueError("수급 상위 개수와 최대 추천 수는 1 이상이어야 합니다.")
+        if not 0 <= rules.rim_persistence < 1.1:
+            raise ValueError("이익 감정사 감쇠는 0 이상 1.1 미만이어야 합니다(보통 0.8~0.9).")
+        if rules.near_floor >= rules.margin:
+            raise ValueError("근접 후보 하한은 저평가 여유 기준보다 작아야 합니다.")
+        return rules
+
     def rule_start(self) -> str:
         """시작일 the chosen month count gives for the typed 기준일, blank when either is missing."""
         end = parse_day(self.as_of.get())
@@ -1036,6 +1257,17 @@ class App:
                 messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
                 return
         files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
+        try:
+            rules = self.read_rules()
+        except ValueError as exc:
+            messagebox.showerror("필터 조건 오류", str(exc))
+            return
+        if rules != FROZEN_RULES and not messagebox.askyesno(
+            "사용자 조건으로 실행",
+            "기본값과 다른 조건으로 돌립니다:\n\n" + "\n".join(f"• {c}" for c in rules.changes())
+            + "\n\n결과 파일에 '_사용자조건'이 붙고 성과는 따로 기록됩니다. 계속할까요?",
+        ):
+            return
         if as_of is not None:
             warning = stale_input_warning(files, start or _subtract_months(as_of, months), as_of, Path.cwd())
             if warning and not messagebox.askyesno(
@@ -1047,17 +1279,17 @@ class App:
         self.status.set("파일을 읽고 합산하는 중...")
         threading.Thread(
             target=self.analyze,
-            args=(files, months, api_key, year, report_code, as_of, start),
+            args=(files, months, api_key, year, report_code, as_of, start, rules),
             daemon=True,
         ).start()
 
     def analyze(
         self, files: dict[str, Path], months: int | None, api_key: str, year: int, report_code: str,
-        as_of=None, start=None,
+        as_of=None, start=None, rules: RuleParams = FROZEN_RULES,
     ) -> None:
         try:
             output_dir = Path.cwd() / "output"
-            merged = combine_files(files)
+            merged = combine_files(files, rules)
             if merged.empty:
                 raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
             self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중..."))
@@ -1086,9 +1318,9 @@ class App:
             else:
                 try:
                     # Only candidates above the market-cap floor reach the result sheets, so only they need statements.
-                    top_codes = set(eligible_scores(scores)["종목코드"].astype(str).str.zfill(6))
+                    top_codes = set(eligible_scores(scores, rules)["종목코드"].astype(str).str.zfill(6))
                     stocks = [
-                        stock for stock in filtered_stocks_with_codes(files)
+                        stock for stock in filtered_stocks_with_codes(files, rules)
                         if str(stock["종목코드"]).zfill(6) in top_codes
                     ]
                     self.events.put(("status", f"수급 상위 종목 {len(stocks):,}개의 재무를 조회하는 중..."))
@@ -1122,7 +1354,7 @@ class App:
             if skipped:
                 metadata["가치평가"] = skipped
             requested = len(stocks) if api_key and not skipped else 0
-            warnings = missing_data_warnings(scores, valuation, errors, requested)
+            warnings = missing_data_warnings(scores, valuation, errors, requested, rules)
             metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
 
             output = write_analysis_report(
@@ -1130,6 +1362,7 @@ class App:
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
                 start=start,
+                rules=rules,
             )
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).

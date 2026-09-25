@@ -118,7 +118,7 @@ def _runs() -> dict[date, Path]:
     runs: dict[date, tuple[str, Path]] = {}
     for path in OUTPUT.glob("스마트머니_분석_*~*_실행*.xlsx"):
         match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
-        if not match:
+        if not match or "_사용자조건" in path.name:  # user-chosen rules are not the record being judged
             continue
         day = datetime.strptime(match[1], "%Y%m%d").date()
         # A run without financials (no key, or the OpenDART daily limit) cannot be replayed here.
