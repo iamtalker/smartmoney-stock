@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
+from functools import lru_cache
+import gzip
 import json
+from pathlib import Path
+import shutil
+import threading
+import time
 from urllib.request import Request, urlopen
 
 import pandas as pd
@@ -13,13 +19,48 @@ import pandas as pd
 BASE_URL = "https://aikstockdata.com/data/public"
 SOURCE_NAME = "한국주식데이터 (aikstockdata.com)"
 SOURCE_CITATION = "자료: 한국주식데이터(aikstockdata.com) — 원천: 금융감독원 DART · 금융위원회 공공데이터포털"
-MAX_WORKERS = 5
+MAX_WORKERS = 10
+# Prices change once a day, so a file fetched earlier today is reused — within one run (the price
+# analysis and the performance record ask for many of the same stocks) and across runs made the
+# same day (user request 2026-09-26: a run spent 80 of its 87 seconds downloading prices).
+PRICE_CACHE = Path("output") / "가격캐시"
+PRICE_CACHE_HOURS = 6  # a morning download is not reused after the evening update
+_memory: dict[str, dict] = {}
+_lock = threading.Lock()
 
 
-def _get_json(url: str) -> dict:
+def _download(url: str) -> dict:
     request = Request(url, headers={"User-Agent": "SmartMoneyLocalAnalyzer/1.0"})
     with urlopen(request, timeout=25) as response:
         return json.load(response)
+
+
+def _get_json(url: str) -> dict:
+    with _lock:
+        if url in _memory:
+            return _memory[url]
+    folder = PRICE_CACHE / date.today().strftime("%Y%m%d")
+    path = folder / (url.rsplit("/", 1)[-1] + ".gz")
+    data = None
+    try:
+        if path.exists() and time.time() - path.stat().st_mtime < PRICE_CACHE_HOURS * 3600:
+            data = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if data is None:
+        data = _download(url)
+        try:
+            if not folder.exists():
+                folder.mkdir(parents=True, exist_ok=True)
+                for old in PRICE_CACHE.iterdir():  # yesterday's prices are never used again
+                    if old.is_dir() and old != folder:
+                        shutil.rmtree(old, ignore_errors=True)
+            path.write_bytes(gzip.compress(json.dumps(data, ensure_ascii=False).encode("utf-8")))
+        except OSError:
+            pass
+    with _lock:
+        _memory[url] = data
+    return data
 
 
 def _subtract_months(day: date, months: int) -> date:
@@ -31,11 +72,17 @@ def _subtract_months(day: date, months: int) -> date:
     return date(year, month, min(day.day, last_day))
 
 
-def _parse_day(value: object) -> date:
-    text = str(value)
+# Every price row carries a date string and the same few thousand strings repeat across stocks;
+# parsing them once each took most of a run (2026-09-26 profiling), so the result is remembered.
+@lru_cache(maxsize=None)
+def _parse_text_day(text: str) -> date:
     if len(text) == 8 and text.isdigit():
-        return datetime.strptime(text, "%Y%m%d").date()
+        return date(int(text[:4]), int(text[4:6]), int(text[6:]))
     return datetime.fromisoformat(text).date()
+
+
+def _parse_day(value: object) -> date:
+    return _parse_text_day(str(value))
 
 
 def break_days(history: dict) -> list[date]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -33,7 +34,12 @@ HORIZONS = (1, 3, 6, 12)  # value signals may need longer than the 3-month suppl
 
 
 def _day(value: object) -> date | None:
-    text = str(value or "").strip().replace("-", "")[:8]
+    return _text_day(str(value or ""))
+
+
+@lru_cache(maxsize=None)
+def _text_day(value: str) -> date | None:
+    text = value.strip().replace("-", "")[:8]
     try:
         return datetime.strptime(text, "%Y%m%d").date()
     except ValueError:
