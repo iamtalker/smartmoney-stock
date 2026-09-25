@@ -50,7 +50,7 @@ PBR = 현재 시가총액 ÷ 보고서 기준일 지배주주지분입니다. �
 - OpenDART 인증키는 GUI에서 마스킹 입력합니다.
 - 성공적으로 OpenDART 조회를 마치면 Windows DPAPI로 현재 Windows 계정에 종속되게 암호화하여 `output/opendart/api_key.dpapi`에 저장합니다. 다음 실행부터 자동 입력됩니다. 계정이나 PC가 달라지면 복호화할 수 없으므로 다시 입력해야 합니다.
 - 회사코드 캐시는 `output/opendart/corpCode.zip`입니다.
-- `output/`은 `.gitignore`에 포함됩니다. 인증키를 코드, README, 로그, Excel, 채팅에 복사하지 마세요.
+- `output/`은 `.gitignore`에 포함됩니다(결과 엑셀은 krx_data와 코드로 다시 만들 수 있고, 인증키는 기록하면 안 됨). **예외: `output/history/추천기록.csv`(성과 기록)와 `krx_data/`(KRX 원본)는 2026-09-25부터 git으로 관리** — 다시 만들 수 없는 데이터라서. 새 기준일을 돌리면 이 둘도 커밋할 것. 인증키를 코드, README, 로그, Excel, 채팅에 복사하지 마세요.
 
 ## 가치평가 지표와 현재 범위
 
