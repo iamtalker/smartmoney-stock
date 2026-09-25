@@ -19,12 +19,17 @@ from pathlib import Path
 import pandas as pd
 
 from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months
+from .valuation import cyclical_industry
 from .tracking import HORIZONS, INDEX_BY_MARKET, _at_horizon, _closes, _day, _last_close
 
 PICK_COUNT = 10  # picks per supply-ranked rule, matching the 수급만 상위 10 comparison group
 ROE_POOL = 30  # rule D takes the best ROE among this many top supply stocks
 MIN_MARKET_CAP = 1_000 * 1e8
 OUTPUT = Path("output")
+# Added 2026-09-25 after HJ중공업 (조선, +36% in the three weeks before 04-24) fell ~50% in D's picks.
+# Thresholds fixed before replaying; these are post-hoc diagnostics, not preregistered rules.
+RUNUP_DAYS = 20  # trading days before 기준일
+RUNUP_LIMIT = 20.0  # %, rise over RUNUP_DAYS above which a stock counts as just spiked
 
 RULES = {
     "A 수급만 상위 10": "시총 1,000억 이상 수급 후보를 수급가격점수 순으로 10개 (재무 무관)",
@@ -44,6 +49,9 @@ RULES = {
     "K 수급 상위 30 중 ROE 하위 10": "ROE가 정말 효과인지 — 반대쪽",
     "L 수급 상위 30 중 ROE 중간 10": "ROE가 정말 효과인지 — 중간",
     "O 수급 상위 30 전체": "D의 효과가 30개로 좁힌 효과인지 확인",
+    "D-C D에서 경기민감 업종 제외": "수급 상위 30개에서 경기민감 업종(조선·철강·건설 등, 버핏 게이트와 같은 목록)을 빼고 ROE 상위 10 (사후 진단)",
+    "D-R D에서 최근 급등 제외": f"수급 상위 30개에서 기준일 전 {RUNUP_DAYS}거래일 {RUNUP_LIMIT:g}% 넘게 오른 종목을 빼고 ROE 상위 10 (사후 진단)",
+    "D-CR D에서 경기민감·최근 급등 모두 제외": "D-C와 D-R 조건을 함께 적용 (사후 진단)",
     "전체 후보 (기준선)": "시총 1,000억 이상 수급 후보 전부",
 }
 # Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
@@ -70,9 +78,9 @@ def _read_run(path: Path) -> tuple[pd.DataFrame, set[str]]:
     supply = pd.read_excel(path, "수급 전체 분석", dtype={"종목코드": str})
     supply["종목코드"] = supply["종목코드"].str.zfill(6)
     supply = supply.loc[supply["시가총액(원)"] >= MIN_MARKET_CAP].sort_values("수급가격점수", ascending=False)
-    value = pd.read_excel(path, "가치평가 전체", header=1, dtype={"종목코드": str})
+    value = pd.read_excel(path, "가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
     value["종목코드"] = value["종목코드"].str.zfill(6)
-    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준"]
+    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드"]
     frame = supply.merge(value[keep], on="종목코드", how="left")
     picks = pd.read_excel(path, "본질 통과", header=1, dtype={"종목코드": str})
     picks = picks.loc[pd.to_numeric(picks["최종순위"], errors="coerce").notna()]
@@ -87,7 +95,8 @@ def _above_average(rows: list[tuple[date, float]], day: date, length: int) -> bo
 
 
 def _picks(
-    frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None], market_of: dict[str, str]
+    frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None], market_of: dict[str, str],
+    runup: dict[str, float | None],
 ) -> dict[str, list[str]]:
     has_statements = frame["재무제표 기준"].fillna("") != ""
     losing = frame["순이익(TTM, 억원)"].fillna(0) <= 0
@@ -103,6 +112,13 @@ def _picks(
 
     def roe_top(size: int) -> list[str]:
         return frame.head(size).dropna(subset=["ROE(%)"]).nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
+
+    cyclical = frame["업종코드"].fillna("").map(lambda code: cyclical_industry(str(code)) is not None)
+    spiked = frame["종목코드"].map(lambda code: (runup.get(code) or 0) > RUNUP_LIMIT)
+
+    def roe_top_without(mask: pd.Series) -> list[str]:
+        kept = frame.head(ROE_POOL).loc[~mask.head(ROE_POOL)].dropna(subset=["ROE(%)"])
+        return kept.nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
 
     switch = lambda above: a if above else e  # noqa: E731
     market = frame["종목코드"].map(market_of)
@@ -127,6 +143,9 @@ def _picks(
         "K 수급 상위 30 중 ROE 하위 10": by_roe[-PICK_COUNT:],
         "L 수급 상위 30 중 ROE 중간 10": by_roe[middle:middle + PICK_COUNT],
         "O 수급 상위 30 전체": frame["종목코드"].head(ROE_POOL).tolist(),
+        "D-C D에서 경기민감 업종 제외": roe_top_without(cyclical),
+        "D-R D에서 최근 급등 제외": roe_top_without(spiked),
+        "D-CR D에서 경기민감·최근 급등 모두 제외": roe_top_without(cyclical | spiked),
         "전체 후보 (기준선)": frame["종목코드"].tolist(),
     }
 
@@ -161,7 +180,12 @@ def compare() -> Path:
         caps = dict(zip(frame["종목코드"], frame["시가총액(원)"]))
         # Size terciles of this day's candidates, for a same-market, same-size benchmark.
         edges = frame["시가총액(원)"].quantile([1 / 3, 2 / 3]).tolist()
-        for rule, picked in _picks(frame, gated, regime, market_of).items():
+        runup = {}
+        for code in frame["종목코드"].head(ROE_POOL):
+            past = [close for when, close in series.get(code, ([], []))[0] if when <= day]
+            # A split inside the window would fake a move; those stocks were already dropped for past days.
+            runup[code] = (past[-1] / past[-1 - RUNUP_DAYS] - 1) * 100 if len(past) > RUNUP_DAYS else None
+        for rule, picked in _picks(frame, gated, regime, market_of, runup).items():
             for code in picked:
                 closes, breaks = series.get(code, ([], []))
                 base = _last_close(closes, day)
