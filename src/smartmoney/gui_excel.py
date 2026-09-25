@@ -297,6 +297,9 @@ LOOKUP_COLUMNS = ["현재가 기준일", "EPS 기준", "사업연도", "보고�
 NUMBER_FORMATS = {
     "최종점수": "0.0",
     "수급백분위": "0.0",
+    "수급 백분위(전체)": "0.0",
+    "가치 백분위(전체)": "0.0",
+    "평균 상승여력(%)": "0.0",
     "가치백분위": "0.0",
     "가치점수": "0.00",
     "상승여력(%)": "0.0",
@@ -481,6 +484,10 @@ def write_analysis_report(
         # 2026-09-25, "세 감정사 평균"). 본질 통과 keeps its original single-value rule for comparison.
         combined["평균 상승여력(%)"] = combined[UPSIDE_COLUMNS].mean(axis=1)
         value_ok = quality & (combined["평균 상승여력(%)"] > 0)
+        # Where each stock stands among all of the day's candidates, shown beside the raw numbers
+        # (the scores themselves stay as they are — user request 2026-09-25).
+        combined["수급 백분위(전체)"] = combined["수급가격점수"].rank(pct=True) * 100
+        combined["가치 백분위(전체)"] = combined["평균 상승여력(%)"].rank(pct=True) * 100
         # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
         # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
         combined["버틸 근거"] = "❌ 해당 없음"
@@ -531,7 +538,9 @@ def write_analysis_report(
             combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
-        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)"]
+        roe_summary = [
+            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "ROE(%)",
+        ]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
         # Reference list from the 2026-09-25 study of the best and worst candidates (rule D-X in
@@ -543,7 +552,10 @@ def write_analysis_report(
             dx_pool.loc[dx_pool["시장"] == market].nlargest(DX_PER_MARKET, "ROE(%)") for market in ("코스피", "코스닥")
         ])
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
-        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)", "120일선 위"]
+        dx_summary = [
+            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)",
+            "ROE(%)", "120일선 위",
+        ]
         # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
         # hold through a fall. No filling empty places: on a day without one, nothing is bought.
@@ -562,7 +574,9 @@ def write_analysis_report(
             combined["종목코드"].isin(pool) & quality & (combined["평균 상승여력(%)"] > NEAR_FLOOR) & ~value_ok
         ].sort_values("평균 상승여력(%)", ascending=False)
         near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
-        near_summary = ["순위", "종목명", "종목코드", "시장", "버틸 근거", "평균 상승여력(%)", "ROE(%)"]
+        near_summary = [
+            "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "ROE(%)",
+        ]
         sheets = {
             "장기보유+저평가 추천": main_sheet,
             "근접 후보(참고)": (
