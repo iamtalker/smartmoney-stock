@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 import queue
 import re
+import shutil
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -336,12 +337,13 @@ def write_analysis_report(
             "제외 종목(재무 자료 없음)": ", ".join(excluded["종목명"]) or "없음",
             "제외 기준": "우선주·신규상장 등 OpenDART 재무제표가 없는 종목은 본질 통과·탈락·가치평가 시트에서 제외 (수급 전체 분석 시트에는 남김)",
             "본질 통과 시트": (
-                "버핏 체크(필수 3개 + 선택 2개)를 통과하고 판단불가·주의·오너어닝 마이너스가 아니며 "
+                "장기·방어형 참고 목록(3개월 재현 비교에서는 상승장에 크게 뒤처졌고 가치점수 순위는 수익률과 무관, "
+                "하락장 방어와 6~12개월 보유에서의 효과는 계속 기록 중). 버핏 체크(필수 3개 + 선택 2개)를 통과하고 판단불가·주의·오너어닝 마이너스가 아니며 "
                 "상승여력 > 0(내재가치보다 싸게 거래)인 종목만 최종점수로 순위. "
                 "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
             "수급+ROE 추천 시트": (
-                f"주 추천 목록(2026-09-25 사용자 결정). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
+                f"주 추천 목록 — 잠정(2026-09-25 사용자 결정, 외부 검토 5건 모두 '확정은 이르다'). 3개월 보유용. 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
                 f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. 재무제표 없는 종목(우선주 등)은 "
                 "ROE가 없어 빠짐. 근거: 과거 기준일 재현 비교에서 버핏 게이트 방식보다 시장 대비 성과가 상승장·하락장 모두 나았음"
             ),
@@ -683,6 +685,12 @@ class App:
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
             )
+            # KRX files carry no dates and get overwritten by the next download; keep this run's
+            # inputs beside the result so the run can be redone (a price-data fix needed exactly that).
+            inputs = output_dir / "krx_inputs" / output.stem
+            inputs.mkdir(parents=True, exist_ok=True)
+            for category, path in files.items():
+                shutil.copy2(path, inputs / f"{category}.xlsx")
             self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
         except Exception as exc:
             self.events.put(("error", str(exc)))

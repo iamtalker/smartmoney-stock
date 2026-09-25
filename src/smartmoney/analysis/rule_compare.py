@@ -37,8 +37,18 @@ RULES = {
     "H 코스닥 60일선 전환": "기준일 코스닥이 60일 이동평균 위면 A, 아래면 E",
     "I 시장별 균형 5+5": "코스피·코스닥 각각 수급가격점수 상위 5개씩 (한쪽 시장 쏠림 방지)",
     "J 시장별 균형 + 위험 제외 5+5": "B의 위험 제외 조건을 적용한 뒤 코스피·코스닥 각각 상위 5개씩",
+    # Checks asked for by the external review: is it ROE, the narrower pool, or chance?
+    "A2 수급 상위 10 (재무 있는 종목만)": "A에서 재무제표 없는 종목(우선주 등)을 빼고 10개 — 우선주 효과 제거",
+    "D20 수급 상위 20 중 ROE 상위 10": "D의 후보 폭 민감도",
+    "D50 수급 상위 50 중 ROE 상위 10": "D의 후보 폭 민감도",
+    "K 수급 상위 30 중 ROE 하위 10": "ROE가 정말 효과인지 — 반대쪽",
+    "L 수급 상위 30 중 ROE 중간 10": "ROE가 정말 효과인지 — 중간",
+    "O 수급 상위 30 전체": "D의 효과가 30개로 좁힌 효과인지 확인",
     "전체 후보 (기준선)": "시총 1,000억 이상 수급 후보 전부",
 }
+# Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
+PREREGISTERED = ("A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)")
+COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
 
 
@@ -88,6 +98,12 @@ def _picks(
     a = top(everyone)
     e = [code for code in frame["종목코드"] if code in gated]
     pool = frame.head(ROE_POOL).dropna(subset=["ROE(%)"])
+    by_roe = pool.sort_values("ROE(%)", ascending=False)["종목코드"].tolist()
+    middle = max((len(by_roe) - PICK_COUNT) // 2, 0)
+
+    def roe_top(size: int) -> list[str]:
+        return frame.head(size).dropna(subset=["ROE(%)"]).nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
+
     switch = lambda above: a if above else e  # noqa: E731
     market = frame["종목코드"].map(market_of)
     safe = has_statements & ~losing & ~impaired & ~negative_owner
@@ -105,6 +121,12 @@ def _picks(
         "H 코스닥 60일선 전환": switch(regime["코스닥60"]),
         "I 시장별 균형 5+5": balanced(everyone),
         "J 시장별 균형 + 위험 제외 5+5": balanced(safe),
+        "A2 수급 상위 10 (재무 있는 종목만)": top(has_statements),
+        "D20 수급 상위 20 중 ROE 상위 10": roe_top(20),
+        "D50 수급 상위 50 중 ROE 상위 10": roe_top(50),
+        "K 수급 상위 30 중 ROE 하위 10": by_roe[-PICK_COUNT:],
+        "L 수급 상위 30 중 ROE 중간 10": by_roe[middle:middle + PICK_COUNT],
+        "O 수급 상위 30 전체": frame["종목코드"].head(ROE_POOL).tolist(),
         "전체 후보 (기준선)": frame["종목코드"].tolist(),
     }
 
@@ -136,13 +158,17 @@ def compare() -> Path:
         }
         regime_rows.append({"기준일": day, **{f"{key[:3]} {key[3:]}일선 위": value for key, value in regime.items()}})
         names = dict(zip(frame["종목코드"], frame["종목명"]))
+        caps = dict(zip(frame["종목코드"], frame["시가총액(원)"]))
+        # Size terciles of this day's candidates, for a same-market, same-size benchmark.
+        edges = frame["시가총액(원)"].quantile([1 / 3, 2 / 3]).tolist()
         for rule, picked in _picks(frame, gated, regime, market_of).items():
             for code in picked:
                 closes, breaks = series.get(code, ([], []))
                 base = _last_close(closes, day)
                 row = {
                     "기준일": day, "공식": rule, "종목코드": code, "종목명": names.get(code, ""),
-                    "시장": market_of.get(code, ""),
+                    "시장": market_of.get(code, ""), "시가총액(원)": caps.get(code),
+                    "시총 구간": sum(caps.get(code, 0) > edge for edge in edges),
                 }
                 for months in HORIZONS:
                     value, peak = _at_horizon(closes, breaks, day, base, months, last_day)
@@ -158,6 +184,20 @@ def compare() -> Path:
                 detail_rows.append(row)
 
     detail = pd.DataFrame(detail_rows)
+    # Benchmarks from the candidates themselves (equal weight), since the KOSPI index was carried by a
+    # few mega caps these mid caps could never match: same market, and same market and size tercile.
+    pool = detail.loc[detail["공식"] == "전체 후보 (기준선)"]
+    for months in HORIZONS:
+        column = f"{months}개월 수익률(%)"
+        same_market = pool.groupby(["기준일", "시장"])[column].mean()
+        same_size = pool.groupby(["기준일", "시장", "시총 구간"])[column].mean()
+        detail[f"{months}개월 동일가중 대비(%p)"] = detail[column] - pd.Series(
+            [same_market.get((d, m)) for d, m in zip(detail["기준일"], detail["시장"])], index=detail.index, dtype=float
+        )
+        detail[f"{months}개월 시총유사 대비(%p)"] = detail[column] - pd.Series(
+            [same_size.get((d, m, s)) for d, m, s in zip(detail["기준일"], detail["시장"], detail["시총 구간"])],
+            index=detail.index, dtype=float,
+        )
     by_day = (
         detail.groupby(["공식", "기준일"], sort=False)
         .agg(
@@ -165,16 +205,27 @@ def compare() -> Path:
             **{f"{m}개월 평균(%)": (f"{m}개월 수익률(%)", "mean") for m in HORIZONS},
             **{f"{m}개월 중앙값(%)": (f"{m}개월 수익률(%)", "median") for m in HORIZONS},
             **{f"{m}개월 초과(%)": (f"{m}개월 초과수익률(%)", "mean") for m in HORIZONS},
+            **{f"{m}개월 동일가중 대비(%p)": (f"{m}개월 동일가중 대비(%p)", "mean") for m in HORIZONS},
+            **{f"{m}개월 시총유사 대비(%p)": (f"{m}개월 시총유사 대비(%p)", "mean") for m in HORIZONS},
             코스피비중=("시장", lambda values: (values == "KOSPI").mean() * 100),
         )
         .reset_index()
     )
+    # Market-neutral: average the two markets' equal-weight excess with equal say, so a rule is not
+    # rewarded just for holding more of whichever market happened to do better.
+    neutral = (
+        detail.groupby(["공식", "기준일", "시장"])[[f"{m}개월 동일가중 대비(%p)" for m in HORIZONS]].mean()
+        .groupby(["공식", "기준일"]).mean()
+        .rename(columns=lambda name: name.replace("동일가중 대비", "시장중립"))
+        .reset_index()
+    )
+    by_day = by_day.merge(neutral, on=["공식", "기준일"], how="left")
     baseline = by_day.loc[by_day["공식"] == "A 수급만 상위 10"].set_index("기준일")
     everyone = by_day.loc[by_day["공식"] == "전체 후보 (기준선)"].set_index("기준일")
     summary_rows = []
     for rule, group in by_day.groupby("공식", sort=False):
         group = group.set_index("기준일")
-        row = {"공식": rule, "설명": RULES[rule]}
+        row = {"공식": rule, "사전등록": "예" if rule in PREREGISTERED else "", "설명": RULES[rule]}
         for months in HORIZONS:
             column = f"{months}개월 평균(%)"
             values = group[column].dropna()
@@ -187,6 +238,11 @@ def compare() -> Path:
             excess = group[f"{months}개월 초과(%)"].reindex(values.index)
             row[f"{months}개월 시장 대비 초과 평균(%p)"] = excess.mean()
             row[f"{months}개월 시장 대비 최악(%p)"] = excess.min()
+            for label in ("동일가중 대비", "시총유사 대비", "시장중립"):
+                other = group[f"{months}개월 {label}(%p)"].reindex(values.index)
+                row[f"{months}개월 {label} 평균(%p)"] = other.mean()
+                row[f"{months}개월 {label} 최악(%p)"] = other.min()
+            row[f"{months}개월 비용 {COST:g}% 반영 평균(%)"] = values.mean() - COST
         row["코스피 종목 비중(%)"] = group["코스피비중"].mean()
         summary_rows.append(row)
     summary = pd.DataFrame(summary_rows)
@@ -201,14 +257,20 @@ def compare() -> Path:
             by_day.pivot(index="공식", columns="기준일", values=f"{months}개월 초과(%)").reindex(list(RULES)).to_excel(
                 writer, f"기준일별 {months}개월 시장대비"
             )
+            by_day.pivot(index="공식", columns="기준일", values=f"{months}개월 시장중립(%p)").reindex(list(RULES)).to_excel(
+                writer, f"기준일별 {months}개월 시장중립"
+            )
         pd.DataFrame(regime_rows).to_excel(writer, "시장 상태", index=False)
         detail.to_excel(writer, "종목별 상세", index=False)
         pd.DataFrame({
-            "항목": ["사용한 결과 파일", "수익률 기준", "주의"],
+            "항목": ["사용한 결과 파일", "수익률 기준", "비교 기준", "사전등록", "주의"],
             "값": [
                 ", ".join(path.name for path in runs.values()),
-                "기준일 종가 대비 1·3개월 뒤 종가 (기간이 다 지나야 계산, 기간 안 액면분할이면 제외)",
-                "기준일이 적고 기간이 겹칠 수 있음. 오래된 기준일은 이후 상장폐지 종목이 빠짐(생존 편향)",
+                "기준일 종가 대비 1·3·6·12개월 뒤 종가 (기간이 다 지나야 계산, 기간 안 액면분할이면 제외)",
+                "시장 대비 = 코스피·코스닥 지수. 동일가중 대비 = 같은 날 같은 시장 수급 후보 전체 평균. "
+                "시총유사 대비 = 같은 시장·같은 시총 3분위 후보 평균. 시장중립 = 코스피·코스닥 동일가중 대비를 반씩",
+                f"{', '.join(PREREGISTERED)} — 2025년·앞으로의 기준일은 이 셋만으로 판단 (결과를 보고 규칙을 고르지 않기 위함)",
+                "기준일이 적고 기간이 겹침(3개월 창이 1개월씩 밀려 실질 독립 표본은 더 적음). 이후 상장폐지·이름 변경 종목은 빠짐(생존 편향)",
             ],
         }).to_excel(writer, "설명", index=False)
     return output
@@ -220,8 +282,11 @@ if __name__ == "__main__":
     pd.set_option("display.width", 250)
     summary = pd.read_excel(path, "요약")
     for months in HORIZONS:
-        columns = ["공식", f"{months}개월 기준일 수", f"{months}개월 평균(%)", f"{months}개월 최악 기준일(%)",
-                   f"{months}개월 시장 대비 초과 평균(%p)", f"{months}개월 시장 대비 최악(%p)"]
+        columns = ["공식", f"{months}개월 기준일 수", f"{months}개월 평균(%)", f"{months}개월 시장 대비 초과 평균(%p)",
+                   f"{months}개월 동일가중 대비 평균(%p)", f"{months}개월 시총유사 대비 평균(%p)",
+                   f"{months}개월 시장중립 평균(%p)", f"{months}개월 시장중립 최악(%p)"]
+        if not summary[f"{months}개월 기준일 수"].any():
+            continue
         print(summary[columns + (["코스피 종목 비중(%)"] if months == HORIZONS[-1] else [])].round(1).to_string(index=False))
         print(pd.read_excel(path, f"기준일별 {months}개월", index_col=0).round(1).to_string())
-        print(pd.read_excel(path, f"기준일별 {months}개월 시장대비", index_col=0).round(1).to_string())
+        print(pd.read_excel(path, f"기준일별 {months}개월 시장중립", index_col=0).round(1).to_string())

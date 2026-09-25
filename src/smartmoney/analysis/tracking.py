@@ -26,7 +26,7 @@ GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
 INDEX_BY_MARKET = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
 # Fixed holding periods, so a 기준일 from last year and one from last week are judged alike.
-HORIZONS = (1, 3)
+HORIZONS = (1, 3, 6, 12)  # value signals may need longer than the 3-month supply window (external review)
 
 
 def _day(value: object) -> date | None:
