@@ -431,7 +431,9 @@ def write_analysis_report(
             ),
             "수급+ROE 추천 시트": (
                 f"주 추천 목록 — 잠정(2026-09-25 사용자 결정, 외부 검토 5건 모두 '확정은 이르다'). 3개월 보유용. 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
-                f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. 재무제표 없는 종목(우선주 등)은 "
+                f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. "
+                "`버틸 근거` 열: ✅ 해자+저평가(버핏 게이트 통과·상승여력>0 — 떨어져도 들고 갈 근거), ⚠️ 해자만(좋은 회사지만 비쌈), "
+                "❌ 해당 없음(수급·ROE만으로 산 종목). 과거 재현에서 ✅ 조건 종목이 3개월 −20% 이하로 빠진 비율 3%, D 전체는 18%. 재무제표 없는 종목(우선주 등)은 "
                 "ROE가 없어 빠짐. 근거: 과거 기준일 재현 비교에서 버핏 게이트 방식보다 시장 대비 성과가 상승장·하락장 모두 나았음"
             ),
             "D-X 참고 시트": (
@@ -455,6 +457,11 @@ def write_analysis_report(
         quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
         cheap = combined["상승여력(%)"] > 0
         passed = quality & cheap
+        # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
+        # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
+        combined["버틸 근거"] = "❌ 해당 없음"
+        combined.loc[quality, "버틸 근거"] = "⚠️ 해자만(비쌈)"
+        combined.loc[passed, "버틸 근거"] = "✅ 해자+저평가"
         survivors = combined.loc[passed].copy()
         # Both sides must be strong: each becomes a percentile among the passing stocks and the
         # weaker one is the final score, so a top supply score cannot carry a weak value score or
@@ -500,7 +507,7 @@ def write_analysis_report(
             combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
-        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "ROE(%)"]
+        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)"]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
         # Reference list from the 2026-09-25 study of the best and worst candidates (rule D-X in
@@ -512,7 +519,7 @@ def write_analysis_report(
             dx_pool.loc[dx_pool["시장"] == market].nlargest(DX_PER_MARKET, "ROE(%)") for market in ("코스피", "코스닥")
         ])
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
-        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "ROE(%)", "120일선 위"]
+        dx_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)", "120일선 위"]
         sheets = {
             "수급+ROE 추천": (roe_picks[roe_summary + flow_columns + roe_value], groups),
             "D-X 참고": (
