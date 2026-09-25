@@ -9,6 +9,9 @@ from __future__ import annotations
 CHEAP_PER = 10.0  # PER at or below this counts as cheap
 EXPENSIVE_PER = 25.0  # PER at or above this counts as expensive
 MIN_ROE = 8.0  # ROE (%, TTM) needed for a cheap stock to count as undervalued
+# A good five-year record can hide a business already shrinking; two straight yearly drops in
+# operating income fail the long-hold check (external review, 2026-09-25 — the 시큐브 case).
+OP_DECLINE_YEARS = 2
 ONE_OFF_RATIO = 1.5  # net income above this multiple of operating income suggests one-off gains
 MISMATCH_RATIO = 2.0  # price/EPS vs market-cap/net-income PER gap that suggests a share-count mismatch
 
@@ -281,6 +284,12 @@ def buffett_assessment(
     result["_optional_passed"] = sum(checks[name] for name in OPTIONAL_CHECKS)
     result["_cyclical"] = cyclical is not None
     result["버핏 체크"] = f"{len(passed)}/6 ({'·'.join(passed) or '없음'})" + (f" — 경기민감: {cyclical}" if cyclical else "")
+    operating = [year.get("operating_income") for year in recent[:OP_DECLINE_YEARS + 1]]
+    if len(operating) == OP_DECLINE_YEARS + 1 and None not in operating:
+        # recent is newest first, so each year below the one before it is a decline.
+        result["_op_declining"] = all(operating[i] < operating[i + 1] for i in range(OP_DECLINE_YEARS))
+        if result["_op_declining"]:
+            result["버핏 체크"] += f" — 최근 {OP_DECLINE_YEARS}년 영업이익 연속 감소"
 
     if len(earnings) >= 3 and market_cap and close:
         average = sum(earnings) / len(earnings)
@@ -360,6 +369,8 @@ def value_score(row: dict, flags: dict, *, has_statements: bool) -> tuple[float,
         optional = flags.get("_optional_passed", 0)
         if optional < MIN_OPTIONAL_CHECKS:
             conditional.append(f"ROE·저부채·마진 중 {optional}개 통과")
+        if flags.get("_op_declining"):
+            conditional.append(f"최근 {OP_DECLINE_YEARS}년 영업이익 연속 감소")
     if structural or conditional:
         # Growth can only lower a failed stock's score, never lift it back up.
         gap = STRUCTURAL_PENALTY_GAP if structural else CONDITIONAL_PENALTY_GAP

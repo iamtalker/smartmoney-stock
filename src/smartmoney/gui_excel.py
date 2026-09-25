@@ -122,6 +122,7 @@ MIN_MARKET_CAP = 1_000 * 1e8
 # list against the market in both rising and falling markets; that list stays as a reference sheet.
 ROE_POOL = 30
 ROE_PICKS = 10
+NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, 상승여력 between this and 0
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
 
@@ -429,18 +430,24 @@ def write_analysis_report(
                 "상승여력 > 0(내재가치보다 싸게 거래)인 종목만 최종점수로 순위. "
                 "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
-            "해자+저평가 추천 시트": (
+            "장기보유+저평가 추천 시트": (
                 "주 추천 목록(2026-09-25 사용자 결정). 원칙: 스마트머니와 ROE로 후보와 진입 타이밍을 찾되, 주가는 예측할 수 없으므로 "
-                "저평가·해자를 모두 갖춘 종목만 산다 — 떨어져도 오래 버틸 근거. 조건을 만족하는 종목이 없으면 사지 않고 기다린다. "
-                f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 버핏 체크 통과(해자)이고 "
+                "장기보유 조건과 저평가를 모두 갖춘 종목만 산다 — 떨어져도 오래 버틸 근거. 조건을 만족하는 종목이 없으면 사지 않고 기다린다. "
+                "장기보유 조건 = 버핏 체크(필수: 5년 흑자·오너어닝·비경기민감, 선택 2개: ROE·저부채·마진) 통과 + 주의 신호 없음 + "
+                "최근 2년 영업이익 연속 감소 아님. 해자를 직접 재는 게 아니라 해자의 간접 흔적이라 '장기보유 조건'이라 부름. "
+                f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 장기보유 조건 통과이고 "
                 f"상승여력 > 0(내재가치보다 쌈)인 종목만 ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V): 개별 종목 "
                 "3개월 −20% 이하 비율 3%(수급+ROE 18%), 최악 기준일 12개월 +3.6%. 기준일당 0~6개로 적어 매달 조금씩 사 모으는 방식에 맞음. "
-                "팔 때: 주가가 아니라 해자·저평가가 깨졌을 때(다음 실행에서 이 목록에서 빠지거나 버틸 근거가 바뀜) 또는 적정주가 도달"
+                "팔 때: 주가가 아니라 장기보유 조건·저평가가 깨졌을 때(다음 실행에서 이 목록에서 빠지거나 버틸 근거가 바뀜) 또는 적정주가 도달"
+            ),
+            "근접 후보(참고) 시트": (
+                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 상승여력이 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(상승여력 높은 순). "
+                "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 상승여력이 0을 넘으면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
             ),
             "수급+ROE (참고) 시트": (
                 f"이전 주 추천(2026-09-25까지). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
                 f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. "
-                "`버틸 근거` 열: ✅ 해자+저평가(버핏 게이트 통과·상승여력>0 — 떨어져도 들고 갈 근거), ⚠️ 해자만(좋은 회사지만 비쌈), "
+                "`버틸 근거` 열: ✅ 장기보유+저평가(장기보유 조건 통과·상승여력>0 — 떨어져도 들고 갈 근거), ⚠️ 장기보유만(좋은 회사지만 비쌈), "
                 "❌ 해당 없음(수급·ROE만으로 산 종목). 과거 재현에서 ✅ 조건 종목이 3개월 −20% 이하로 빠진 비율 3%, D 전체는 18%. 재무제표 없는 종목(우선주 등)은 "
                 "ROE가 없어 빠짐. 근거: 과거 기준일 재현 비교에서 버핏 게이트 방식보다 시장 대비 성과가 상승장·하락장 모두 나았음"
             ),
@@ -468,8 +475,8 @@ def write_analysis_report(
         # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
         # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
         combined["버틸 근거"] = "❌ 해당 없음"
-        combined.loc[quality, "버틸 근거"] = "⚠️ 해자만(비쌈)"
-        combined.loc[passed, "버틸 근거"] = "✅ 해자+저평가"
+        combined.loc[quality, "버틸 근거"] = "⚠️ 장기보유만(비쌈)"
+        combined.loc[passed, "버틸 근거"] = "✅ 장기보유+저평가"
         survivors = combined.loc[passed].copy()
         # Both sides must be strong: each becomes a percentile among the passing stocks and the
         # weaker one is the final score, so a top supply score cannot carry a weak value score or
@@ -537,13 +544,22 @@ def write_analysis_report(
         main_picks.insert(0, "추천순위", range(1, len(main_picks) + 1))
         main_sheet = (main_picks[roe_summary + flow_columns + roe_value], groups) if len(main_picks) else (
             pd.DataFrame({"안내": [
-                f"오늘은 수급 상위 {ROE_POOL}개 중 해자+저평가를 모두 갖춘 종목이 없습니다 — 사지 않고 기다립니다. "
-                "후보는 '수급+ROE (참고)' 시트에서 볼 수 있습니다."
+                f"오늘은 수급 상위 {ROE_POOL}개 중 장기보유 조건과 저평가를 모두 갖춘 종목이 없습니다 — 사지 않고 기다립니다. "
+                "조금 비싼 관찰 대상은 '근접 후보(참고)', 수급 후보는 '수급+ROE (참고)' 시트에서 볼 수 있습니다."
             ]}),
             None,
         )
+        near_picks = combined.loc[
+            combined["종목코드"].isin(pool) & quality & (combined["상승여력(%)"] > NEAR_FLOOR) & ~cheap
+        ].sort_values("상승여력(%)", ascending=False)
+        near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
+        near_summary = ["순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)"]
         sheets = {
-            "해자+저평가 추천": main_sheet,
+            "장기보유+저평가 추천": main_sheet,
+            "근접 후보(참고)": (
+                near_picks[near_summary + flow_columns + roe_value],
+                [("종합", near_summary), ("수급", flow_columns), ("가치평가", roe_value)],
+            ),
             "수급+ROE (참고)": (roe_picks[roe_summary + flow_columns + roe_value], groups),
             "D-X 참고": (
                 dx_picks[dx_summary + flow_columns + roe_value],
