@@ -492,7 +492,7 @@ class App:
         ttk.Combobox(
             period_row,
             textvariable=self.period,
-            values=("1", "3", "6"),
+            values=tuple(str(month) for month in range(1, 13)),
             state="readonly",
             width=6,
         ).pack(side="left", padx=8)

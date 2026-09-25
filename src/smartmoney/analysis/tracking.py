@@ -77,7 +77,7 @@ def record_picks(
 
     The dropped candidates share the picks' supply universe, so picks vs dropped isolates what the
     value gate adds; the supply-only top 10 shows what ranking by supply alone would have chosen.
-    Groups carry the supply period, so 1·3·6-month runs on the same day are kept apart; rerunning
+    Groups carry the supply period, so runs of different month counts on the same day are kept apart; rerunning
     the same period on the same 기준일 replaces that run's rows.
     """
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

@@ -113,8 +113,8 @@ def analyze_prices(
 
     With as_of, prices, price change and market cap are all taken as of that past day.
     """
-    if months not in (1, 3, 6):
-        raise ValueError("가격 분석 기간은 1, 3, 6개월 중 선택해야 합니다.")
+    if months not in range(1, 13):
+        raise ValueError("가격 분석 기간은 1~12개월 중 선택해야 합니다.")
 
     quotes = _get_json(f"{BASE_URL}/quotes.json")
     quote_items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or quotes
