@@ -46,7 +46,19 @@ def break_days(history: dict) -> list[date]:
     ]
 
 
-def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of: date | None = None) -> dict:
+def period_label(months: int | None, start: date | None = None) -> str:
+    """How the price period is named in columns and the record: 3개월, or a typed start day."""
+    return f"{start:%Y%m%d}부터" if start else f"{months}개월"
+
+
+def change_column(months: int | None, start: date | None = None) -> str:
+    return "기간변동률(%)" if start else f"{months}개월변동률(%)"
+
+
+def _analyze_one(
+    name: str, smart_money: float, stock: dict, months: int | None, as_of: date | None = None,
+    start: date | None = None,
+) -> dict:
     code = str(stock["code"]).zfill(6)
     market_cap = float(stock["market_cap"])
     if market_cap <= 0:
@@ -77,13 +89,14 @@ def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of:
 
     latest_row = rows[-1]
     latest_day = _parse_day(latest_row[date_index])
-    target_day = _subtract_months(latest_day, months)
+    # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
+    target_day = start or _subtract_months(latest_day, months)
     old_row = next(
         (row for row in rows if _parse_day(row[date_index]) >= target_day),
         None,
     )
     if old_row is None:
-        raise ValueError(f"{months}개월 전 기준 가격이 없습니다.")
+        raise ValueError(f"{period_label(months, start)} 기준 가격이 없습니다.")
 
     latest_price = float(latest_row[close_index])
     old_price = float(old_row[close_index])
@@ -105,22 +118,23 @@ def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of:
         "기준일종가(원)": old_price,
         "현재기준일": str(latest_row[date_index]),
         "현재종가(원)": latest_price,
-        f"{months}개월변동률(%)": change,
+        change_column(months, start): change,
         "수급가격점수": score,
     }
 
 
 def analyze_prices(
     merged: pd.DataFrame,
-    months: int,
+    months: int | None,
     progress=None,
     as_of: date | None = None,
+    start: date | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, str]]:
     """Score every merged candidate; return valid scores, errors, and metadata.
 
     With as_of, prices, price change and market cap are all taken as of that past day.
     """
-    if months not in range(1, 13):
+    if start is None and months not in range(1, 13):
         raise ValueError("가격 분석 기간은 1~12개월 중 선택해야 합니다.")
 
     quotes = _get_json(f"{BASE_URL}/quotes.json")
@@ -144,11 +158,18 @@ def analyze_prices(
             end_day = _parse_day(quotes.get("as_of_iso") or quotes.get("as_of"))
         except (TypeError, ValueError):
             end_day = None
-    supply_period = (
-        f"{_subtract_months(end_day, months):%Y-%m-%d} ~ {end_day:%Y-%m-%d} "
-        f"(추정 — 분석 기준일까지 {months}개월로 받았다는 전제. KRX 파일 안에는 날짜가 없음)"
-        if end_day else "확인 불가 (KRX 파일 안에는 날짜가 없음)"
-    )
+    if start is not None and end_day:
+        supply_period = (
+            f"{start:%Y-%m-%d} ~ {end_day:%Y-%m-%d} "
+            "(KRX 파일을 화면에 입력한 시작일부터 기준일까지 받았다는 전제. KRX 파일 안에는 날짜가 없음)"
+        )
+    elif end_day:
+        supply_period = (
+            f"{_subtract_months(end_day, months):%Y-%m-%d} ~ {end_day:%Y-%m-%d} "
+            f"(추정 — 분석 기준일까지 {months}개월로 받았다는 전제. KRX 파일 안에는 날짜가 없음)"
+        )
+    else:
+        supply_period = "확인 불가 (KRX 파일 안에는 날짜가 없음)"
     metadata = {
         "수급 입력 기간": supply_period,
         "시가총액 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
@@ -157,7 +178,7 @@ def analyze_prices(
         "시세 데이터 URL": f"{BASE_URL}/quotes.json 및 종목별 종가 이력",
         "출처 표시": SOURCE_CITATION,
         "이용 조건": "출처 표시 · 비영리 이용 · 상업적 재배포 금지",
-        "가격 분석 기간": f"{months}개월",
+        "가격 분석 기간": period_label(months, start),
         "투자자 구분": (
             "외국인·기관합계(연기금 포함, 사용자 확인 2026-09-25)·개인 3개 파일 — 스마트머니 = 외국인 + 기관합계 + 개인 매도분. "
             "필터: 외국인·기관합계 순매수 > 0, 개인 순매수 < 0 (별도 연기금 파일·조건은 2026-09-25 제거)"
@@ -190,7 +211,7 @@ def analyze_prices(
             if stock is None:
                 errors.append({"종목명": name, "오류": "시가총액 데이터에서 종목을 찾을 수 없습니다."})
             else:
-                jobs[executor.submit(_analyze_one, name, amount, stock, months, as_of)] = name
+                jobs[executor.submit(_analyze_one, name, amount, stock, months, as_of, start)] = name
 
         complete = len(errors)
         total = len(targets)

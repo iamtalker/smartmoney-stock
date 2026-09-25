@@ -104,7 +104,7 @@ def record_picks(
     dropped: pd.DataFrame,
     supply_ranked: pd.DataFrame,
     as_of: str,
-    months: int,
+    period: str,
     roe_picks: pd.DataFrame | None = None,
 ) -> None:
     """Append this run's picks (the 수급+ROE list and the gated list) and two comparison groups.
@@ -136,7 +136,7 @@ def record_picks(
         }, index=range(len(frame)))
         return out[HISTORY_COLUMNS]
 
-    period = f" ({months}개월)"
+    period = f" ({period})"
     new = pd.concat([
         *([rows(roe_picks, GROUP_ROE + period, "추천순위")] if roe_picks is not None else []),
         rows(picks, GROUP_PICKS + period, "최종순위"),

@@ -16,7 +16,7 @@ from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
-from smartmoney.analysis.price import _subtract_months, analyze_prices
+from smartmoney.analysis.price import _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import record_picks, track_performance
 from smartmoney.analysis.opendart import (
     REPORT_CODES,
@@ -32,6 +32,18 @@ CATEGORIES = ("외국인", "기관", "개인")
 # KRX files carry no dates and the user renames every download to the same three names, so each
 # run files its inputs away as krx_data/{시작일~기준일}/ (made automatically; 2026-09-25 user request).
 KRX_DATA = "krx_data"
+CUSTOM_PERIOD = "커스텀"
+
+
+def parse_day(text: str):
+    """20260825, 2026-08-25 and 2026.08.25 all work: only the digits count. None if not a day."""
+    digits = re.sub(r"\D", "", text)
+    if len(digits) != 8:  # strptime would read 2026910 as some date; demand all eight digits
+        return None
+    try:
+        return datetime.strptime(digits, "%Y%m%d").date()
+    except ValueError:
+        return None
 
 
 def _file_digest(path: Path) -> str:
@@ -92,6 +104,15 @@ def folder_months(folder: Path) -> int | None:
     except ValueError:
         return None
     return next((m for m in range(1, 13) if _subtract_months(end, m) == start), None)
+
+
+def folder_start(folder: Path):
+    try:
+        return datetime.strptime(folder.name[:8], "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
 # Micro caps reach a high 투입률 on small amounts and are hard to trade; the user set the floor at
 # 1,000억 (2026-09-25). Every stock above the floor that passes the supply filter is evaluated
 # (the old top-80 cut from the original EXE was dropped the same day at the user's request).
@@ -351,10 +372,11 @@ def write_analysis_report(
     valuation: pd.DataFrame | None,
     errors: list[dict],
     metadata: dict[str, str],
-    months: int,
+    months: int | None,
     output_dir: Path,
     history_path: Path | None = None,
     as_of=None,
+    start=None,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
 
@@ -370,9 +392,9 @@ def write_analysis_report(
             end = datetime.strptime(str(metadata.get("가격 데이터 기준일", ""))[:10], "%Y-%m-%d").date()
         except ValueError:
             end = None
-    period = f"{_subtract_months(end, months):%Y%m%d}~{end:%Y%m%d}_" if end else ""
+    period = f"{start or _subtract_months(end, months):%Y%m%d}~{end:%Y%m%d}_" if end else ""
     output = output_dir / f"스마트머니_분석_{period}실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
-    change = f"{months}개월변동률(%)"
+    change = change_column(months, start)
     flow_columns = ["수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
     all_ranked = scores.copy()
@@ -484,7 +506,9 @@ def write_analysis_report(
             supply_only = combined.sort_values("수급순위")
             try:
                 if as_of:
-                    record_picks(history_path, survivors, dropped, supply_only, as_of, months, roe_picks)
+                    record_picks(
+                        history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks
+                    )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
                 tracked = None
@@ -582,19 +606,32 @@ class App:
         period_row = ttk.Frame(body)
         period_row.pack(anchor="w", pady=(0, 10))
         ttk.Label(period_row, text="주가 변동 기준:").pack(side="left")
-        self.period = tk.StringVar(value="3")
-        ttk.Combobox(
+        # Picking N개월 fills 시작일 = 기준일 − N개월; typing a 시작일 of one's own switches to 커스텀
+        # (2026-09-25 user request). Either way 시작일~기준일 is also the KRX query period.
+        self.period = tk.StringVar(value="3개월")
+        period_box = ttk.Combobox(
             period_row,
             textvariable=self.period,
-            values=tuple(str(month) for month in range(1, 13)),
+            values=(*(f"{month}개월" for month in range(1, 13)), CUSTOM_PERIOD),
             state="readonly",
-            width=6,
-        ).pack(side="left", padx=8)
-        ttk.Label(period_row, text="개월").pack(side="left")
-        ttk.Label(period_row, text="     분석 기준일:").pack(side="left")
+            width=7,
+        )
+        period_box.pack(side="left", padx=8)
+        period_box.bind("<<ComboboxSelected>>", lambda _event: self.sync_start())
+        ttk.Label(period_row, text="   시작일:").pack(side="left")
+        self.start = tk.StringVar(value="")
+        start_entry = ttk.Entry(period_row, textvariable=self.start, width=11)
+        start_entry.pack(side="left", padx=6)
+        start_entry.bind("<KeyRelease>", lambda _event: self.start_typed())
+        ttk.Label(period_row, text="~  분석 기준일:").pack(side="left")
         self.as_of = tk.StringVar(value="")
-        ttk.Entry(period_row, textvariable=self.as_of, width=12).pack(side="left", padx=8)
-        ttk.Label(period_row, text="비우면 최신 · 과거 검증은 예: 20260825 (KRX 파일도 그날까지 기간으로)").pack(side="left")
+        ttk.Entry(period_row, textvariable=self.as_of, width=11).pack(side="left", padx=6)
+        self.as_of.trace_add("write", lambda *_: self.sync_start())
+        ttk.Label(
+            body,
+            text="기준일을 비우면 최신 분석(시작일은 최신 가격일 − 선택한 개월). 과거 검증은 예: 20260825 — KRX 파일도 시작일~기준일로 받으세요.",
+            wraplength=670,
+        ).pack(anchor="w", pady=(0, 10))
 
         dart = ttk.LabelFrame(body, text="OpenDART 가치평가 — 인증키가 없으면 수급 분석만 저장", padding=10)
         dart.pack(fill="x", pady=(4, 12))
@@ -645,22 +682,47 @@ class App:
         if selected:
             self.paths[category].set(selected)
 
+    def rule_start(self) -> str:
+        """시작일 the chosen month count gives for the typed 기준일, blank when either is missing."""
+        end = parse_day(self.as_of.get())
+        if self.period.get() == CUSTOM_PERIOD or end is None:
+            return ""
+        return f"{_subtract_months(end, int(self.period.get().removesuffix('개월'))):%Y%m%d}"
+
+    def sync_start(self) -> None:
+        if self.period.get() != CUSTOM_PERIOD:
+            self.start.set(self.rule_start())
+
+    def start_typed(self) -> None:
+        if self.period.get() != CUSTOM_PERIOD and self.start.get().strip() != self.rule_start():
+            self.period.set(CUSTOM_PERIOD)
+
     def run(self) -> None:
         api_key = self.dart_key.get().strip()
         as_of = None
         if self.as_of.get().strip():
-            try:
-                # 20260825, 2026-08-25 and 2026.08.25 all work: only the digits count.
-                digits = re.sub(r"\D", "", self.as_of.get())
-                if len(digits) != 8:  # strptime would read 2026910 as some date; demand all eight digits
-                    raise ValueError(digits)
-                as_of = datetime.strptime(digits, "%Y%m%d").date()
-            except ValueError:
+            as_of = parse_day(self.as_of.get())
+            if as_of is None:
                 messagebox.showerror("기준일 오류", "분석 기준일은 20260825처럼 8자리로 입력하거나 비워두세요.")
                 return
             if as_of >= datetime.now().date():
                 messagebox.showerror("기준일 오류", "과거 시점 분석은 오늘 이전 날짜만 가능합니다. 최신 분석은 비워두세요.")
                 return
+        start = None
+        if self.period.get() == CUSTOM_PERIOD:
+            start = parse_day(self.start.get())
+            if start is None:
+                messagebox.showerror("시작일 오류", "커스텀 기간은 시작일을 20260124처럼 8자리로 입력하세요.")
+                return
+            if start >= (as_of or datetime.now().date()):
+                messagebox.showerror("시작일 오류", "시작일은 분석 기준일보다 앞선 날짜여야 합니다.")
+                return
+            # A typed day that is exactly N months back is just the N-month rule.
+            months = next((m for m in range(1, 13) if as_of and _subtract_months(as_of, m) == start), None)
+            if months:
+                start = None
+        else:
+            months = int(self.period.get().removesuffix("개월"))
         year, report_code = 0, ""
         if api_key and as_of is not None:
             # A past-date run may only use statements already filed by then, whatever the screen shows.
@@ -675,8 +737,7 @@ class App:
                 return
         files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
         if as_of is not None:
-            months = int(self.period.get())
-            warning = stale_input_warning(files, _subtract_months(as_of, months), as_of, Path.cwd())
+            warning = stale_input_warning(files, start or _subtract_months(as_of, months), as_of, Path.cwd())
             if warning and not messagebox.askyesno(
                 "입력 파일 확인",
                 f"{warning}\n새로 받은 파일로 바꾸지 않은 것 같습니다. 그래도 실행할까요?",
@@ -686,24 +747,26 @@ class App:
         self.status.set("파일을 읽고 합산하는 중...")
         threading.Thread(
             target=self.analyze,
-            args=(files, int(self.period.get()), api_key, year, report_code, as_of),
+            args=(files, months, api_key, year, report_code, as_of, start),
             daemon=True,
         ).start()
 
     def analyze(
-        self, files: dict[str, Path], months: int, api_key: str, year: int, report_code: str, as_of=None
+        self, files: dict[str, Path], months: int | None, api_key: str, year: int, report_code: str,
+        as_of=None, start=None,
     ) -> None:
         try:
             output_dir = Path.cwd() / "output"
             merged = combine_files(files)
             if merged.empty:
                 raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
-            self.events.put(("status", f"시가총액과 {months}개월 가격 이력을 읽는 중..."))
+            self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중..."))
             scores, price_errors, metadata = analyze_prices(
                 merged,
                 months,
                 progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
                 as_of=as_of,
+                start=start,
             )
             if as_of is not None:
                 metadata["분석 기준일"] = (
@@ -756,6 +819,7 @@ class App:
                 scores, valuation, errors, metadata, months, output_dir,
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
+                start=start,
             )
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
