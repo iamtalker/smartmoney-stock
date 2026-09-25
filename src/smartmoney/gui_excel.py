@@ -288,7 +288,10 @@ def write_analysis_report(
     record and every past record is priced against the market in the 성과 sheets.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    label = f"기준{as_of:%Y%m%d}_" if as_of is not None else ""
+    # Every file name carries its 기준일: the chosen past day, or the latest price date otherwise.
+    price_day = re.sub(r"\D", "", str(metadata.get("가격 데이터 기준일", ""))[:10])
+    day = f"{as_of:%Y%m%d}" if as_of is not None else price_day
+    label = f"기준{day}_" if len(day) == 8 else ""
     output = output_dir / f"스마트머니_분석_{label}{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
     flow_columns = ["수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
