@@ -198,8 +198,9 @@ VALUE_COLUMNS = [
 ]
 LOOKUP_COLUMNS = ["현재가 기준일", "EPS 기준", "사업연도", "보고서코드", "재무제표 기준", "업종코드", "상태"]
 NUMBER_FORMATS = {
-    "최종점수": "0.00",
+    "최종점수": "0.0",
     "수급백분위": "0.0",
+    "가치백분위": "0.0",
     "가치점수": "0.00",
     "상승여력(%)": "0.0",
     "보수적 상승여력(%)": "0.0",
@@ -319,23 +320,27 @@ def write_analysis_report(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
         combined["가치점수 근거"] = combined["가치점수 근거"].fillna("가치평가 결과 없음")
-        # Raw supply scores spread ~230× (13–3,000) and would drown out the value score, so supply
-        # becomes a percentile among all candidates. The value score keeps its own scale (100 = neutral).
-        combined["수급백분위"] = combined["수급가격점수"].rank(pct=True) * 100
-        flow_group = [flow_columns[0], "수급백분위", *flow_columns[1:]]
-
         # The business comes first: only good companies trading below intrinsic value are ranked at
         # all. Smart-money buying confirms such a stock; it cannot make up for a failing or dear one.
         quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
         cheap = combined["상승여력(%)"] > 0
         passed = quality & cheap
         survivors = combined.loc[passed].copy()
-        survivors["최종점수"] = survivors["수급백분위"] * survivors["가치점수"] / 100
-        survivors = survivors.sort_values(["최종점수", "수급순위"], ascending=[False, True])
+        # Both sides must be strong: each becomes a percentile among the passing stocks and the
+        # weaker one is the final score, so a top supply score cannot carry a weak value score or
+        # the reverse. Ties go to the stock whose stronger side is stronger.
+        survivors["수급백분위"] = survivors["수급가격점수"].rank(pct=True) * 100
+        survivors["가치백분위"] = survivors["가치점수"].rank(pct=True) * 100
+        percentiles = survivors[["수급백분위", "가치백분위"]]
+        survivors["최종점수"] = percentiles.min(axis=1)
+        survivors["_stronger"] = percentiles.max(axis=1)
+        survivors = survivors.sort_values(
+            ["최종점수", "_stronger", "수급순위"], ascending=[False, False, True]
+        )
         survivors.insert(0, "최종순위", range(1, len(survivors) + 1))
-        summary = ["최종순위", "종목명", "종목코드", "최종점수"]
-        groups = [("종합", summary), ("수급", flow_group), ("가치평가", VALUE_COLUMNS)]
-        sheets["본질 통과"] = (survivors[summary + flow_group + VALUE_COLUMNS], groups)
+        summary = ["최종순위", "종목명", "종목코드", "최종점수", "수급백분위", "가치백분위"]
+        groups = [("종합", summary), ("수급", flow_columns), ("가치평가", VALUE_COLUMNS)]
+        sheets["본질 통과"] = (survivors[summary + flow_columns + VALUE_COLUMNS], groups)
 
         # Everything else stays visible for reference, in smart-money order, with the reason it failed.
         dropped = combined.loc[~passed].sort_values("수급순위").copy()
@@ -353,8 +358,8 @@ def write_analysis_report(
             + dropped.loc[dear, "가치점수 근거"].str.extract(r"( · 급성장주.*)$")[0].fillna("")
         )
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
-        groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_group), ("가치평가", dropped_value)]
-        sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_group, *dropped_value]], groups)
+        groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_columns), ("가치평가", dropped_value)]
+        sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_columns, *dropped_value]], groups)
         excluded_list = dropped[["종목명", "종목코드", "수급가격점수", "상승여력(%)", "탈락 이유"]].rename(
             columns={"탈락 이유": "제외 이유"}
         )
