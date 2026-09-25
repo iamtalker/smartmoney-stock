@@ -129,7 +129,21 @@ def analyze_prices(
         if name and code and market_cap is not None:
             by_name[str(name)] = {"code": str(code), "market_cap": market_cap, "shares": item.get("lstgStCnt")}
 
+    # KRX files carry no dates, so the supply period is inferred from the rule the user follows:
+    # download exactly the price period, ending on the analysis day. Listed first so it is seen.
+    end_day = as_of
+    if end_day is None:
+        try:
+            end_day = _parse_day(quotes.get("as_of_iso") or quotes.get("as_of"))
+        except (TypeError, ValueError):
+            end_day = None
+    supply_period = (
+        f"{_subtract_months(end_day, months):%Y-%m-%d} ~ {end_day:%Y-%m-%d} "
+        f"(추정 — 분석 기준일까지 {months}개월로 받았다는 전제. KRX 파일 안에는 날짜가 없음)"
+        if end_day else "확인 불가 (KRX 파일 안에는 날짜가 없음)"
+    )
     metadata = {
+        "수급 입력 기간": supply_period,
         "시가총액 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
         "가격 데이터 기준일": str(quotes.get("as_of_iso") or quotes.get("as_of") or "확인 불가"),
         "데이터 출처": SOURCE_NAME,
@@ -137,7 +151,6 @@ def analyze_prices(
         "출처 표시": SOURCE_CITATION,
         "이용 조건": "출처 표시 · 비영리 이용 · 상업적 재배포 금지",
         "가격 분석 기간": f"{months}개월",
-        "수급 입력 기간": "원본 Excel에 기간정보가 없어 확인 필요",
         "투자자 구분": (
             "외국인·기관합계(연기금 포함, 사용자 확인 2026-09-25)·개인 3개 파일 — 스마트머니 = 외국인 + 기관합계 + 개인 매도분. "
             "필터: 외국인·기관합계 순매수 > 0, 개인 순매수 < 0 (별도 연기금 파일·조건은 2026-09-25 제거)"
