@@ -626,7 +626,6 @@ class App:
         ttk.Label(period_row, text="~  분석 기준일:").pack(side="left")
         self.as_of = tk.StringVar(value="")
         ttk.Entry(period_row, textvariable=self.as_of, width=11).pack(side="left", padx=6)
-        self.as_of.trace_add("write", lambda *_: self.sync_start())
         ttk.Label(
             body,
             text="기준일을 비우면 최신 분석(시작일은 최신 가격일 − 선택한 개월). 과거 검증은 예: 20260825 — KRX 파일도 시작일~기준일로 받으세요.",
@@ -651,18 +650,24 @@ class App:
         ttk.Label(dart, text="사업연도").grid(row=2, column=0, sticky="w")
         default_year, default_report = latest_report_default(datetime.now())
         self.dart_year = tk.StringVar(value=str(default_year))
-        ttk.Entry(dart, textvariable=self.dart_year, width=7).grid(
-            row=2, column=1, sticky="w", padx=6, pady=3
-        )
+        self.dart_year_entry = ttk.Entry(dart, textvariable=self.dart_year, width=7)
+        self.dart_year_entry.grid(row=2, column=1, sticky="w", padx=6, pady=3)
         ttk.Label(dart, text="보고서").grid(row=2, column=2, sticky="e")
         self.dart_report_name = tk.StringVar(value=default_report)
-        ttk.Combobox(
+        self.dart_report_box = ttk.Combobox(
             dart,
             textvariable=self.dart_report_name,
             values=tuple(REPORT_CODES),
             state="readonly",
             width=8,
-        ).grid(row=2, column=3, sticky="w", padx=6, pady=3)
+        )
+        self.dart_report_box.grid(row=2, column=3, sticky="w", padx=6, pady=3)
+        self.dart_basis_note = tk.StringVar()
+        ttk.Label(dart, textvariable=self.dart_basis_note, wraplength=660).grid(
+            row=3, column=0, columnspan=6, sticky="w", padx=2, pady=(2, 0)
+        )
+        self.as_of.trace_add("write", lambda *_: self.sync_as_of())
+        self.sync_as_of()
         dart.columnconfigure(1, weight=1)
 
         self.status = tk.StringVar(value="준비됨")
@@ -692,6 +697,29 @@ class App:
     def sync_start(self) -> None:
         if self.period.get() != CUSTOM_PERIOD:
             self.start.set(self.rule_start())
+
+    def sync_as_of(self) -> None:
+        """Keep the displayed financial report aligned with the selected analysis date."""
+        self.sync_start()
+        raw_date = self.as_of.get().strip()
+        as_of = parse_day(raw_date) if raw_date else None
+        if raw_date and as_of is None:
+            self.dart_basis_note.set("분석 기준일을 8자리 날짜로 입력하세요. 입력을 마치면 재무 기준이 자동으로 맞춰집니다.")
+            return
+
+        reference = datetime.combine(as_of, datetime.min.time()) if as_of else datetime.now()
+        year, report_name = latest_report_default(reference)
+        self.dart_year.set(str(year))
+        self.dart_report_name.set(report_name)
+        historical = as_of is not None
+        self.dart_year_entry.configure(state="disabled" if historical else "normal")
+        self.dart_report_box.configure(state="disabled" if historical else "readonly")
+        if historical:
+            self.dart_basis_note.set(
+                f"과거 기준일 자동 적용: {year}년 {report_name} 보고서 (해당 날짜까지 제출기한 경과)"
+            )
+        else:
+            self.dart_basis_note.set("최신 분석은 사업연도와 보고서를 직접 선택할 수 있습니다.")
 
     def start_typed(self) -> None:
         if self.period.get() != CUSTOM_PERIOD and self.start.get().strip() != self.rule_start():
