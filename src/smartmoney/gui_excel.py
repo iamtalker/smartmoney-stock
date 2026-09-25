@@ -127,8 +127,8 @@ NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, the weaker appra
 # Five appraisers, averaged (a missing one is skipped): three cash-flow views plus two asset views
 # (user decision 2026-09-25). The asset views use the 5-year average ROE so a boom year cannot lift them.
 GRAHAM_MULTIPLE = 22.5  # PER 15 × PBR 1.5 (reference column only)
-# 이익 감정사: excess return (ROE − discount rate) keeps this share each year — the usual Korean
-# RIM scenario, fixed on 2026-09-25 before any later 기준일 was seen.
+# 이익 감정사: excess return (ROE − discount rate) keeps this share each year. Chosen on 2026-09-25
+# from the common 1 / 0.9 / 0.8 scenarios after seeing 0.8 and 0.9 on 월덱스; frozen from then on.
 RIM_PERSISTENCE = 0.9
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
