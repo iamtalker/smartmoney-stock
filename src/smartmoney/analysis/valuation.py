@@ -216,7 +216,9 @@ def buffett_assessment(
         "적정주가(원)": None,
         "상승여력(%)": None,
         "보수적 상승여력(%)": None,
+        "보수적 적정주가(원)": None,
         "순현금 반영 상승여력(%)": None,
+        "순현금 반영 적정주가(원)": None,
         "순현금(억원)": net_cash / 1e8 if net_cash is not None else None,
         "오너어닝(5년 평균, 억원)": None,
         "5년 평균 ROE(%)": None,
@@ -309,9 +311,12 @@ def buffett_assessment(
             result["상승여력(%)"] = (intrinsic / market_cap - 1) * 100
             stressed = intrinsic_value(STRESS_DISCOUNT_RATE, STRESS_GROWTH)
             result["보수적 상승여력(%)"] = (stressed / market_cap - 1) * 100
+            result["보수적 적정주가(원)"] = close * stressed / market_cap
             # Customer money parked as cash would be counted as the company's own.
             if net_cash is not None and result.get("_owner_earnings_capped") != "평균":
-                result["순현금 반영 상승여력(%)"] = ((intrinsic + net_cash * parent_share) / market_cap - 1) * 100
+                with_cash = intrinsic + net_cash * parent_share
+                result["순현금 반영 상승여력(%)"] = (with_cash / market_cap - 1) * 100
+                result["순현금 반영 적정주가(원)"] = close * with_cash / market_cap
     return result
 
 
