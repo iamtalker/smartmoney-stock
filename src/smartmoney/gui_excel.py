@@ -10,6 +10,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
@@ -226,6 +227,9 @@ NUMBER_FORMATS = {
     "순이익(TTM, 억원)": "#,##0",
     "영업이익(TTM, 억원)": "#,##0",
 }
+# The 0–100 columns that decide the ranking: a yellow header and white→green shading by value.
+HIGHLIGHT_COLUMNS = ("최종점수", "수급백분위", "가치백분위")
+HIGHLIGHT_HEADER = "FFD966"
 GROUP_COLORS = {"종합": "D9D9D9", "종목": "D9D9D9", "수급": "DDEBF7", "가치평가": "E2EFDA", "조회 정보": "F2F2F2"}
 
 
@@ -257,6 +261,15 @@ def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dic
                 cell.number_format = number_format
         width = max(len(str(cell.value or "")) for cell in cells)
         sheet.column_dimensions[cells[0].column_letter].width = min(max(width + 2, 10), 40)
+        if cells[0].value in HIGHLIGHT_COLUMNS and sheet.max_row > header_row:
+            cells[0].fill = PatternFill("solid", fgColor=HIGHLIGHT_HEADER)
+            cells[0].font = Font(bold=True)
+            letter = cells[0].column_letter
+            sheet.conditional_formatting.add(
+                f"{letter}{header_row + 1}:{letter}{sheet.max_row}",
+                ColorScaleRule(start_type="num", start_value=0, start_color="FFFFFF",
+                               end_type="num", end_value=100, end_color="63BE7B"),
+            )
 
 
 def write_analysis_report(
