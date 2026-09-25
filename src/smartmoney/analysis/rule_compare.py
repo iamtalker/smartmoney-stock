@@ -202,11 +202,15 @@ def _picks(
         ]
 
     def moat_top(
-        cheap: bool, floor: float = 0.0, pool_size: int | None = ROE_POOL, order: str = "ROE(%)", column: str = "상승여력(%)"
+        cheap: bool, floor: float = 0.0, pool_size: int | None = ROE_POOL, order: str = "ROE(%)", column: str = "상승여력(%)",
+        recheck_cyclical: bool = False,
     ) -> list[str]:
         # Same gate as the program's 본질 통과 sheet: "버핏 상승여력…" means every Buffett check passed.
         top30 = frame.head(pool_size) if pool_size else frame
         keep = top30["가치점수 근거"].fillna("").str.startswith("버핏 상승여력")
+        if recheck_cyclical:
+            # Saved results predate the wider cyclical list (2026-09-25); apply it to replay D-V2 as frozen.
+            keep &= top30["업종코드"].fillna("").map(lambda code: cyclical_industry(str(code)) is None)
         if cheap:
             keep &= top30[column] > floor
         chosen = top30.loc[keep].dropna(subset=["ROE(%)"])
@@ -258,7 +262,7 @@ def _picks(
         "D-V 수급 상위 30 중 해자+저평가만": moat_top(cheap=True),
         "D-Q 수급 상위 30 중 해자만": moat_top(cheap=False),
         "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": moat_top(cheap=True, column="평균 상승여력"),
-        "D-V2 수급 상위 30 중 장기보유+현금·이익 감정사 모두>0": moat_top(cheap=True, column="저평가 여유"),
+        "D-V2 수급 상위 30 중 장기보유+현금·이익 감정사 모두>0": moat_top(cheap=True, column="저평가 여유", recheck_cyclical=True),
         "D-V전체 해자+저평가 먼저, 수급순 10": moat_top(cheap=True, pool_size=None, order="수급"),
         "D-V근접 상위30 중 해자+상승여력>-20%": moat_top(cheap=True, floor=-20.0),
         "D-V상승여력순 D-V를 상승여력 순으로": moat_top(cheap=True, order="상승여력(%)"),

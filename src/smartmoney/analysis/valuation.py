@@ -12,6 +12,7 @@ MIN_ROE = 8.0  # ROE (%, TTM) needed for a cheap stock to count as undervalued
 # A good five-year record can hide a business already shrinking; two straight yearly drops in
 # operating income fail the long-hold check (external review, 2026-09-25 — the 시큐브 case).
 OP_DECLINE_YEARS = 2
+CORPORATE_TAX = 0.22  # applied to interest income taken out of owner earnings
 ONE_OFF_RATIO = 1.5  # net income above this multiple of operating income suggests one-off gains
 MISMATCH_RATIO = 2.0  # price/EPS vs market-cap/net-income PER gap that suggests a share-count mismatch
 
@@ -51,6 +52,8 @@ CYCLICAL_INDUSTRIES = {
     "05": "광업", "06": "광업", "07": "광업", "08": "광업",
     "19": "석유정제", "201": "기초화학", "24": "1차 금속(철강·비철)", "311": "조선",
     "41": "건설", "42": "건설", "50": "해운", "51": "항공",
+    # Added 2026-09-25 (user: "원칙대로"): the IT hardware cycle is as sharp as steel or shipbuilding.
+    "261": "반도체", "262": "전자부품·디스플레이", "282": "전지(2차전지)", "2927": "반도체·디스플레이 장비",
 }
 HOLDING_COMPANY = "64992"  # 지주회사 — sits under finance in KSIC but is valued like an operating company
 
@@ -196,7 +199,11 @@ def owner_earnings(
         maintenance = max(purchases - ppe_to_sales * (revenue - prior_revenue), 0.0)
     # K-IFRS lets a company report interest paid under financing; that leaves operating cash flow
     # too high by the interest bill, so take it off to match companies reporting it as operating.
-    return cfo - maintenance - (data.get("lease") or 0) - (data.get("interest_financing") or 0)
+    # Interest earned on the company's cash, when reported under operating activities, is already in
+    # cash flow; the main list also adds that cash as net cash, so take the after-tax interest out
+    # here to count the cash once (external review, 2026-09-25).
+    interest_income = (data.get("interest_received_operating") or 0) * (1 - CORPORATE_TAX)
+    return cfo - maintenance - (data.get("lease") or 0) - (data.get("interest_financing") or 0) - interest_income
 
 
 def buffett_assessment(

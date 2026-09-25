@@ -488,6 +488,7 @@ LEASE_REPAYMENT = (
     {"리스부채의상환", "리스부채상환", "리스부채의감소", "리스료의지급"},
 )
 INTEREST_PAID_FINANCING = ({"ifrs-full_InterestPaidClassifiedAsFinancingActivities"}, set())
+INTEREST_RECEIVED_OPERATING = ({"ifrs-full_InterestReceivedClassifiedAsOperatingActivities"}, set())
 ANNUAL_FIELDS = ("thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount")
 
 
@@ -508,6 +509,7 @@ def _annual_series(rows: list[dict], fiscal_year: int) -> dict[int, dict[str, fl
     depreciation_lines = [_cash_flow_item(rows, *DEPRECIATION), _cash_flow_item(rows, *AMORTISATION)]
     lease = _cash_flow_item(rows, *LEASE_REPAYMENT)
     interest = _cash_flow_item(rows, *INTEREST_PAID_FINANCING)
+    interest_received = _cash_flow_item(rows, *INTEREST_RECEIVED_OPERATING)
 
     def magnitude(items: list[dict | None], field: str) -> float | None:
         # Outflows and add-backs are signed inconsistently across filers, so use magnitudes.
@@ -522,6 +524,7 @@ def _annual_series(rows: list[dict], fiscal_year: int) -> dict[int, dict[str, fl
         values["depreciation"] = magnitude(depreciation_lines, field)
         values["lease"] = magnitude([lease], field)
         values["interest_financing"] = magnitude([interest], field)
+        values["interest_received_operating"] = magnitude([interest_received], field)
         if any(value is not None for value in values.values()):
             series[fiscal_year - offset] = values
     return series
