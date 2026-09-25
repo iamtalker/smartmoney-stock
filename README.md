@@ -97,6 +97,8 @@ PBR = 현재 시가총액 ÷ 보고서 기준일 지배주주지분입니다. �
 
 ## 코드 위치
 
+- 후보 공식 비교(2026-09-25): `src/smartmoney/analysis/rule_compare.py` — output의 모든 결과 파일로 여러 순위 공식(수급만, 위험 제외, 흑자 전환 허용, ROE, 지금 방식, 20·60일선 전환)을 거꾸로 적용해 1·3개월 성과를 비교. 실행: `PYTHONPATH=src .venv/Scripts/python -m smartmoney.analysis.rule_compare` → `output/후보공식_비교_실행…xlsx`. 프로그램 본체는 바꾸지 않음.
+
 - 시작 파일: `스마트머니 분석 시작.cmd`
 - GUI와 Excel 작성: `src/smartmoney/gui_excel.py`
 - OpenDART API/정규화/EPS 및 PER 계산: `src/smartmoney/analysis/opendart.py`
