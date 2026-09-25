@@ -35,8 +35,11 @@ RULES = {
     "F 코스닥 20일선 전환": "기준일 코스닥이 20일 이동평균 위면 A, 아래면 E",
     "G 코스피 20일선 전환": "기준일 코스피가 20일 이동평균 위면 A, 아래면 E",
     "H 코스닥 60일선 전환": "기준일 코스닥이 60일 이동평균 위면 A, 아래면 E",
+    "I 시장별 균형 5+5": "코스피·코스닥 각각 수급가격점수 상위 5개씩 (한쪽 시장 쏠림 방지)",
+    "J 시장별 균형 + 위험 제외 5+5": "B의 위험 제외 조건을 적용한 뒤 코스피·코스닥 각각 상위 5개씩",
     "전체 후보 (기준선)": "시총 1,000억 이상 수급 후보 전부",
 }
+PER_MARKET = 5  # picks per market for the balanced rules
 
 
 def _runs() -> dict[date, Path]:
@@ -73,7 +76,9 @@ def _above_average(rows: list[tuple[date, float]], day: date, length: int) -> bo
     return past[-1] > sum(past[-length:]) / length
 
 
-def _picks(frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None]) -> dict[str, list[str]]:
+def _picks(
+    frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None], market_of: dict[str, str]
+) -> dict[str, list[str]]:
     has_statements = frame["재무제표 기준"].fillna("") != ""
     losing = frame["순이익(TTM, 억원)"].fillna(0) <= 0
     impaired = frame["주의 신호"].fillna("").str.contains("자본잠식")
@@ -84,6 +89,11 @@ def _picks(frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None])
     e = [code for code in frame["종목코드"] if code in gated]
     pool = frame.head(ROE_POOL).dropna(subset=["ROE(%)"])
     switch = lambda above: a if above else e  # noqa: E731
+    market = frame["종목코드"].map(market_of)
+    safe = has_statements & ~losing & ~impaired & ~negative_owner
+    balanced = lambda mask: [  # noqa: E731
+        code for name in ("KOSPI", "KOSDAQ") for code in frame.loc[mask & (market == name), "종목코드"].head(PER_MARKET)
+    ]
     return {
         "A 수급만 상위 10": a,
         "B 수급 + 위험 제외": top(has_statements & ~losing & ~impaired & ~negative_owner),
@@ -93,6 +103,8 @@ def _picks(frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None])
         "F 코스닥 20일선 전환": switch(regime["코스닥20"]),
         "G 코스피 20일선 전환": switch(regime["코스피20"]),
         "H 코스닥 60일선 전환": switch(regime["코스닥60"]),
+        "I 시장별 균형 5+5": balanced(everyone),
+        "J 시장별 균형 + 위험 제외 5+5": balanced(safe),
         "전체 후보 (기준선)": frame["종목코드"].tolist(),
     }
 
@@ -124,11 +136,14 @@ def compare() -> Path:
         }
         regime_rows.append({"기준일": day, **{f"{key[:3]} {key[3:]}일선 위": value for key, value in regime.items()}})
         names = dict(zip(frame["종목코드"], frame["종목명"]))
-        for rule, picked in _picks(frame, gated, regime).items():
+        for rule, picked in _picks(frame, gated, regime, market_of).items():
             for code in picked:
                 closes, breaks = series.get(code, ([], []))
                 base = _last_close(closes, day)
-                row = {"기준일": day, "공식": rule, "종목코드": code, "종목명": names.get(code, "")}
+                row = {
+                    "기준일": day, "공식": rule, "종목코드": code, "종목명": names.get(code, ""),
+                    "시장": market_of.get(code, ""),
+                }
                 for months in HORIZONS:
                     value, peak = _at_horizon(closes, breaks, day, base, months, last_day)
                     index = index_rows.get(INDEX_BY_MARKET.get(str(market_of.get(code, ""))), [])
@@ -150,6 +165,7 @@ def compare() -> Path:
             **{f"{m}개월 평균(%)": (f"{m}개월 수익률(%)", "mean") for m in HORIZONS},
             **{f"{m}개월 중앙값(%)": (f"{m}개월 수익률(%)", "median") for m in HORIZONS},
             **{f"{m}개월 초과(%)": (f"{m}개월 초과수익률(%)", "mean") for m in HORIZONS},
+            코스피비중=("시장", lambda values: (values == "KOSPI").mean() * 100),
         )
         .reset_index()
     )
@@ -167,6 +183,11 @@ def compare() -> Path:
             row[f"{months}개월 최악 기준일(%)"] = values.min()
             row[f"{months}개월 A보다 나은 기준일"] = int((values > baseline[column].reindex(values.index)).sum())
             row[f"{months}개월 전체후보보다 나은 기준일"] = int((values > everyone[column].reindex(values.index)).sum())
+            # Each stock against its own market index, so a KOSPI-vs-KOSDAQ swing does not decide the ranking.
+            excess = group[f"{months}개월 초과(%)"].reindex(values.index)
+            row[f"{months}개월 시장 대비 초과 평균(%p)"] = excess.mean()
+            row[f"{months}개월 시장 대비 최악(%p)"] = excess.min()
+        row["코스피 종목 비중(%)"] = group["코스피비중"].mean()
         summary_rows.append(row)
     summary = pd.DataFrame(summary_rows)
 
@@ -176,6 +197,9 @@ def compare() -> Path:
         for months in HORIZONS:
             by_day.pivot(index="공식", columns="기준일", values=f"{months}개월 평균(%)").reindex(list(RULES)).to_excel(
                 writer, f"기준일별 {months}개월"
+            )
+            by_day.pivot(index="공식", columns="기준일", values=f"{months}개월 초과(%)").reindex(list(RULES)).to_excel(
+                writer, f"기준일별 {months}개월 시장대비"
             )
         pd.DataFrame(regime_rows).to_excel(writer, "시장 상태", index=False)
         detail.to_excel(writer, "종목별 상세", index=False)
@@ -194,6 +218,10 @@ if __name__ == "__main__":
     path = compare()
     print(path)
     pd.set_option("display.width", 250)
-    print(pd.read_excel(path, "요약").drop(columns="설명").round(1).to_string(index=False))
+    summary = pd.read_excel(path, "요약")
     for months in HORIZONS:
+        columns = ["공식", f"{months}개월 기준일 수", f"{months}개월 평균(%)", f"{months}개월 최악 기준일(%)",
+                   f"{months}개월 시장 대비 초과 평균(%p)", f"{months}개월 시장 대비 최악(%p)"]
+        print(summary[columns + (["코스피 종목 비중(%)"] if months == HORIZONS[-1] else [])].round(1).to_string(index=False))
         print(pd.read_excel(path, f"기준일별 {months}개월", index_col=0).round(1).to_string())
+        print(pd.read_excel(path, f"기준일별 {months}개월 시장대비", index_col=0).round(1).to_string())
