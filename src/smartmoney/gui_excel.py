@@ -14,7 +14,7 @@ from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
-from smartmoney.analysis.price import analyze_prices
+from smartmoney.analysis.price import _subtract_months, analyze_prices
 from smartmoney.analysis.tracking import record_picks, track_performance
 from smartmoney.analysis.opendart import (
     REPORT_CODES,
@@ -288,11 +288,16 @@ def write_analysis_report(
     record and every past record is priced against the market in the 성과 sheets.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    # Every file name carries its 기준일: the chosen past day, or the latest price date otherwise.
-    price_day = re.sub(r"\D", "", str(metadata.get("가격 데이터 기준일", ""))[:10])
-    day = f"{as_of:%Y%m%d}" if as_of is not None else price_day
-    label = f"기준{day}_" if len(day) == 8 else ""
-    output = output_dir / f"스마트머니_분석_{label}{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    # The name reads in time order: supply period (start~기준일), then when it was run. 기준일 is the
+    # chosen past day, or the latest price date; the start is the rule the KRX files are downloaded by.
+    end = as_of
+    if end is None:
+        try:
+            end = datetime.strptime(str(metadata.get("가격 데이터 기준일", ""))[:10], "%Y-%m-%d").date()
+        except ValueError:
+            end = None
+    period = f"{_subtract_months(end, months):%Y%m%d}~{end:%Y%m%d}_" if end else ""
+    output = output_dir / f"스마트머니_분석_{period}실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     change = f"{months}개월변동률(%)"
     flow_columns = ["수급가격점수", "투입률(%)", change, "스마트머니우위(원)", "시가총액(원)"]
 
