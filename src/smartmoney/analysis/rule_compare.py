@@ -61,11 +61,16 @@ RULES = {
         f"수급 상위 30개에서 기준일 종가가 {TREND_DAYS}일 이동평균 아래(장기 하락 추세)인 종목을 빼고 ROE 상위 10 "
         f"({TREND_RULE_REGISTERED} 과거 결과를 보고 찾아 등록 — 그 이후 기준일로만 판단)"
     ),
+    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": (
+        f"D의 10종목 중 {TREND_DAYS}일 이동평균 아래 종목만 빼고 나머지만 보유 — 대체 종목 없음 "
+        f"(사용자 제안, {TREND_RULE_REGISTERED} 등록 — 그 이후 기준일로만 판단)"
+    ),
     "전체 후보 (기준선)": "시총 1,000억 이상 수급 후보 전부",
 }
 # Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
 PREREGISTERED = (
     "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
+    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)",
 )
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
@@ -160,6 +165,9 @@ def _picks(
         "D-R D에서 최근 급등 제외": roe_top_without(spiked),
         "D-CR D에서 경기민감·최근 급등 모두 제외": roe_top_without(cyclical | spiked),
         "D-T D에서 120일선 아래 제외": roe_top_without(falling),
+        "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": [
+            code for code in pool.nlargest(PICK_COUNT, "ROE(%)")["종목코드"] if not downtrend.get(code, False)
+        ],
         "전체 후보 (기준선)": frame["종목코드"].tolist(),
     }
 
@@ -310,7 +318,7 @@ def compare() -> Path:
                 "시장 대비 = 코스피·코스닥 지수. 동일가중 대비 = 같은 날 같은 시장 수급 후보 전체 평균. "
                 "시총유사 대비 = 같은 시장·같은 시총 3분위 후보 평균. 시장중립 = 코스피·코스닥 동일가중 대비를 반씩",
                 f"{', '.join(PREREGISTERED[:3])} — 2025년·앞으로의 기준일은 이 셋만으로 판단 (결과를 보고 규칙을 고르지 않기 위함). "
-                f"{PREREGISTERED[3]}는 {TREND_RULE_REGISTERED} 추가 등록 — 그 이후 기준일로만 판단",
+                f"{', '.join(PREREGISTERED[3:])}는 {TREND_RULE_REGISTERED} 추가 등록 — 그 이후 기준일로만 판단",
                 "기준일이 적고 기간이 겹침(3개월 창이 1개월씩 밀려 실질 독립 표본은 더 적음). 이후 상장폐지·이름 변경 종목은 빠짐(생존 편향)",
             ],
         }).to_excel(writer, "설명", index=False)
