@@ -31,6 +31,11 @@ CATEGORIES = ("외국인", "기관", "개인")
 # 1,000억 (2026-09-25). Every stock above the floor that passes the supply filter is evaluated
 # (the old top-80 cut from the original EXE was dropped the same day at the user's request).
 MIN_MARKET_CAP = 1_000 * 1e8
+# The main pick list since 2026-09-25 (user decision): of the ROE_POOL strongest supply scores, the
+# ROE_PICKS with the highest ROE. In replays over eight 기준일 (rule_compare.py) it beat the Buffett-gate
+# list against the market in both rising and falling markets; that list stays as a reference sheet.
+ROE_POOL = 30
+ROE_PICKS = 10
 
 
 def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
@@ -335,6 +340,11 @@ def write_analysis_report(
                 "상승여력 > 0(내재가치보다 싸게 거래)인 종목만 최종점수로 순위. "
                 "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
+            "수급+ROE 추천 시트": (
+                f"주 추천 목록(2026-09-25 사용자 결정). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
+                f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. 재무제표 없는 종목(우선주 등)은 "
+                "ROE가 없어 빠짐. 근거: 과거 기준일 재현 비교에서 버핏 게이트 방식보다 시장 대비 성과가 상승장·하락장 모두 나았음"
+            ),
             "본질 탈락(참고) 시트": (
                 "나머지 종목(우량하지만 비쌈·적자·경기민감·체크 미달·금융업·자료 부족)을 수급가격점수 높은 순으로, "
                 "탈락 이유와 함께 표시. 최종점수 없음"
@@ -389,12 +399,26 @@ def write_analysis_report(
             columns={"탈락 이유": "제외 이유"}
         )
 
+        # Main list: strong supply first, then ROE as the one quality filter that held up in the replays.
+        pool = set(ranked["종목코드"].head(ROE_POOL))
+        roe_picks = (
+            combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
+        )
+        roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
+        roe_summary = ["추천순위", "종목명", "종목코드", "ROE(%)"]
+        roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
+        groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
+        sheets = {
+            "수급+ROE 추천": (roe_picks[roe_summary + flow_columns + roe_value], groups),
+            **sheets,
+        }
+
         if history_path is not None:
             as_of = next((day for day in valuation["현재가 기준일"].dropna().astype(str) if day), "")
             supply_only = combined.sort_values("수급순위")
             try:
                 if as_of:
-                    record_picks(history_path, survivors, dropped, supply_only, as_of, months)
+                    record_picks(history_path, survivors, dropped, supply_only, as_of, months, roe_picks)
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
                 tracked = None

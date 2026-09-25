@@ -20,6 +20,7 @@ HISTORY_COLUMNS = [
     "수급가격점수", "가치점수", "최종점수", "상승여력(%)",
 ]
 GROUP_PICKS = "본질 통과"
+GROUP_ROE = "수급+ROE 추천"
 GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
@@ -104,8 +105,9 @@ def record_picks(
     supply_ranked: pd.DataFrame,
     as_of: str,
     months: int,
+    roe_picks: pd.DataFrame | None = None,
 ) -> None:
-    """Append this run's picks and two comparison groups.
+    """Append this run's picks (the 수급+ROE list and the gated list) and two comparison groups.
 
     The dropped candidates share the picks' supply universe, so picks vs dropped isolates what the
     value gate adds; the supply-only top 10 shows what ranking by supply alone would have chosen.
@@ -136,6 +138,7 @@ def record_picks(
 
     period = f" ({months}개월)"
     new = pd.concat([
+        *([rows(roe_picks, GROUP_ROE + period, "추천순위")] if roe_picks is not None else []),
         rows(picks, GROUP_PICKS + period, "최종순위"),
         rows(dropped, GROUP_DROPPED + period, "수급순위"),
         rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),
