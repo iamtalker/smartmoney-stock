@@ -134,7 +134,8 @@ RIM_PERSISTENCE = 0.9
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 IT_CYCLICAL = ("261", "262", "282", "2927")  # 반도체·전자부품·2차전지·반도체 장비, added 2026-09-25
 PRICE_PENALTIES = ("제곱", "선형", "없음")
-VALUE_MODES = ("모두", "하나")
+VALUE_MODES = ("모두", "하나", "끔")
+SORT_CHOICES = ("ROE", "수급 순")
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,7 @@ class RuleParams:
     rim_persistence: float = 0.9
     max_picks: int = 10
     near_floor: float = -20.0
+    sort_by: str = "ROE"
 
     def changes(self) -> list[str]:
         """Plain-language list of every value that differs from the frozen rules."""
@@ -186,11 +188,12 @@ PARAM_LABELS = {
     "min_optional": "선택 조건(ROE·저부채·이익률) 최소 개수",
     "exclude_warnings": "재무 주의 신호 있으면 탈락",
     "exclude_op_decline": "최근 2년 영업이익 연속 감소면 탈락",
-    "value_mode": "저평가 판정(두 감정사 모두 / 하나만)",
+    "value_mode": "저평가 판정(두 감정사 모두 / 하나만 / 끔)",
     "margin": "저평가 여유 기준(%, 이보다 커야 삼)",
     "rim_persistence": "이익 감정사 감쇠(0~1)",
     "max_picks": "최대 추천 수",
     "near_floor": "근접 후보·재판단 하한(%)",
+    "sort_by": "최종 정렬(ROE / 수급 순)",
 }
 
 
@@ -220,7 +223,14 @@ def long_hold_mask(frame: pd.DataFrame, rules: RuleParams) -> pd.Series:
     it_cycle = code.str.startswith(IT_CYCLICAL)
     base_cycle = code.map(lambda c: cyclical_industry(c) is not None) & ~it_cycle
     optional = has("ROE").astype(int) + has("저부채").astype(int) + has("마진").astype(int)
-    ok = check.str.contains("/6") & (label != "판단불가") & frame["상승여력(%)"].notna()
+    judged = (
+        rules.require_profit or rules.require_owner_earnings or rules.exclude_cyclical or rules.exclude_it_cyclical
+        or rules.min_optional > 0 or rules.exclude_warnings or rules.exclude_op_decline or rules.value_mode != "끔"
+    )
+    if judged:
+        ok = check.str.contains("/6") & (label != "판단불가") & frame["상승여력(%)"].notna()
+    else:
+        ok = pd.Series(True, index=frame.index)
     if rules.require_profit:
         ok &= has("흑자")
     if rules.require_owner_earnings:
@@ -652,8 +662,10 @@ def write_analysis_report(
         # The business comes first: only good companies trading below intrinsic value are ranked at
         # all. Smart-money buying confirms such a stock; it cannot make up for a failing or dear one.
         quality = long_hold_mask(combined, rules)
+        # 본질 통과/탈락 (rule E) and 버틸 근거 are fixed reference judgments: always the frozen check.
+        frozen_quality = long_hold_mask(combined, FROZEN_RULES)
         cheap = combined["상승여력(%)"] > 0
-        passed = quality & cheap
+        passed = frozen_quality & cheap
         # "Cheap" for the main list = two strict appraisers that use different numbers must BOTH say so
         # (user decision 2026-09-25 after four reviews): cash (conservative owner-earnings value plus
         # net cash, from the cash-flow statement and balance sheet) and earnings (RIM with the excess
@@ -677,11 +689,19 @@ def write_analysis_report(
         combined["이익 적정주가(원)"] = close * (1 + combined["이익 감정사(%)"] / 100)
         # The weaker of the two decides — the margin both agree on.
         appraisers = combined[["현금 감정사(%)", "이익 감정사(%)"]]
-        # "모두": the weaker of the two decides (frozen rule); "하나": the stronger one is enough.
+        # "모두": the weaker of the two decides (frozen rule); "하나": the stronger one is enough;
+        # "끔": price is not judged at all (rules D and A).
         combined["저평가 여유(%)"] = (
-            appraisers.min(axis=1, skipna=False) if rules.value_mode == "모두" else appraisers.max(axis=1)
+            appraisers.max(axis=1) if rules.value_mode == "하나" else appraisers.min(axis=1, skipna=False)
         )
-        value_ok = quality & (combined["저평가 여유(%)"] > rules.margin)
+        value_ok = quality if rules.value_mode == "끔" else quality & (combined["저평가 여유(%)"] > rules.margin)
+        # 버틸 근거 keeps one meaning whatever the window says: the frozen long-hold check and both
+        # frozen appraisers (감쇠 0.9) positive.
+        frozen_pbr = 1 + (roe5 / 100 - rate) * FROZEN_RULES.rim_persistence / (1 + rate - FROZEN_RULES.rim_persistence)
+        frozen_margin = pd.concat(
+            [combined["현금 감정사(%)"], (frozen_pbr / pbr - 1) * 100], axis=1
+        ).min(axis=1, skipna=False)
+        frozen_value = frozen_quality & (frozen_margin > 0)
         # Where each stock stands among all of the day's candidates, shown beside the raw numbers
         # (the scores themselves stay as they are — user request 2026-09-25).
         combined["수급 백분위(전체)"] = combined["수급가격점수"].rank(pct=True) * 100
@@ -689,8 +709,8 @@ def write_analysis_report(
         # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
         # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
         combined["버틸 근거"] = "❌ 해당 없음"
-        combined.loc[quality, "버틸 근거"] = "⚠️ 장기보유만(비쌈)"
-        combined.loc[value_ok, "버틸 근거"] = "✅ 장기보유+저평가"
+        combined.loc[frozen_quality, "버틸 근거"] = "⚠️ 장기보유만(비쌈)"
+        combined.loc[frozen_value, "버틸 근거"] = "✅ 장기보유+저평가"
         survivors = combined.loc[passed].copy()
         # Both sides must be strong: each becomes a percentile among the passing stocks and the
         # weaker one is the final score, so a top supply score cannot carry a weak value score or
@@ -716,7 +736,7 @@ def write_analysis_report(
             .str.replace(r"\(상승여력 [-\d.]+% 적용\)", "", regex=True)
             .str.replace(r",? ?[—-]? ?보수적 중립\([\d.]+\)\.?", "", regex=True)
         )
-        dear = quality.loc[dropped.index]
+        dear = frozen_quality.loc[dropped.index]
         dropped.loc[dear, "탈락 이유"] = (
             "우량하지만 비쌈 — 상승여력 "
             + dropped.loc[dear, "상승여력(%)"].round(0).astype(int).astype(str)
@@ -760,8 +780,10 @@ def write_analysis_report(
         # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
         # hold through a fall. No filling empty places: on a day without one, nothing is bought.
+        chosen = combined.loc[combined["종목코드"].isin(main_pool) & value_ok]
         main_picks = (
-            combined.loc[combined["종목코드"].isin(main_pool) & value_ok].dropna(subset=["ROE(%)"]).nlargest(rules.max_picks, "ROE(%)")
+            chosen.dropna(subset=["ROE(%)"]).nlargest(rules.max_picks, "ROE(%)") if rules.sort_by == "ROE"
+            else chosen.sort_values("수급순위").head(rules.max_picks)
         )
         main_picks.insert(0, "추천순위", range(1, len(main_picks) + 1))
         main_sheet = (main_picks[roe_summary + flow_columns + roe_value], groups) if len(main_picks) else (
@@ -884,8 +906,12 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "② 시가총액", f"{counts['시총']}종목 — {rules.min_market_cap:,.0f}억 원 이상"),
         ("", "③ 수급 상위", f"{counts['상위']}종목 — 수급가격점수 순. 시총 대비 큰손 유입이 크고 주가는 덜 오른 종목이 위"),
         ("", "④ 장기보유 조건", f"{counts['장기보유']}종목 — 5년 흑자·현금 창출·비경기민감(광업·정유·기초화학·철강·조선·건설·해운·항공·반도체·전자부품·디스플레이·2차전지·반도체 장비 제외) + (ROE·저부채·이익률 중 2개) + 주의 신호 없음 + 최근 2년 영업이익 연속 감소 아님"),
-        ("", "⑤ 저평가", f"{counts['저평가']}종목 — 현금 감정사와 이익 감정사가 모두 플러스(둘 다 지금 주가보다 가치가 높다고 봄)"),
-        ("", "⑥ 주 추천", f"{len(picks)}종목 — ROE 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
+        ("", "⑤ 저평가", f"{counts['저평가']}종목 — " + {
+            "모두": "현금 감정사와 이익 감정사가 모두 플러스(둘 다 지금 주가보다 가치가 높다고 봄)",
+            "하나": "현금 감정사나 이익 감정사 중 하나 이상이 플러스",
+            "끔": "저평가 판정 안 함(가격은 보지 않음)",
+        }[rules.value_mode]),
+        ("", "⑥ 주 추천", f"{len(picks)}종목 — {rules.sort_by} 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
         ("", "장기보유+저평가 추천", "주 추천. 위 ①~⑥을 모두 통과한 종목"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
@@ -918,6 +944,8 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "A 수급만 상위 10", "[성과 기록 '수급만 상위 10'] 수급가격점수 상위 10개. 가끔 크게 벌지만 절반 이상 시장에 짐 — 사전 등록"),
         ("", "D 수급 상위 30 → ROE 상위 10", "[수급+ROE (참고)] 수익은 가장 좋았고 표본 외(2025년)에서도 확인 — 사전 등록. 대신 3개월 −20% 이하 종목 18%"),
         ("", "E 본질 통과", "[본질 통과] 버핏 방식. 장기보유 조건+저평가를 전 후보에 걸고 백분위로 순위. 손실은 작지만 시장을 못 이김 — 사전 등록"),
+        ("", "필터로 만드는 법", "A = 장기보유 전부 끔·선택 조건 0·저평가 끔·정렬 수급 순 / D = 같은 설정에 정렬 ROE / "
+                               "D-Q = 기본값에서 저평가만 끔 / 가치 먼저 = 수급 상위를 999로·정렬 수급 순 / D-V2 = 기본값"),
         ("", "D-V2 (지금 주 추천)", "[장기보유+저평가 추천] 수급 상위 30 → 장기보유 조건 → 현금·이익 감정사 모두 > 0 → ROE 순. 과거 재현 표본(25개)에서는 크게 빠진 종목이 없었음, 수익은 D보다 덜할 수 있음 — 2026-09-25 등록"),
         ("", "D-V평균 / D-V", "D-V2의 전 버전: 다섯 감정사 평균 > 0 / 기본 상승여력 하나 > 0. 평균이 후한 식에 끌리고 하나로는 안전마진이 없어서 바꿈"),
         ("", "D-X", "[D-X 참고] 상·하위 종목 공통점 5가지 조합. 3~6개월 손실은 D보다 작고 12개월은 D가 나음 — 2026-09-25 등록"),
@@ -1145,6 +1173,7 @@ class App:
         entry("margin")
         entry("rim_persistence")
         entry("max_picks")
+        entry("sort_by", SORT_CHOICES)
         entry("near_floor")
         ttk.Button(panel, text="기본값(동결 규칙)으로", command=self.reset_rules).grid(
             row=row[0], column=0, columnspan=2, sticky="ew", pady=(12, 4)
