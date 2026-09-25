@@ -76,8 +76,12 @@ RULES = {
     "D-V근접 상위30 중 해자+상승여력>-20%": "외부 검토 제안: D-V의 저평가 조건을 상승여력 > -20%로 완화 (진단)",
     "D-V상승여력순 D-V를 상승여력 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 상승여력 순 (진단)",
     "D-V수급순 D-V를 수급가격점수 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 수급가격점수 순 (진단)",
+    "D-V2 수급 상위 30 중 장기보유+현금·이익 감정사 모두>0": (
+        "주 추천(2026-09-25 확정): 수급 상위 30개 중 장기보유 조건 통과이고 현금 감정사(보수적 오너어닝 가치+순현금)와 "
+        "이익 감정사(RIM, 초과이익 지속계수 0.9)가 모두 > 0, ROE 순 최대 10 (그 이후 기준일로만 판단)"
+    ),
     "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": (
-        "주 추천(2026-09-25~): 수급 상위 30개 중 장기보유 조건 통과이고 다섯 감정사(기본·보수적·순현금 반영·RIM·그레이엄) 상승여력 평균 > 0인 종목, ROE 순 최대 10 "
+        "구버전(2026-09-25 하루 동안 주 추천): 다섯 감정사(기본·보수적·순현금 반영·RIM·그레이엄) 상승여력 평균 > 0, ROE 순 최대 10 "
         "(사용자 결정 2026-09-25 등록 — 그 이후 기준일로만 판단)"
     ),
     "D-Q 수급 상위 30 중 해자만": "D-V에서 저평가 조건을 뺌(버핏 게이트만) — 내재가치 모델이 성장주에 가혹한지 확인 (2026-09-25 등록)",
@@ -100,6 +104,7 @@ PREREGISTERED = (
     "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
     "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)", "D-M D 시장 균형 5+5", "D-X 발견 5가지 모두 적용",
     "D-V 수급 상위 30 중 해자+저평가만", "D-Q 수급 상위 30 중 해자만", "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0",
+    "D-V2 수급 상위 30 중 장기보유+현금·이익 감정사 모두>0",
 )
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
@@ -138,6 +143,10 @@ def _read_run(path: Path) -> tuple[pd.DataFrame, set[str]]:
     frame["평균 상승여력"] = frame[
         ["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)"]
     ].mean(axis=1)
+    # D-V2 (the program's main list since 2026-09-25): both strict appraisers must be positive.
+    cash = frame["보수적 상승여력(%)"] + (frame["순현금 반영 상승여력(%)"] - frame["상승여력(%)"]).fillna(0)
+    earnings = ((1 + (roe5 / 100 - 0.10) * 0.9 / (1.10 - 0.9)) / pbr - 1) * 100
+    frame["저평가 여유"] = pd.concat([cash, earnings], axis=1).min(axis=1, skipna=False)
     picks = pd.read_excel(path, "본질 통과", header=1, dtype={"종목코드": str})
     picks = picks.loc[pd.to_numeric(picks["최종순위"], errors="coerce").notna()]
     return frame.reset_index(drop=True), set(picks["종목코드"].str.zfill(6))
@@ -249,6 +258,7 @@ def _picks(
         "D-V 수급 상위 30 중 해자+저평가만": moat_top(cheap=True),
         "D-Q 수급 상위 30 중 해자만": moat_top(cheap=False),
         "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": moat_top(cheap=True, column="평균 상승여력"),
+        "D-V2 수급 상위 30 중 장기보유+현금·이익 감정사 모두>0": moat_top(cheap=True, column="저평가 여유"),
         "D-V전체 해자+저평가 먼저, 수급순 10": moat_top(cheap=True, pool_size=None, order="수급"),
         "D-V근접 상위30 중 해자+상승여력>-20%": moat_top(cheap=True, floor=-20.0),
         "D-V상승여력순 D-V를 상승여력 순으로": moat_top(cheap=True, order="상승여력(%)"),

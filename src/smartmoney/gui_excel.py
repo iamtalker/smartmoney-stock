@@ -123,11 +123,13 @@ MIN_MARKET_CAP = 1_000 * 1e8
 # list against the market in both rising and falling markets; that list stays as a reference sheet.
 ROE_POOL = 30
 ROE_PICKS = 10
-NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, 평균 상승여력 between this and 0
+NEAR_FLOOR = -20.0  # %, 근접 후보: long-hold check passed, the weaker appraiser between this and 0
 # Five appraisers, averaged (a missing one is skipped): three cash-flow views plus two asset views
 # (user decision 2026-09-25). The asset views use the 5-year average ROE so a boom year cannot lift them.
-UPSIDE_COLUMNS = ["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)"]
-GRAHAM_MULTIPLE = 22.5  # PER 15 × PBR 1.5
+GRAHAM_MULTIPLE = 22.5  # PER 15 × PBR 1.5 (reference column only)
+# 이익 감정사: excess return (ROE − discount rate) keeps this share each year — the usual Korean
+# RIM scenario, fixed on 2026-09-25 before any later 기준일 was seen.
+RIM_PERSISTENCE = 0.9
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
 
@@ -303,8 +305,11 @@ NUMBER_FORMATS = {
     "수급백분위": "0.0",
     "수급 백분위(전체)": "0.0",
     "가치 백분위(전체)": "0.0",
-    "평균 상승여력(%)": "0.0",
-    "평균 적정주가(원)": "#,##0",
+    "저평가 여유(%)": "0.0",
+    "현금 감정사(%)": "0.0",
+    "이익 감정사(%)": "0.0",
+    "현금 적정주가(원)": "#,##0",
+    "이익 적정주가(원)": "#,##0",
     "RIM 상승여력(%)": "0.0",
     "그레이엄 상승여력(%)": "0.0",
     "가치백분위": "0.0",
@@ -447,17 +452,17 @@ def write_analysis_report(
                 "장기보유 조건 = 버핏 체크(필수: 5년 흑자·오너어닝·비경기민감, 선택 2개: ROE·저부채·마진) 통과 + 주의 신호 없음 + "
                 "최근 2년 영업이익 연속 감소 아님. 해자를 직접 재는 게 아니라 해자의 간접 흔적이라 '장기보유 조건'이라 부름. "
                 f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 장기보유 조건 통과이고 "
-                "평균 상승여력 > 0인 종목만 — 평균 상승여력 = 다섯 방식 상승여력의 평균: 현금흐름 3개(기본 할인율 10%·성장률 3%, 보수적 11%·2%, 순현금 반영) "
-                "+ 자산 2개(RIM = BPS × 5년 평균 ROE ÷ 10%, 그레이엄 넘버 = √(22.5 × BPS × 5년 평균 ROE × BPS))"
-                "(한 방식의 오차로 싸 보이는 종목을 막음, 2026-09-25 사용자 결정) — "
-                f"ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V평균, 과거를 본 뒤 정한 규칙이라 참고치): "
-                "3개월 −20% 이하 하락 0/32(수급+ROE 31/170), 12개월 개별 종목 중앙값 +30.7%. 기준일당 평균 1.6개, 22개 중 8개 기준일은 0개 — "
+                "두 감정사가 모두 싸다고 한 종목만 — 현금 감정사 = 보수적 오너어닝 가치(할인율 11%·성장률 2%) + 순현금, "
+                f"이익 감정사 = RIM(적정 PBR = 1 + (5년 평균 ROE − 10%) × {RIM_PERSISTENCE:g} ÷ (1.1 − {RIM_PERSISTENCE:g}), 높은 ROE가 매년 조금씩 평범해진다고 봄). "
+                "둘은 서로 다른 숫자(현금흐름표·재무상태표 vs 손익계산서·순자산)를 씀. 평균 대신 AND(2026-09-25 사용자 결정, 외부 검토 4건 반영) — "
+                f"ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V2, 과거를 본 뒤 정한 규칙이라 참고치): "
+                "3개월 −20% 이하 하락 0/25(수급+ROE 31/170), 12개월 개별 종목 중앙값 +36.0%. 기준일당 평균 1.3개, 22개 중 10개 기준일은 0개 — "
                 "매달 조금씩 사 모으는 방식에 맞음. 수익은 수급+ROE보다 덜 날 수 있음(원칙에 따른 선택). "
                 "팔 때: 주가가 아니라 장기보유 조건·저평가가 깨졌을 때(다음 실행에서 이 목록에서 빠지거나 버틸 근거가 바뀜) 또는 적정주가 도달"
             ),
             "근접 후보(참고) 시트": (
-                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 평균 상승여력이 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(높은 순). "
-                "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 평균 상승여력이 0을 넘으면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
+                f"수급 상위 {ROE_POOL}개 중 장기보유 조건은 통과했지만 저평가 여유(두 감정사 중 낮은 쪽)가 {NEAR_FLOOR:g}% ~ 0%로 조금 비싼 종목(높은 순). "
+                "주 추천이 0개인 달의 관찰 목록 — 가격이 내려와 두 감정사가 모두 플러스가 되면 주 추천에 들어옴. 외부 검토 제안(2026-09-25)"
             ),
             "수급+ROE (참고) 시트": (
                 f"이전 주 추천(2026-09-25까지). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
@@ -487,9 +492,11 @@ def write_analysis_report(
         quality = combined["가치점수 근거"].str.startswith("버핏 상승여력")
         cheap = combined["상승여력(%)"] > 0
         passed = quality & cheap
-        # The main list judges "cheap" by the average of five valuations — one method's error cannot
-        # carry a stock in on its own (user decision 2026-09-25, "감정사 평균"). 본질 통과 keeps its
-        # original single-value rule for comparison.
+        # "Cheap" for the main list = two strict appraisers that use different numbers must BOTH say so
+        # (user decision 2026-09-25 after four reviews): cash (conservative owner-earnings value plus
+        # net cash, from the cash-flow statement and balance sheet) and earnings (RIM with the excess
+        # return fading, from ROE and book value). An average let the generous views outvote a warning.
+        # The five older views stay as reference columns; 본질 통과 keeps its own single-value rule.
         # Price = PBR × BPS, so each asset view's fair value ÷ price needs only PBR and the ROE.
         pbr = pd.to_numeric(combined["PBR(배)"], errors="coerce").where(lambda value: value > 0)
         roe5 = pd.to_numeric(combined["5년 평균 ROE(%)"], errors="coerce")
@@ -497,14 +504,22 @@ def write_analysis_report(
         combined["RIM 상승여력(%)"] = (roe5 / DISCOUNT_RATE / pbr - 1) * 100
         # Graham number √(22.5 × EPS × BPS), with EPS normalised to BPS × average ROE.
         combined["그레이엄 상승여력(%)"] = ((GRAHAM_MULTIPLE * (roe5 / 100).clip(lower=0)) ** 0.5 / pbr - 1) * 100
-        combined["평균 상승여력(%)"] = combined[UPSIDE_COLUMNS].mean(axis=1)
-        # Same as averaging the three 적정주가, since each is today's close × (1 + its 상승여력).
-        combined["평균 적정주가(원)"] = combined["현재종가(원)"] * (1 + combined["평균 상승여력(%)"] / 100)
-        value_ok = quality & (combined["평균 상승여력(%)"] > 0)
+        # Net cash ÷ market cap is what ③ adds to ①; none where customer money is mixed into the cash.
+        net_cash = (combined["순현금 반영 상승여력(%)"] - combined["상승여력(%)"]).fillna(0)
+        combined["현금 감정사(%)"] = combined["보수적 상승여력(%)"] + net_cash
+        rate = DISCOUNT_RATE / 100
+        fair_pbr = 1 + (roe5 / 100 - rate) * RIM_PERSISTENCE / (1 + rate - RIM_PERSISTENCE)
+        combined["이익 감정사(%)"] = (fair_pbr / pbr - 1) * 100
+        close = combined["현재종가(원)"]
+        combined["현금 적정주가(원)"] = close * (1 + combined["현금 감정사(%)"] / 100)
+        combined["이익 적정주가(원)"] = close * (1 + combined["이익 감정사(%)"] / 100)
+        # The weaker of the two decides — the margin both agree on.
+        combined["저평가 여유(%)"] = combined[["현금 감정사(%)", "이익 감정사(%)"]].min(axis=1, skipna=False)
+        value_ok = quality & (combined["저평가 여유(%)"] > 0)
         # Where each stock stands among all of the day's candidates, shown beside the raw numbers
         # (the scores themselves stay as they are — user request 2026-09-25).
         combined["수급 백분위(전체)"] = combined["수급가격점수"].rank(pct=True) * 100
-        combined["가치 백분위(전체)"] = combined["평균 상승여력(%)"].rank(pct=True) * 100
+        combined["가치 백분위(전체)"] = combined["저평가 여유(%)"].rank(pct=True) * 100
         # The user's rule (2026-09-25): supply and ROE are reasons to buy; a moat and a price below
         # intrinsic value are the reasons to keep holding when it falls. Shown on the pick lists.
         combined["버틸 근거"] = "❌ 해당 없음"
@@ -556,8 +571,8 @@ def write_analysis_report(
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
         roe_summary = [
-            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "평균 적정주가(원)",
-            "ROE(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)",
+            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "저평가 여유(%)",
+            "현금 감정사(%)", "이익 감정사(%)", "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)",
         ]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
@@ -571,8 +586,8 @@ def write_analysis_report(
         ])
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
         dx_summary = [
-            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)",
-            "평균 적정주가(원)", "ROE(%)", "120일선 위",
+            "추천순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "저평가 여유(%)",
+            "현금 감정사(%)", "이익 감정사(%)", "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "120일선 위",
         ]
         # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
         # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
@@ -589,12 +604,12 @@ def write_analysis_report(
             None,
         )
         near_picks = combined.loc[
-            combined["종목코드"].isin(pool) & quality & (combined["평균 상승여력(%)"] > NEAR_FLOOR) & ~value_ok
-        ].sort_values("평균 상승여력(%)", ascending=False)
+            combined["종목코드"].isin(pool) & quality & (combined["저평가 여유(%)"] > NEAR_FLOOR) & ~value_ok
+        ].sort_values("저평가 여유(%)", ascending=False)
         near_picks.insert(0, "순위", range(1, len(near_picks) + 1))
         near_summary = [
-            "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "평균 상승여력(%)", "평균 적정주가(원)",
-            "ROE(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)",
+            "순위", "종목명", "종목코드", "시장", "버틸 근거", "수급 백분위(전체)", "가치 백분위(전체)", "저평가 여유(%)",
+            "현금 감정사(%)", "이익 감정사(%)", "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)",
         ]
         pool_mask = combined["종목코드"].isin(pool)
         guide = _guide_frame(
@@ -678,7 +693,7 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.Da
         ("", "기간", f"수급(KRX) {period} — 파일 이름의 시작일~기준일"),
         ("", "오늘의 주 추천", ", ".join(picks) if picks else "없음 — 조건을 만족하는 종목이 없어 사지 않고 기다리는 달"),
         ("원칙", "", ""),
-        ("", "한 줄 요약", "스마트머니로 후보를 찾고, 떨어져도 버틸 수 있는(장기보유 조건) + 싼(평균 상승여력 > 0) 종목만 산다. 없으면 기다린다."),
+        ("", "한 줄 요약", "스마트머니로 후보를 찾고, 떨어져도 버틸 수 있는(장기보유 조건) + 싼(현금으로 봐도, 이익으로 봐도) 종목만 산다. 없으면 기다린다."),
         ("", "왜 이렇게", "주가는 예측할 수 없다. 스마트머니는 오를 계기(촉매), 장기보유 조건은 버틸 이유, 저평가는 안전마진."),
         ("", "팔 때", "주가가 떨어졌다고 팔지 않는다. 장기보유 조건이 깨지거나(✅가 ⚠️·❌로 바뀜) 싸지 않게 되면 다시 생각한다."),
         ("오늘 고른 과정", "", ""),
@@ -686,11 +701,11 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.Da
         ("", "② 시가총액", f"{counts['시총']}종목 — 1,000억 원 이상"),
         ("", "③ 수급 상위", f"{counts['상위']}종목 — 수급가격점수 순. 시총 대비 큰손 유입이 크고 주가는 덜 오른 종목이 위"),
         ("", "④ 장기보유 조건", f"{counts['장기보유']}종목 — 5년 흑자·현금 창출·비경기민감 + (ROE·저부채·이익률 중 2개) + 주의 신호 없음 + 최근 2년 영업이익 연속 감소 아님"),
-        ("", "⑤ 저평가", f"{counts['저평가']}종목 — 평균 상승여력 > 0 (다섯 감정사 평균보다 싸게 거래)"),
+        ("", "⑤ 저평가", f"{counts['저평가']}종목 — 현금 감정사와 이익 감정사가 모두 플러스(둘 다 지금 주가보다 가치가 높다고 봄)"),
         ("", "⑥ 주 추천", f"{len(picks)}종목 — ROE 순, 최대 10개. 모자라도 채우지 않음"),
         ("시트", "", ""),
         ("", "장기보유+저평가 추천", "주 추천. 위 ①~⑥을 모두 통과한 종목"),
-        ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(평균 상승여력 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
+        ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
         ("", "수급+ROE (참고)", "③의 30개 중 ROE 상위 10. 예전 주 추천. 수익은 더 났지만 크게 빠지는 종목도 많았음(비교용)"),
         ("", "D-X 참고", "크게 오른·떨어진 종목의 공통점 5가지(흑자, 120일선 위, 주가 감점 없이 투입률 순, 코스피·코스닥 5개씩)를 적용한 공격형 목록(비교용)"),
         ("", "본질 통과 / 본질 탈락(참고)", "예전 버핏 방식. 수급 순위와 상관없이 장기보유 조건+저평가 종목을 백분위 점수로 줄 세움. 시장을 못 이겨 참고용. 탈락 시트에서 종목별 탈락 이유를 볼 수 있음"),
@@ -700,14 +715,17 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.Da
         ("열", "", ""),
         ("", "버틸 근거", "✅ 장기보유+저평가: 떨어져도 들고 갈 근거 있음 / ⚠️ 장기보유만(비쌈): 좋은 회사지만 비쌈 / ❌ 해당 없음: 장기보유 조건 미달"),
         ("", "수급 백분위(전체)", "그날 후보 전체 중 스마트머니 강도 위치. 100에 가까울수록 강함"),
-        ("", "가치 백분위(전체)", "그날 후보 전체 중 싼 정도 위치(평균 상승여력 기준). 100에 가까울수록 쌈"),
-        ("", "평균 상승여력(%)", "다섯 감정사 평균. 플러스면 평균보다 쌈. 현금흐름 관점 3명 + 자산 관점 2명"),
+        ("", "가치 백분위(전체)", "그날 후보 전체 중 싼 정도 위치(저평가 여유 기준). 100에 가까울수록 쌈"),
+        ("", "저평가 여유(%)", "현금 감정사와 이익 감정사 중 낮은 쪽. 플러스면 둘 다 싸다고 본 것 → 주 추천 조건"),
+        ("", "현금 감정사(%)", "보수적 오너어닝 가치(할인율 11%·성장률 2%) + 회사가 가진 순현금. 약 30% 안전마진이 이미 들어 있는 깐깐한 계산"),
+        ("", "이익 감정사(%)", "RIM: 5년 평균 ROE로 번 이익이 매년 10%씩 평범해진다고 보고 매긴 적정 PBR ÷ 현재 PBR"),
+        ("", "현금·이익 적정주가(원)", "현재 주가 × (1 + 각 감정사 상승여력). 두 값 사이가 대략적인 적정주가 범위"),
+        ("", "아래 ①~⑤", "참고용(판정에는 안 씀). 2026-09-25 한때 다섯 개 평균을 썼지만 비슷한 식이 여러 표를 가져 후하게 쏠려서 바꿈"),
         ("", "  ① 상승여력", "기본: 5년 평균 오너어닝(실제로 남는 현금)을 할인율 10%·성장률 3%로 할인"),
         ("", "  ② 보수적 상승여력", "①을 할인율 11%·성장률 2%로 더 깐깐하게"),
         ("", "  ③ 순현금 반영", "① + 회사가 가진 순현금(현금 − 차입금). 결제대행처럼 고객 돈이 섞이는 회사는 계산 안 함"),
-        ("", "  ④ RIM", "잔여이익모델: 주당순자산 × 5년 평균 ROE ÷ 10%. 자본을 10%보다 잘 굴리는 만큼 더 쳐 줌"),
+        ("", "  ④ RIM", "잔여이익모델(감쇠 없음): 주당순자산 × 5년 평균 ROE ÷ 10%. 높은 ROE가 영원히 간다고 봐서 후함"),
         ("", "  ⑤ 그레이엄", "그레이엄 넘버: √(22.5 × 정상 EPS × 주당순자산), 정상 EPS = 주당순자산 × 5년 평균 ROE. 대체로 후한 편"),
-        ("", "평균 적정주가(원)", "현재 주가 × (1 + 평균 상승여력). 다섯 적정주가의 평균"),
         ("", "ROE(%)", "최근 12개월 순이익 ÷ 평균 자본. 돈을 얼마나 잘 버는지"),
         ("", "120일선 위", "기준일 종가가 최근 120거래일 평균 이상인지(반년 추세). D-X에서만 조건으로 씀"),
         ("", "수급가격점수", "투입률 × (100 − 기간 주가변동률)² ÷ 100. 큰손은 샀는데 주가는 덜 오를수록 높음"),
@@ -717,8 +735,8 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str]) -> pd.Da
         ("", "A 수급만 상위 10", "[성과 기록 '수급만 상위 10'] 수급가격점수 상위 10개. 가끔 크게 벌지만 절반 이상 시장에 짐 — 사전 등록"),
         ("", "D 수급 상위 30 → ROE 상위 10", "[수급+ROE (참고)] 수익은 가장 좋았고 표본 외(2025년)에서도 확인 — 사전 등록. 대신 3개월 −20% 이하 종목 18%"),
         ("", "E 본질 통과", "[본질 통과] 버핏 방식. 장기보유 조건+저평가를 전 후보에 걸고 백분위로 순위. 손실은 작지만 시장을 못 이김 — 사전 등록"),
-        ("", "D-V평균 (지금 주 추천)", "[장기보유+저평가 추천] 수급 상위 30 → 장기보유 조건 → 평균 상승여력 > 0 → ROE 순. 과거 크게 빠진 종목 거의 없음, 수익은 D보다 덜할 수 있음 — 2026-09-25 등록"),
-        ("", "D-V", "D-V평균의 전 버전(저평가를 기본 상승여력 하나로 판단). 월덱스 +2.9%도 통과해서 평균 방식으로 바꿈"),
+        ("", "D-V2 (지금 주 추천)", "[장기보유+저평가 추천] 수급 상위 30 → 장기보유 조건 → 현금·이익 감정사 모두 > 0 → ROE 순. 과거 재현 표본(25개)에서는 크게 빠진 종목이 없었음, 수익은 D보다 덜할 수 있음 — 2026-09-25 등록"),
+        ("", "D-V평균 / D-V", "D-V2의 전 버전: 다섯 감정사 평균 > 0 / 기본 상승여력 하나 > 0. 평균이 후한 식에 끌리고 하나로는 안전마진이 없어서 바꿈"),
         ("", "D-X", "[D-X 참고] 상·하위 종목 공통점 5가지 조합. 3~6개월 손실은 D보다 작고 12개월은 D가 나음 — 2026-09-25 등록"),
         ("", "D-T0 / D-M", "D에서 120일선 아래만 빼기(빈자리 안 채움) / 코스피·코스닥 5개씩. 큰 손실은 줄지만 보통 성과는 비슷 — 2026-09-25 등록"),
         ("", "D-Q", "D-V에서 저평가 조건을 뺀 것(장기보유 조건만). D보다 크게 못함 → 좋은 회사도 비싸게 사면 안 된다는 근거"),
