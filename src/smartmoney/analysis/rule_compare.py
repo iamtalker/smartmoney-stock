@@ -77,7 +77,7 @@ RULES = {
     "D-V상승여력순 D-V를 상승여력 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 상승여력 순 (진단)",
     "D-V수급순 D-V를 수급가격점수 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 수급가격점수 순 (진단)",
     "D-V평균 수급 상위 30 중 장기보유+평균 상승여력>0": (
-        "주 추천(2026-09-25~): 수급 상위 30개 중 장기보유 조건 통과이고 기본·보수적·순현금 반영 상승여력의 평균 > 0인 종목, ROE 순 최대 10 "
+        "주 추천(2026-09-25~): 수급 상위 30개 중 장기보유 조건 통과이고 다섯 감정사(기본·보수적·순현금 반영·RIM·그레이엄) 상승여력 평균 > 0인 종목, ROE 순 최대 10 "
         "(사용자 결정 2026-09-25 등록 — 그 이후 기준일로만 판단)"
     ),
     "D-Q 수급 상위 30 중 해자만": "D-V에서 저평가 조건을 뺌(버핏 게이트만) — 내재가치 모델이 성장주에 가혹한지 확인 (2026-09-25 등록)",
@@ -128,9 +128,16 @@ def _read_run(path: Path) -> tuple[pd.DataFrame, set[str]]:
     supply = supply.loc[supply["시가총액(원)"] >= MIN_MARKET_CAP].sort_values("수급가격점수", ascending=False)
     value = pd.read_excel(path, "가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
     value["종목코드"] = value["종목코드"].str.zfill(6)
-    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드", "ROA(총자산영업이익률, %)", "가치점수 근거", "상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)"]
+    keep = ["종목코드", "순이익(TTM, 억원)", "주의 신호", "오너어닝(5년 평균, 억원)", "ROE(%)", "재무제표 기준", "업종코드", "ROA(총자산영업이익률, %)", "가치점수 근거", "상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)", "PBR(배)", "5년 평균 ROE(%)"]
     frame = supply.merge(value[keep], on="종목코드", how="left")
-    frame["평균 상승여력"] = frame[["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)"]].mean(axis=1)
+    # Same five appraisers as the program's main list (gui_excel.UPSIDE_COLUMNS).
+    pbr = pd.to_numeric(frame["PBR(배)"], errors="coerce").where(lambda value: value > 0)
+    roe5 = pd.to_numeric(frame["5년 평균 ROE(%)"], errors="coerce")
+    frame["RIM 상승여력(%)"] = (roe5 / 10 / pbr - 1) * 100
+    frame["그레이엄 상승여력(%)"] = ((22.5 * (roe5 / 100).clip(lower=0)) ** 0.5 / pbr - 1) * 100
+    frame["평균 상승여력"] = frame[
+        ["상승여력(%)", "보수적 상승여력(%)", "순현금 반영 상승여력(%)", "RIM 상승여력(%)", "그레이엄 상승여력(%)"]
+    ].mean(axis=1)
     picks = pd.read_excel(path, "본질 통과", header=1, dtype={"종목코드": str})
     picks = picks.loc[pd.to_numeric(picks["최종순위"], errors="coerce").notna()]
     return frame.reset_index(drop=True), set(picks["종목코드"].str.zfill(6))
