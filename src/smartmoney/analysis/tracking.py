@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .price import BASE_URL, MAX_WORKERS, _get_json
+from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months
 
 HISTORY_COLUMNS = [
     "기준일", "기록시각", "그룹", "순위", "종목코드", "종목명", "기준가(원)",
@@ -24,6 +24,8 @@ GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
 SUPPLY_ONLY_COUNT = 10
 INDEX_BY_MARKET = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+# Fixed holding periods, so a 기준일 from last year and one from last week are judged alike.
+HORIZONS = (1, 3)
 
 
 def _day(value: object) -> date | None:
@@ -63,6 +65,36 @@ def _peak(closes: list[tuple[date, float]], breaks: list[date], start: date | No
         return None, ""
     close, when = max(later)
     return (close / base - 1) * 100, f"{when:%Y-%m-%d}"
+
+
+def _last_close(closes: list[tuple[date, float]], day: date) -> float | None:
+    found = [close for when, close in closes if when <= day]
+    return found[-1] if found else None
+
+
+def _at_horizon(
+    closes: list[tuple[date, float]],
+    breaks: list[date],
+    start: date | None,
+    base: float,
+    months: int,
+    last_day: date | None,
+) -> tuple[float | None, float | None]:
+    """Return after a fixed number of months, and the best close within that window.
+
+    Blank until the window has fully passed, and when a split or merger falls inside it.
+    """
+    if not start or not base or not last_day:
+        return None, None
+    end = _subtract_months(start, -months)
+    if end > last_day or any(start < when <= end for when in breaks):
+        return None, None
+    close = _last_close(closes, end)
+    window = [close for when, close in closes if start < when <= end]
+    return (
+        (close / base - 1) * 100 if close else None,
+        (max(window) / base - 1) * 100 if window else None,
+    )
 
 
 def record_picks(
@@ -174,6 +206,24 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
     history["최대 상승률(%)"] = [peak for peak, _ in peaks]
     history["최고 종가일"] = [when for _, when in peaks]
 
+    for months in HORIZONS:
+        fixed = [
+            _at_horizon(*series[str(code).zfill(6)], _day(day), base, months, today)
+            for code, day, base in zip(history["종목코드"], history["기준일"], history["기준가(원)"])
+        ]
+        index_fixed = []
+        for market, day in zip(history["시장"], history["기준일"]):
+            name, start = INDEX_BY_MARKET.get(str(market)), _day(day)
+            end = _subtract_months(start, -months) if start else None
+            first = index_close(name, start) if name else None
+            last = index_close(name, end) if name and end and today and end <= today else None
+            index_fixed.append((last / first - 1) * 100 if first and last else None)
+        history[f"{months}개월 수익률(%)"] = [value for value, _ in fixed]
+        history[f"{months}개월 초과수익률(%)"] = history[f"{months}개월 수익률(%)"] - pd.Series(
+            index_fixed, index=history.index, dtype=float
+        )
+        history[f"{months}개월 내 최대 상승률(%)"] = [peak for _, peak in fixed]
+
     summary = (
         history.groupby(["기준일", "그룹"], sort=False)
         .agg(
@@ -184,6 +234,16 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
             상승종목비율=("수익률(%)", lambda values: (values > 0).mean() * 100),
             평균최대상승률=("최대 상승률(%)", "mean"),
             중앙최대상승률=("최대 상승률(%)", "median"),
+            **{
+                f"{months}개월 {label}": (f"{months}개월 {column}", how)
+                for months in HORIZONS
+                for label, column, how in (
+                    ("평균 수익률(%)", "수익률(%)", "mean"),
+                    ("수익률 중앙값(%)", "수익률(%)", "median"),
+                    ("평균 초과수익률(%)", "초과수익률(%)", "mean"),
+                    ("최대 상승률 중앙값(%)", "내 최대 상승률(%)", "median"),
+                )
+            },
         )
         .reset_index()
         .rename(columns={
