@@ -429,8 +429,16 @@ def write_analysis_report(
                 "상승여력 > 0(내재가치보다 싸게 거래)인 종목만 최종점수로 순위. "
                 "원리: 좋은 회사가 싸게 거래되는 것이 먼저이고, 스마트머니 매수는 그것을 확인하는 신호"
             ),
-            "수급+ROE 추천 시트": (
-                f"주 추천 목록 — 잠정(2026-09-25 사용자 결정, 외부 검토 5건 모두 '확정은 이르다'). 3개월 보유용. 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
+            "해자+저평가 추천 시트": (
+                "주 추천 목록(2026-09-25 사용자 결정). 원칙: 스마트머니와 ROE로 후보와 진입 타이밍을 찾되, 주가는 예측할 수 없으므로 "
+                "저평가·해자를 모두 갖춘 종목만 산다 — 떨어져도 오래 버틸 근거. 조건을 만족하는 종목이 없으면 사지 않고 기다린다. "
+                f"규칙: 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 상위 {ROE_POOL}개에서 버핏 체크 통과(해자)이고 "
+                f"상승여력 > 0(내재가치보다 쌈)인 종목만 ROE 순 최대 {ROE_PICKS}개(빈자리 안 채움). 과거 재현(rule_compare D-V): 개별 종목 "
+                "3개월 −20% 이하 비율 3%(수급+ROE 18%), 최악 기준일 12개월 +3.6%. 기준일당 0~6개로 적어 매달 조금씩 사 모으는 방식에 맞음. "
+                "팔 때: 주가가 아니라 해자·저평가가 깨졌을 때(다음 실행에서 이 목록에서 빠지거나 버틸 근거가 바뀜) 또는 적정주가 도달"
+            ),
+            "수급+ROE (참고) 시트": (
+                f"이전 주 추천(2026-09-25까지). 시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 수급 후보 중 수급가격점수 "
                 f"상위 {ROE_POOL}개에서 ROE(최근 12개월)가 높은 {ROE_PICKS}개를 ROE 순으로. "
                 "`버틸 근거` 열: ✅ 해자+저평가(버핏 게이트 통과·상승여력>0 — 떨어져도 들고 갈 근거), ⚠️ 해자만(좋은 회사지만 비쌈), "
                 "❌ 해당 없음(수급·ROE만으로 산 종목). 과거 재현에서 ✅ 조건 종목이 3개월 −20% 이하로 빠진 비율 3%, D 전체는 18%. 재무제표 없는 종목(우선주 등)은 "
@@ -520,8 +528,23 @@ def write_analysis_report(
         ])
         dx_picks.insert(0, "추천순위", range(1, len(dx_picks) + 1))
         dx_summary = ["추천순위", "종목명", "종목코드", "시장", "버틸 근거", "ROE(%)", "120일선 위"]
+        # Main list since 2026-09-25 (user decision, rule D-V in rule_compare.py): the same top-supply
+        # pool, but only stocks with both a moat and a price below intrinsic value — the reason to
+        # hold through a fall. No filling empty places: on a day without one, nothing is bought.
+        main_picks = (
+            combined.loc[combined["종목코드"].isin(pool) & passed].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
+        )
+        main_picks.insert(0, "추천순위", range(1, len(main_picks) + 1))
+        main_sheet = (main_picks[roe_summary + flow_columns + roe_value], groups) if len(main_picks) else (
+            pd.DataFrame({"안내": [
+                f"오늘은 수급 상위 {ROE_POOL}개 중 해자+저평가를 모두 갖춘 종목이 없습니다 — 사지 않고 기다립니다. "
+                "후보는 '수급+ROE (참고)' 시트에서 볼 수 있습니다."
+            ]}),
+            None,
+        )
         sheets = {
-            "수급+ROE 추천": (roe_picks[roe_summary + flow_columns + roe_value], groups),
+            "해자+저평가 추천": main_sheet,
+            "수급+ROE (참고)": (roe_picks[roe_summary + flow_columns + roe_value], groups),
             "D-X 참고": (
                 dx_picks[dx_summary + flow_columns + roe_value],
                 [("종합", dx_summary), ("수급", flow_columns), ("가치평가", roe_value)],
@@ -536,7 +559,7 @@ def write_analysis_report(
                 if as_of:
                     record_picks(
                         history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
-                        dx_picks,
+                        dx_picks, main_picks,
                     )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
