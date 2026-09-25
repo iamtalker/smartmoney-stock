@@ -133,6 +133,49 @@ RIM_PERSISTENCE = 0.9
 DX_PER_MARKET = 5  # D-X reference list: best ROE per market (코스피 5 + 코스닥 5)
 
 
+# Price errors that are part of the method, not missing data: a split after a past 기준일, or a
+# stock no longer listed (delisted or renamed) — see 과거 시가총액 in 조회 기준.
+EXPECTED_PRICE_ERRORS = ("액면분할", "시가총액 데이터에서 종목을 찾을 수 없습니다")
+PREFERRED_SHARE = r"우[A-C]?$|\(\d우\)|우선주"
+DART_ERROR_LIMIT = 0.10  # share of requested companies whose statements failed before we warn
+
+
+def missing_data_warnings(
+    scores: pd.DataFrame, valuation: pd.DataFrame | None, errors: list[dict], requested: int
+) -> list[str]:
+    """Plain-language warnings when data the picks depend on did not arrive (user request 2026-09-26).
+
+    The top supply pool matters most — a stock missing there silently drops out of the picks —
+    then an unusually high OpenDART failure rate, then price lookups that failed for no known reason.
+    """
+    warnings: list[str] = []
+    pool = eligible_scores(scores).sort_values("수급가격점수", ascending=False).head(ROE_POOL)
+    if valuation is not None:
+        usable = valuation.loc[
+            valuation["재무제표 기준"].fillna("").ne("") & valuation["ROE(%)"].notna(), "종목코드"
+        ].astype(str).str.zfill(6)
+        lacking = pool.loc[~pool["종목코드"].astype(str).str.zfill(6).isin(set(usable)), "종목명"].astype(str)
+        preferred = lacking[lacking.str.contains(PREFERRED_SHARE, regex=True)]
+        real = lacking[~lacking.index.isin(preferred.index)]
+        if len(real):
+            warnings.append(
+                f"수급 상위 {ROE_POOL}개 중 {len(real)}개 종목의 재무를 가져오지 못해 추천 판단에서 빠졌습니다: "
+                + ", ".join(real) + " — '조회 오류' 시트에서 이유를 확인하세요"
+            )
+    dart = [e for e in errors if e.get("분류") == "OpenDART"]
+    if requested and len(dart) / requested > DART_ERROR_LIMIT:
+        kinds = pd.Series([str(e.get("오류", ""))[:30] for e in dart]).value_counts().head(3)
+        warnings.append(
+            f"OpenDART 재무 조회 실패가 {len(dart)}/{requested}개({len(dart) / requested:.0%})로 평소보다 많습니다. "
+            "주요 원인: " + "; ".join(f"{k}({v}건)" for k, v in kinds.items())
+        )
+    odd = [e for e in errors if e.get("분류") == "가격" and not any(k in str(e.get("오류", "")) for k in EXPECTED_PRICE_ERRORS)]
+    if odd:
+        names = ", ".join(str(e.get("종목명", "")) for e in odd[:10]) + (" 등" if len(odd) > 10 else "")
+        warnings.append(f"가격 자료를 가져오지 못한 종목이 {len(odd)}개 있습니다(인터넷 연결이나 자료 문제일 수 있음): {names}")
+    return warnings
+
+
 def eligible_scores(scores: pd.DataFrame) -> pd.DataFrame:
     """Supply scores for stocks at or above the market-cap floor, still in supply order."""
     return scores.loc[scores["시가총액(원)"] >= MIN_MARKET_CAP]
@@ -1078,6 +1121,9 @@ class App:
                     skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
             if skipped:
                 metadata["가치평가"] = skipped
+            requested = len(stocks) if api_key and not skipped else 0
+            warnings = missing_data_warnings(scores, valuation, errors, requested)
+            metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
 
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, output_dir,
@@ -1095,7 +1141,7 @@ class App:
                     if warning:
                         skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
                 archive_krx_inputs(files, start, end, Path.cwd())
-            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped))
+            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings))
         except Exception as exc:
             self.events.put(("error", str(exc)))
 
@@ -1114,7 +1160,7 @@ class App:
                     self.bar.configure(maximum=max(total, 1), value=current)
                     self.status.set(f"OpenDART {current:,}/{total:,} 종목 — {name}")
                 elif event[0] == "done":
-                    _, output, scored, per_count, errors, skipped = event
+                    _, output, scored, per_count, errors, skipped, warnings = event
                     self.run_button.configure(state="normal")
                     summary = f"수급 점수 {scored:,}개"
                     if per_count is not None:
@@ -1122,7 +1168,10 @@ class App:
                     summary += f", 조회 오류 {errors:,}건"
                     self.status.set(f"완료: {summary}")
                     message = f"{summary}\n" + (f"\n{skipped}\n" if skipped else "") + f"\nExcel 저장 위치:\n{output}"
-                    if skipped and per_count is None and self.dart_key.get().strip():
+                    if warnings:
+                        message = "⚠️ 데이터 누락 경고\n\n" + "\n\n".join(f"• {w}" for w in warnings) + "\n\n" + message
+                        messagebox.showwarning("분석 완료 (데이터 누락 확인 필요)", message)
+                    elif skipped and per_count is None and self.dart_key.get().strip():
                         messagebox.showwarning("분석 완료 (가치평가 실패)", message)
                     else:
                         messagebox.showinfo("분석 완료", message)

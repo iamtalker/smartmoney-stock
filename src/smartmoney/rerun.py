@@ -37,4 +37,6 @@ g.App.analyze(runner, files, months, api_key, report_year, REPORT_CODES[report_n
 while not runner.events.empty():
     event = runner.events.get()
     if event[0] in ("done", "error"):
-        print(event)
+        print(event[:6] if event[0] == "done" else event)
+        for warning in (event[6] if event[0] == "done" else []):
+            print("⚠️ 데이터 누락 경고:", warning)
