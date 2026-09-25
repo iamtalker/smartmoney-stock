@@ -32,7 +32,7 @@ CATEGORIES = ("외국인", "기관", "개인")
 # (the old top-80 cut from the original EXE was dropped the same day at the user's request).
 MIN_MARKET_CAP = 1_000 * 1e8
 # The main pick list since 2026-09-25 (user decision): of the ROE_POOL strongest supply scores, the
-# ROE_PICKS with the highest ROE. In replays over eight 기준일 (rule_compare.py) it beat the Buffett-gate
+# ROE_PICKS with the highest ROE. In replays over nine 기준일 (rule_compare.py) it beat the Buffett-gate
 # list against the market in both rising and falling markets; that list stays as a reference sheet.
 ROE_POOL = 30
 ROE_PICKS = 10
