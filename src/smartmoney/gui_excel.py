@@ -438,7 +438,7 @@ def write_analysis_report(
                 "탈락 이유와 함께 표시. 최종점수 없음"
             ),
         }
-        combined = ranked[["종목명", "종목코드", "수급순위", *flow_columns]]
+        combined = ranked[["종목명", "종목코드", "시장", "수급순위", *flow_columns]]
         combined = combined.loc[~combined["종목코드"].isin(excluded["종목코드"])].merge(
             valuation[["종목코드", *VALUE_COLUMNS]], on="종목코드", how="left"
         )
@@ -461,7 +461,7 @@ def write_analysis_report(
             ["최종점수", "_stronger", "수급순위"], ascending=[False, False, True]
         )
         survivors.insert(0, "최종순위", range(1, len(survivors) + 1))
-        summary = ["최종순위", "종목명", "종목코드", "최종점수", "수급백분위", "가치백분위"]
+        summary = ["최종순위", "종목명", "종목코드", "시장", "최종점수", "수급백분위", "가치백분위"]
         groups = [("종합", summary), ("수급", flow_columns), ("가치평가", VALUE_COLUMNS)]
         sheets["본질 통과"] = (survivors[summary + flow_columns + VALUE_COLUMNS], groups)
 
@@ -481,9 +481,9 @@ def write_analysis_report(
             + dropped.loc[dear, "가치점수 근거"].str.extract(r"( · 급성장주.*)$")[0].fillna("")
         )
         dropped_value = [c for c in VALUE_COLUMNS if c not in ("가치점수", "가치점수 근거")]
-        groups = [("종목", ["종목명", "종목코드", "탈락 이유"]), ("수급", flow_columns), ("가치평가", dropped_value)]
-        sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "탈락 이유", *flow_columns, *dropped_value]], groups)
-        excluded_list = dropped[["종목명", "종목코드", "수급가격점수", "상승여력(%)", "탈락 이유"]].rename(
+        groups = [("종목", ["종목명", "종목코드", "시장", "탈락 이유"]), ("수급", flow_columns), ("가치평가", dropped_value)]
+        sheets["본질 탈락(참고)"] = (dropped[["종목명", "종목코드", "시장", "탈락 이유", *flow_columns, *dropped_value]], groups)
+        excluded_list = dropped[["종목명", "종목코드", "시장", "수급가격점수", "상승여력(%)", "탈락 이유"]].rename(
             columns={"탈락 이유": "제외 이유"}
         )
 
@@ -493,7 +493,7 @@ def write_analysis_report(
             combined.loc[combined["종목코드"].isin(pool)].dropna(subset=["ROE(%)"]).nlargest(ROE_PICKS, "ROE(%)")
         )
         roe_picks.insert(0, "추천순위", range(1, len(roe_picks) + 1))
-        roe_summary = ["추천순위", "종목명", "종목코드", "ROE(%)"]
+        roe_summary = ["추천순위", "종목명", "종목코드", "시장", "ROE(%)"]
         roe_value = [column for column in VALUE_COLUMNS if column != "ROE(%)"]
         groups = [("종합", roe_summary), ("수급", flow_columns), ("가치평가", roe_value)]
         sheets = {
@@ -529,7 +529,8 @@ def write_analysis_report(
         sheets["수급 후보"] = (ranked.drop(columns="수급순위"), None)
     sheets["수급 전체 분석"] = (all_ranked, None)
     if valuation is not None:
-        groups = [("종목", ["종목코드", "종목명"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
+        valuation.insert(2, "시장", valuation["종목코드"].map(dict(zip(scores["종목코드"], scores["시장"]))))
+        groups = [("종목", ["종목코드", "종목명", "시장"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
         sheets["가치평가 전체"] = (valuation, groups)
     sheets["조회 오류"] = (pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"]), None)
     sheets["조회 기준"] = (pd.DataFrame(metadata.items(), columns=["항목", "값"]), None)

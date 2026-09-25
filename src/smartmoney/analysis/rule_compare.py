@@ -61,6 +61,10 @@ RULES = {
         f"수급 상위 30개에서 기준일 종가가 {TREND_DAYS}일 이동평균 아래(장기 하락 추세)인 종목을 빼고 ROE 상위 10 "
         f"({TREND_RULE_REGISTERED} 과거 결과를 보고 찾아 등록 — 그 이후 기준일로만 판단)"
     ),
+    "D-M D 시장 균형 5+5": (
+        "수급 상위 30개 중 코스피·코스닥 각각 ROE 상위 5개씩 — 한 시장이 5개 미만이면 빈자리 안 채움 "
+        "(D가 코스닥 73%로 쏠리고 코스닥 종목의 큰 손실이 잦아 사용자 제안, 2026-09-25 등록 — 그 이후 기준일로만 판단)"
+    ),
     "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": (
         f"D의 10종목 중 {TREND_DAYS}일 이동평균 아래 종목만 빼고 나머지만 보유 — 대체 종목 없음 "
         f"(사용자 제안, {TREND_RULE_REGISTERED} 등록 — 그 이후 기준일로만 판단)"
@@ -70,7 +74,7 @@ RULES = {
 # Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
 PREREGISTERED = (
     "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
-    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)",
+    "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)", "D-M D 시장 균형 5+5",
 )
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
@@ -165,6 +169,10 @@ def _picks(
         "D-R D에서 최근 급등 제외": roe_top_without(spiked),
         "D-CR D에서 경기민감·최근 급등 모두 제외": roe_top_without(cyclical | spiked),
         "D-T D에서 120일선 아래 제외": roe_top_without(falling),
+        "D-M D 시장 균형 5+5": [
+            code for name in ("KOSPI", "KOSDAQ")
+            for code in pool.loc[pool["종목코드"].map(market_of) == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
+        ],
         "D-T0 D에서 120일선 아래만 빼기(빈자리 안 채움)": [
             code for code in pool.nlargest(PICK_COUNT, "ROE(%)")["종목코드"] if not downtrend.get(code, False)
         ],

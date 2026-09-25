@@ -46,6 +46,9 @@ def break_days(history: dict) -> list[date]:
     ]
 
 
+MARKET_NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스"}
+
+
 def period_label(months: int | None, start: date | None = None) -> str:
     """How the price period is named in columns and the record: 3개월, or a typed start day."""
     return f"{start:%Y%m%d}부터" if start else f"{months}개월"
@@ -111,6 +114,7 @@ def _analyze_one(
     return {
         "종목명": name,
         "종목코드": code,
+        "시장": stock.get("market", ""),
         "스마트머니우위(원)": smart_money,
         "시가총액(원)": market_cap,
         "투입률(%)": rate,
@@ -148,7 +152,10 @@ def analyze_prices(
         code = item.get("종목코드") or item.get("code")
         market_cap = item.get("mrktTotAmt") or item.get("market_cap_krw")
         if name and code and market_cap is not None:
-            by_name[str(name)] = {"code": str(code), "market_cap": market_cap, "shares": item.get("lstgStCnt")}
+            by_name[str(name)] = {
+                "code": str(code), "market_cap": market_cap, "shares": item.get("lstgStCnt"),
+                "market": MARKET_NAMES.get(str(item.get("mrktCtg") or ""), str(item.get("mrktCtg") or "")),
+            }
 
     # KRX files carry no dates, so the supply period is inferred from the rule the user follows:
     # download exactly the price period, ending on the analysis day. Listed first so it is seen.
