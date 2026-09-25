@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months
+from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months, break_days
 
 HISTORY_COLUMNS = [
     "기준일", "기록시각", "그룹", "순위", "종목코드", "종목명", "기준가(원)",
@@ -50,7 +50,7 @@ def _closes(code: str) -> tuple[list[tuple[date, float]], list[date]]:
         for row in history.get("rows", [])
         if (when := _day(row[day_at])) and row[close_at] not in (None, "")
     )
-    return closes, [when for day in history.get("breaks") or [] if (when := _day(day))]
+    return closes, break_days(history)
 
 
 def _peak(closes: list[tuple[date, float]], breaks: list[date], start: date | None, base: float):

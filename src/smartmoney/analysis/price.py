@@ -38,6 +38,14 @@ def _parse_day(value: object) -> date:
     return datetime.fromisoformat(text).date()
 
 
+def break_days(history: dict) -> list[date]:
+    """Split/merger days from a history file; each entry is {"date": "YYYYMMDD", ...}."""
+    return [
+        _parse_day(entry.get("date") if isinstance(entry, dict) else entry)
+        for entry in history.get("breaks") or []
+    ]
+
+
 def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of: date | None = None) -> dict:
     code = str(stock["code"]).zfill(6)
     market_cap = float(stock["market_cap"])
@@ -57,8 +65,7 @@ def _analyze_one(name: str, smart_money: float, stock: dict, months: int, as_of:
         # Past-date run: only prices known on 기준일. Share counts before that day are not
         # published, so market cap = that day's close × today's listed shares; a split or merger
         # after 기준일 (a "break") would make that wrong, so such stocks are left out.
-        breaks = [_parse_day(day) for day in history.get("breaks") or []]
-        if any(day > as_of for day in breaks):
+        if any(day > as_of for day in break_days(history)):
             raise ValueError("기준일 이후 액면분할·병합 등이 있어 과거 시가총액을 계산할 수 없습니다.")
         rows = [row for row in rows if _parse_day(row[date_index]) <= as_of]
         if not rows:
