@@ -30,6 +30,11 @@ OUTPUT = Path("output")
 # Thresholds fixed before replaying; these are post-hoc diagnostics, not preregistered rules.
 RUNUP_DAYS = 20  # trading days before 기준일
 RUNUP_LIMIT = 20.0  # %, rise over RUNUP_DAYS above which a stock counts as just spiked
+# Found 2026-09-25 by looking back over 16 기준일: candidates below their 120-day average (a half-year
+# downtrend) trailed the rest by ~15%p over 6 months. Registered then, so only 기준일 after 2026-09-25
+# can confirm it; the earlier dates are where it was found.
+TREND_DAYS = 120
+TREND_RULE_REGISTERED = "2026-09-25"
 
 RULES = {
     "A 수급만 상위 10": "시총 1,000억 이상 수급 후보를 수급가격점수 순으로 10개 (재무 무관)",
@@ -52,10 +57,16 @@ RULES = {
     "D-C D에서 경기민감 업종 제외": "수급 상위 30개에서 경기민감 업종(조선·철강·건설 등, 버핏 게이트와 같은 목록)을 빼고 ROE 상위 10 (사후 진단)",
     "D-R D에서 최근 급등 제외": f"수급 상위 30개에서 기준일 전 {RUNUP_DAYS}거래일 {RUNUP_LIMIT:g}% 넘게 오른 종목을 빼고 ROE 상위 10 (사후 진단)",
     "D-CR D에서 경기민감·최근 급등 모두 제외": "D-C와 D-R 조건을 함께 적용 (사후 진단)",
+    "D-T D에서 120일선 아래 제외": (
+        f"수급 상위 30개에서 기준일 종가가 {TREND_DAYS}일 이동평균 아래(장기 하락 추세)인 종목을 빼고 ROE 상위 10 "
+        f"({TREND_RULE_REGISTERED} 과거 결과를 보고 찾아 등록 — 그 이후 기준일로만 판단)"
+    ),
     "전체 후보 (기준선)": "시총 1,000억 이상 수급 후보 전부",
 }
 # Fixed before looking at any hold-out date (2025 and every future 기준일): only these are judged there.
-PREREGISTERED = ("A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)")
+PREREGISTERED = (
+    "A 수급만 상위 10", "D 수급 상위 30 중 ROE 상위 10", "E 지금 방식 (본질 통과)", "D-T D에서 120일선 아래 제외",
+)
 COST = 0.5  # %, round-trip commission, tax and slippage assumed for small caps
 PER_MARKET = 5  # picks per market for the balanced rules
 
@@ -97,6 +108,7 @@ def _above_average(rows: list[tuple[date, float]], day: date, length: int) -> bo
 def _picks(
     frame: pd.DataFrame, gated: set[str], regime: dict[str, bool | None], market_of: dict[str, str],
     runup: dict[str, float | None],
+    downtrend: dict[str, bool],
 ) -> dict[str, list[str]]:
     has_statements = frame["재무제표 기준"].fillna("") != ""
     losing = frame["순이익(TTM, 억원)"].fillna(0) <= 0
@@ -115,6 +127,7 @@ def _picks(
 
     cyclical = frame["업종코드"].fillna("").map(lambda code: cyclical_industry(str(code)) is not None)
     spiked = frame["종목코드"].map(lambda code: (runup.get(code) or 0) > RUNUP_LIMIT)
+    falling = frame["종목코드"].map(lambda code: downtrend.get(code, False))
 
     def roe_top_without(mask: pd.Series) -> list[str]:
         kept = frame.head(ROE_POOL).loc[~mask.head(ROE_POOL)].dropna(subset=["ROE(%)"])
@@ -146,6 +159,7 @@ def _picks(
         "D-C D에서 경기민감 업종 제외": roe_top_without(cyclical),
         "D-R D에서 최근 급등 제외": roe_top_without(spiked),
         "D-CR D에서 경기민감·최근 급등 모두 제외": roe_top_without(cyclical | spiked),
+        "D-T D에서 120일선 아래 제외": roe_top_without(falling),
         "전체 후보 (기준선)": frame["종목코드"].tolist(),
     }
 
@@ -180,12 +194,14 @@ def compare() -> Path:
         caps = dict(zip(frame["종목코드"], frame["시가총액(원)"]))
         # Size terciles of this day's candidates, for a same-market, same-size benchmark.
         edges = frame["시가총액(원)"].quantile([1 / 3, 2 / 3]).tolist()
-        runup = {}
+        runup, downtrend = {}, {}
         for code in frame["종목코드"].head(ROE_POOL):
             past = [close for when, close in series.get(code, ([], []))[0] if when <= day]
+            # Too short a history to have a 120-day average counts as no downtrend.
+            downtrend[code] = len(past) >= TREND_DAYS and past[-1] < sum(past[-TREND_DAYS:]) / TREND_DAYS
             # A split inside the window would fake a move; those stocks were already dropped for past days.
             runup[code] = (past[-1] / past[-1 - RUNUP_DAYS] - 1) * 100 if len(past) > RUNUP_DAYS else None
-        for rule, picked in _picks(frame, gated, regime, market_of, runup).items():
+        for rule, picked in _picks(frame, gated, regime, market_of, runup, downtrend).items():
             for code in picked:
                 closes, breaks = series.get(code, ([], []))
                 base = _last_close(closes, day)
@@ -293,7 +309,8 @@ def compare() -> Path:
                 "기준일 종가 대비 1·3·6·12개월 뒤 종가 (기간이 다 지나야 계산, 기간 안 액면분할이면 제외)",
                 "시장 대비 = 코스피·코스닥 지수. 동일가중 대비 = 같은 날 같은 시장 수급 후보 전체 평균. "
                 "시총유사 대비 = 같은 시장·같은 시총 3분위 후보 평균. 시장중립 = 코스피·코스닥 동일가중 대비를 반씩",
-                f"{', '.join(PREREGISTERED)} — 2025년·앞으로의 기준일은 이 셋만으로 판단 (결과를 보고 규칙을 고르지 않기 위함)",
+                f"{', '.join(PREREGISTERED[:3])} — 2025년·앞으로의 기준일은 이 셋만으로 판단 (결과를 보고 규칙을 고르지 않기 위함). "
+                f"{PREREGISTERED[3]}는 {TREND_RULE_REGISTERED} 추가 등록 — 그 이후 기준일로만 판단",
                 "기준일이 적고 기간이 겹침(3개월 창이 1개월씩 밀려 실질 독립 표본은 더 적음). 이후 상장폐지·이름 변경 종목은 빠짐(생존 편향)",
             ],
         }).to_excel(writer, "설명", index=False)
