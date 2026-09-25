@@ -71,6 +71,10 @@ RULES = {
         "수급 상위 30개 중 버핏 게이트 통과(해자: 5년 흑자·오너어닝·비경기민감 + 선택 2개) 이고 상승여력 > 0(내재가치보다 쌈)인 "
         "종목만 ROE 순 최대 10개, 빈자리 안 채움 — 사용자 원칙 '사는 이유는 수급·ROE, 버티는 이유는 해자·저평가' (2026-09-25 등록)"
     ),
+    "D-V전체 해자+저평가 먼저, 수급순 10": "외부 검토 제안: 시총 1,000억 이상 전 후보에 해자+저평가를 먼저 걸고 수급가격점수 순 10개 (진단)",
+    "D-V근접 상위30 중 해자+상승여력>-20%": "외부 검토 제안: D-V의 저평가 조건을 상승여력 > -20%로 완화 (진단)",
+    "D-V상승여력순 D-V를 상승여력 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 상승여력 순 (진단)",
+    "D-V수급순 D-V를 수급가격점수 순으로": "외부 검토 제안: D-V 최종 정렬을 ROE 대신 수급가격점수 순 (진단)",
     "D-Q 수급 상위 30 중 해자만": "D-V에서 저평가 조건을 뺌(버핏 게이트만) — 내재가치 모델이 성장주에 가혹한지 확인 (2026-09-25 등록)",
     "D-X 발견 5가지 모두 적용": (
         "흑자(ROE>0)·120일선 위 종목만 → 주가 감점 없이 투입률 순 상위 30 → 코스피·코스닥 각각 ROE 상위 5 "
@@ -172,13 +176,16 @@ def _picks(
             for code in chosen.loc[place == name].nlargest(PER_MARKET, "ROE(%)")["종목코드"]
         ]
 
-    def moat_top(cheap: bool) -> list[str]:
+    def moat_top(cheap: bool, floor: float = 0.0, pool_size: int | None = ROE_POOL, order: str = "ROE(%)") -> list[str]:
         # Same gate as the program's 본질 통과 sheet: "버핏 상승여력…" means every Buffett check passed.
-        top30 = frame.head(ROE_POOL)
+        top30 = frame.head(pool_size) if pool_size else frame
         keep = top30["가치점수 근거"].fillna("").str.startswith("버핏 상승여력")
         if cheap:
-            keep &= top30["상승여력(%)"] > 0
-        return top30.loc[keep].dropna(subset=["ROE(%)"]).nlargest(PICK_COUNT, "ROE(%)")["종목코드"].tolist()
+            keep &= top30["상승여력(%)"] > floor
+        chosen = top30.loc[keep].dropna(subset=["ROE(%)"])
+        if order == "수급":  # frame is already in supply-score order
+            return chosen["종목코드"].head(PICK_COUNT).tolist()
+        return chosen.nlargest(PICK_COUNT, order)["종목코드"].tolist()
 
     def roe_top_without(mask: pd.Series) -> list[str]:
         kept = frame.head(ROE_POOL).loc[~mask.head(ROE_POOL)].dropna(subset=["ROE(%)"])
@@ -223,6 +230,10 @@ def _picks(
         ),
         "D-V 수급 상위 30 중 해자+저평가만": moat_top(cheap=True),
         "D-Q 수급 상위 30 중 해자만": moat_top(cheap=False),
+        "D-V전체 해자+저평가 먼저, 수급순 10": moat_top(cheap=True, pool_size=None, order="수급"),
+        "D-V근접 상위30 중 해자+상승여력>-20%": moat_top(cheap=True, floor=-20.0),
+        "D-V상승여력순 D-V를 상승여력 순으로": moat_top(cheap=True, order="상승여력(%)"),
+        "D-V수급순 D-V를 수급가격점수 순으로": moat_top(cheap=True, order="수급"),
         "D-X 발견 5가지 모두 적용": combo(),
         "D-X−흑자": combo(profitable=False),
         "D-X−120일선": combo(trend=False),
