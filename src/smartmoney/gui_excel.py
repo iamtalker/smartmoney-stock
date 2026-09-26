@@ -1881,9 +1881,19 @@ class App:
             self.events.put(("error", str(exc)))
 
     def poll(self) -> None:
+        # Progress arrives thousands of times a run; drawing each one made the window stutter, so a
+        # tick shows only the latest progress and handles every other event in order.
+        pending: list[tuple] = []
         try:
-            while True:
-                event = self.events.get_nowait()
+            while len(pending) < 5000:
+                pending.append(self.events.get_nowait())
+        except queue.Empty:
+            pass
+        progress_kinds = ("progress", "dart_progress", "kis_progress", "status")
+        last_progress = max((i for i, e in enumerate(pending) if e[0] in progress_kinds), default=-1)
+        pending = [e for i, e in enumerate(pending) if e[0] not in progress_kinds or i == last_progress]
+        try:
+            for event in pending:
                 kind = event[0]
                 if kind == "status":
                     self.status.set(event[1])
@@ -1915,9 +1925,8 @@ class App:
                     title, message = (event[1], event[2]) if kind == "fail" else ("추천 오류", event[1])
                     self.status.set(title)
                     messagebox.showerror(title, message)
-        except queue.Empty:
-            pass
-        self.root.after(100, self.poll)
+        finally:
+            self.root.after(150, self.poll)
 
     def _show_picks(self, output: Path, skipped: str, warnings: list[str]) -> None:
         """The chosen strategy's picks from the result workbook, then open it."""
