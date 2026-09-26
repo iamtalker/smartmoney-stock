@@ -1358,14 +1358,12 @@ class App:
         ttk.Entry(kis_box, textvariable=self.kis_key, show="*", width=30).grid(row=0, column=1, sticky="ew", padx=6)
         ttk.Label(kis_box, text="App Secret").grid(row=0, column=2, sticky="w")
         ttk.Entry(kis_box, textvariable=self.kis_secret, show="*", width=30).grid(row=0, column=3, sticky="ew", padx=6)
-        self.kis_button = ttk.Button(kis_box, text="수급만 미리 받기", command=self.fetch_kis)
-        self.kis_button.grid(row=0, column=4, padx=(6, 0))
         ttk.Label(
             kis_box,
             text="키를 한 번 넣어 두면 '분석 실행' 때 새 날짜만 알아서 받아 쌓고, 시작일~기준일이 다 쌓였으면 그 자료로 분석합니다(모자라면 위 KRX 파일로). "
                  "한 번에 최근 한 달 정도만 받을 수 있어 2~3주에 한 번 이상 실행해야 빈 날이 없습니다. 키는 이 Windows 계정에 암호화해 저장.",
             wraplength=660,
-        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
         kis_box.columnconfigure(1, weight=1)
         kis_box.columnconfigure(3, weight=1)
 
@@ -1700,42 +1698,6 @@ class App:
         except Exception as exc:
             self.events.put(("error", str(exc)))
 
-    def fetch_kis(self) -> None:
-        key, secret = self.kis_key.get().strip(), self.kis_secret.get().strip()
-        if not key or not secret:
-            messagebox.showerror("한국투자 키", "App Key와 App Secret을 입력하세요 (KIS Developers에서 발급).")
-            return
-        end = parse_day(self.as_of.get()) if self.as_of.get().strip() else datetime.now().date() - timedelta(days=1)
-        if end is None:
-            messagebox.showerror("기준일 오류", "분석 기준일은 20260825처럼 8자리로 입력하거나 비워두세요.")
-            return
-        if self.period.get() == CUSTOM_PERIOD:
-            start = parse_day(self.start.get())
-            if start is None:
-                messagebox.showerror("시작일 오류", "커스텀 기간은 시작일을 8자리로 입력하세요.")
-                return
-        else:
-            start = _subtract_months(end, int(self.period.get().removesuffix("개월")))
-        kis.save_keys(key, secret)
-        self.kis_button.configure(state="disabled")
-        self.status.set("한국투자에서 수급을 받는 중...")
-        threading.Thread(target=self._fetch_kis, args=(key, secret, start, end), daemon=True).start()
-
-    def _fetch_kis(self, key: str, secret: str, start, end) -> None:
-        try:
-            stocks, latest = kis_stocks_and_day()
-            errors = kis.collect(
-                stocks, key, secret,
-                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
-                last_day=latest,
-            )
-            folder = Path.cwd() / "output" / "kis" / "파일" / f"{start:%Y%m%d}~{end:%Y%m%d}"
-            report = kis.write_krx_files(stocks, start, end, folder)
-            first, last = kis.coverage()
-            self.events.put(("kis_done", folder, report, first, last, errors))
-        except Exception as exc:
-            self.events.put(("kis_error", str(exc)))
-
     def poll(self) -> None:
         try:
             while True:
@@ -1770,29 +1732,6 @@ class App:
                     _, current, total, name = event
                     self.bar.configure(maximum=max(total, 1), value=current)
                     self.status.set(f"한국투자 수급 {current:,}/{total:,} — {name}")
-                elif event[0] == "kis_done":
-                    _, folder, report, first, last, errors = event
-                    self.kis_button.configure(state="normal")
-                    for category in CATEGORIES:
-                        self.paths[category].set(str(folder / f"{category}.xlsx"))
-                    short = report["시작일 못 미친 종목"]
-                    message = (
-                        f"{report['종목수']:,}개 종목의 수급 파일을 만들어 위 파일 칸에 넣었습니다.\n"
-                        f"쌓인 자료: {first} ~ {last} (종목 대부분 기준), 조회 실패 {len(errors)}건\n폴더: {folder}"
-                    )
-                    self.status.set("한국투자 수급 파일 준비 완료")
-                    if short:
-                        messagebox.showwarning(
-                            "수급 기간 부족",
-                            message + f"\n\n⚠️ {short:,}개 종목은 쌓인 자료가 시작일까지 닿지 않아 기간 합계가 짧습니다. "
-                            "매일 받아 쌓으면 채워집니다 — 그 전에는 분석 결과를 판단에 쓰지 마세요.",
-                        )
-                    else:
-                        messagebox.showinfo("한국투자 수급", message)
-                elif event[0] == "kis_error":
-                    self.kis_button.configure(state="normal")
-                    self.status.set("한국투자 수급 받기 실패")
-                    messagebox.showerror("한국투자 수급 오류", event[1])
                 elif event[0] == "error":
                     self.run_button.configure(state="normal")
                     self.status.set("처리 중 오류가 발생했습니다.")
