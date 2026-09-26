@@ -23,6 +23,7 @@ from .valuation import (
     buffett_assessment,
     financial_fair_value,
     is_financial,
+    long_assessment,
     operating_growth,
     value_label,
     value_score,
@@ -961,6 +962,21 @@ def fetch_per_batch(
                     except _NoStatement:
                         pass
                     years.update(_annual_series(statements["annual"], annual_year))
+                # Rule v3: up to ten years from two more, older annual reports. Kept apart so the
+                # five-year view (and the rules frozen on it) sees exactly the years it always did.
+                long_years = dict(years)
+                if years:
+                    for back in (5, 8):
+                        try:
+                            older = _fetch_statement_rows(
+                                api_key.strip(), corp["corp_code"], annual_year - back, "11011", fs_div
+                            )
+                            long_years.update({
+                                year: values for year, values in _annual_series(older, annual_year - back).items()
+                                if year not in long_years
+                            })
+                        except _NoStatement:
+                            pass
                 liabilities = _balance_item(latest, "ifrs-full_Liabilities", "부채총계")
                 debt = _number(liabilities.get("thstrm_amount")) if liabilities else None
                 total_equity = _balance_item(latest, "ifrs-full_Equity", "자본총계")
@@ -979,6 +995,14 @@ def fetch_per_batch(
                 )
                 flags = {key: buffett.pop(key) for key in [key for key in buffett if key.startswith("_")]}
                 row.update(buffett)
+                row.update(long_assessment(
+                    long_years,
+                    industry_code=industry,
+                    debt_ratio=debt / equity_now * 100 if debt is not None and equity_now and equity_now > 0 else None,
+                    parent_share=parent_share,
+                    market_cap=market_cap,
+                    net_cash=_net_cash(latest),
+                ))
             except Exception as exc:
                 note(str(exc))
 

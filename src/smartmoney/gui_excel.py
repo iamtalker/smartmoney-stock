@@ -286,18 +286,46 @@ def frozen_value_margin(frame: pd.DataFrame) -> pd.Series:
     return frozen_appraisers(frame).min(axis=1, skipna=False)
 
 
-def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply_top: set[str]) -> pd.DataFrame:
+def v3_appraisers(frame: pd.DataFrame) -> pd.DataFrame:
+    """Rule v3's two appraisers (%): each on the worse of the latest year and the ten-year average."""
+    pbr = pd.to_numeric(frame["PBR(배)"], errors="coerce").where(lambda value: value > 0)
+    roe = pd.concat([
+        pd.to_numeric(frame["최근 ROE(연간, %)"], errors="coerce"),
+        pd.to_numeric(frame["10년 평균 ROE(%)"], errors="coerce"),
+    ], axis=1).min(axis=1, skipna=False)
+    rate, keep = DISCOUNT_RATE / 100, FROZEN_RULES.rim_persistence
+    earnings = ((1 + (roe / 100 - rate) * keep / (1 + rate - keep)) / pbr - 1) * 100
+    cash = pd.to_numeric(frame["현금 감정사 v3(%)"], errors="coerce")
+    return pd.DataFrame({"현금 감정사(%)": cash, "이익 감정사(%)": earnings}, index=frame.index)
+
+
+RULE_VERSION = "v3"  # the main list's rules, frozen 2026-09-26 (v2 is kept as a comparison group)
+
+
+def fixed_catalyst_frame(
+    universe: pd.DataFrame, valuation: pd.DataFrame, supply_top: set[str], version: str = RULE_VERSION,
+) -> pd.DataFrame:
     """Every stock above the cap floor that passes the fixed point, with the catalysts attached to it.
 
     universe: price analysis of every stock in the KRX files (supply condition or not) with a
     `수급 조건` column; supply_top: codes of the frozen rules' top supply pool.
+    v3: the ten-year long-hold check (no industry excluded, no operating loss in ten years) and
+    appraisers on the worse of the latest year and the long average; v2: the five-year frozen check.
     """
     wide = universe.loc[universe["시가총액(원)"] >= MIN_MARKET_CAP]
     frame = wide.drop(columns=[c for c in VALUE_COLUMNS if c in wide]).merge(
         valuation[["종목코드", *VALUE_COLUMNS, "업종코드"]], on="종목코드", how="inner"
     )
-    fixed = long_hold_mask(frame, FROZEN_RULES)
-    frame = frame.join(frozen_appraisers(frame))
+    if version == "v2":
+        fixed = long_hold_mask(frame, FROZEN_RULES)
+        frame = frame.join(frozen_appraisers(frame))
+    else:
+        label = frame["가치 판단"].fillna("").astype(str)
+        fixed = (
+            frame["장기 통과"].astype("boolean").fillna(False).astype(bool)
+            & ~label.isin(["판단불가", "주의(일회성 의심)", "주의(데이터 확인)"])
+        )
+        frame = frame.join(v3_appraisers(frame))
     frame["저평가 여유(%)"] = frame[["현금 감정사(%)", "이익 감정사(%)"]].min(axis=1, skipna=False)
     # How cheap, in won: the price both appraisers agree on (the weaker one) is the target.
     close = frame["현재종가(원)"]
@@ -554,6 +582,16 @@ VALUE_COLUMNS = [
     "EPS_TTM(원)",
     "순이익(TTM, 억원)",
     "영업이익(TTM, 억원)",
+    # Rule v3 (2026-09-26): ten-year view
+    "장기 체크(10년)",
+    "장기 통과",
+    "장기 연수",
+    "오너어닝(10년 평균, 억원)",
+    "오너어닝(최근 1년, 억원)",
+    "10년 평균 ROE(%)",
+    "최근 ROE(연간, %)",
+    "10년 평균 영업이익률(%)",
+    "현금 감정사 v3(%)",
 ]
 LOOKUP_COLUMNS = ["현재가 기준일", "EPS 기준", "사업연도", "보고서코드", "재무제표 기준", "업종코드", "상태"]
 NUMBER_FORMATS = {
@@ -596,6 +634,12 @@ NUMBER_FORMATS = {
     "순이익(TTM, 억원)": "#,##0",
     "영업이익(TTM, 억원)": "#,##0",
     "1년 변동률(%)": "0.0",
+    "오너어닝(10년 평균, 억원)": "#,##0",
+    "오너어닝(최근 1년, 억원)": "#,##0",
+    "10년 평균 ROE(%)": "0.0",
+    "최근 ROE(연간, %)": "0.0",
+    "10년 평균 영업이익률(%)": "0.0",
+    "현금 감정사 v3(%)": "0.0",
     "목표주가(원)": "#,##0",
     "52주 고가 대비(%)": "0.0",
 }
@@ -914,17 +958,18 @@ def write_analysis_report(
             main_picks["종목명"].tolist(),
             rules,
         )
-        fixed_frame = None
+        fixed_frame = fixed_v2 = None
         if universe is not None:
             frozen_top = set(eligible_scores(scores).head(FROZEN_RULES.pool)["종목코드"])
             fixed_frame = fixed_catalyst_frame(universe, valuation, frozen_top)
+            fixed_v2 = fixed_catalyst_frame(universe, valuation, frozen_top, version="v2")
         fixed_sheets = _fixed_sheets(fixed_frame, change) if fixed_frame is not None else {}
         if fixed_frame is not None:
             metadata = {
                 **metadata,
                 "고정+촉매 추천 시트": (
                     "2026-09-26 사용자 인식 전환(혼돈·고정·촉매)으로 추가한 목록. 수급 조건과 상관없이 KRX 파일의 모든 종목 중 "
-                    f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상에서 고정(동결 장기보유 조건 + 두 감정사 모두 +)을 통과한 종목만. "
+                    f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상에서 고정(규칙 v3: 10년 장기보유 조건[업종 제외 없음, 10년 영업적자 0년(최소 7년 자료), 오너어닝 80% 연도 +, ROE 10%·부채 100% 미만·10년 평균 영업이익률 7% 중 2개, 주의 신호 없음] + 두 감정사 모두 + [각각 최근 1년과 10년 평균 중 낮은 이익으로 평가])을 통과한 종목만. "
                     "촉매는 필수가 아니라 가산점: " + " / ".join(f"{name}({group}) = {desc}" for name, (group, desc) in CATALYSTS.items())
                     + ". 가중치: 수급 상위 = 5점(제1촉매, 나머지를 다 합친 것보다 큼), 수급 = 2점, 추세·완전 정배열 = 1점씩(2026-09-26 사용자 결정)"
                     + f". 촉매 점수 높은 순, 같으면 ROE 순으로 최대 {FROZEN_RULES.max_picks}개. 동결 규칙(장기보유+저평가 추천)은 그대로 따로 기록"
@@ -959,7 +1004,7 @@ def write_analysis_report(
                 elif as_of:
                     record_picks(
                         history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
-                        dx_picks, main_picks, fixed_all=fixed_frame,
+                        dx_picks, main_picks, fixed_all=fixed_frame, fixed_v2=fixed_v2,
                     )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
@@ -1033,7 +1078,9 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "오늘의 주 추천", ", ".join(picks) if picks else "없음 — 조건을 만족하는 종목이 없어 사지 않고 기다리는 달"),
         ("뼈대", "", ""),
         ("", "혼돈·고정·촉매", "체에 쌀을 담아 흔들면(혼돈) 돌은 남고 쌀은 빠진다(고정). 더 빨리 흔들면 더 빨리 갈린다(촉매). 흔들림은 늘 있다 — 주가는 늘 움직인다"),
-        ("", "고정 = 필수", "내재가치(재무): 장기보유 조건 + 두 감정사 모두 +. 이것만 통과 여부를 가른다"),
+        ("", "고정 = 필수", "내재가치(재무): 10년 장기보유 조건 + 두 감정사 모두 +. 이것만 통과 여부를 가른다(규칙 v3)"),
+        ("", "장기보유 조건(v3)", "업종으로는 빼지 않고(버핏처럼) 사이클을 견뎠는지 본다: 10년(자료 최소 7년) 동안 영업적자 0년, 오너어닝이 80% 연도 이상 플러스, ROE 10%·부채비율 100% 미만·10년 평균 영업이익률 7% 중 2개, 재무 주의 신호 없음"),
+        ("", "저평가(v3)", "두 감정사가 모두 플러스. 각 감정사는 최근 1년과 10년 평균 중 낮은 이익(현금: 오너어닝, 이익: ROE)으로 가치를 매김 — 이익이 줄면 추세 규칙 없이도 저절로 비싸져 빠짐"),
         ("", "촉매 = 가산점", "제값을 찾는 속도를 높일 수 있는 것. 필수가 아니고, 고정을 통과한 종목 안에서 순서만 바꾼다. 노력(수급: 큰돈이 사는 중) / 상황(차트: 추세가 위쪽) / 실적(영업이익 증가)"),
         ("", "고친 점(2026-09-26)", "예전에는 수급을 두 번째 고정점으로 보고 첫 관문(필수)으로 썼음. 수급은 바뀔 수 있어 고정이 아니라 촉매 — 동결 규칙은 비교를 위해 그대로 따로 기록"),
         ("적용 조건", "", ""),
@@ -1057,7 +1104,7 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         }[rules.value_mode]),
         ("", "⑥ 주 추천", f"{len(picks)}종목 — {rules.sort_by} 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
-        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~9: 수급 상위 30 5점·수급 2점·추세 1점·완전 정배열 1점) 높은 순, 같으면 ROE 순으로 최대 10개. 주 추천(규칙 v2, 2026-09-26 동결) — 이후 기준일로 판단"),
+        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~9: 수급 상위 30 5점·수급 2점·추세 1점·완전 정배열 1점) 높은 순, 같으면 ROE 순으로 최대 10개. 주 추천(규칙 v3, 2026-09-26 동결) — 이후 기준일로 판단. v2(5년·경기민감 제외·영업이익 2년 감소 탈락)는 성과 기록 '비교군: 고정+촉매 v2'로만"),
         ("", "고정 통과 전체", "고정을 통과한 모든 종목과 붙은 촉매. 촉매 없는 종목도 있음(느리지만 싼 좋은 회사)"),
         ("", "장기보유+저평가 추천", "비교용 동결 규칙(D-V2, 2026-09-25). 위 ①~⑥을 모두 통과한 종목 — 수급을 필수로 쓰는 옛 틀, 비교를 위해 계속 기록"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),

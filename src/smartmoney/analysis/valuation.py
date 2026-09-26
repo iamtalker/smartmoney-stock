@@ -336,6 +336,113 @@ def buffett_assessment(
     return result
 
 
+# Rule v3 (user decisions 2026-09-26): no industry is excluded; a business must instead come through
+# a whole cycle — ten years (at least seven on file) without an operating loss — and it is valued on
+# the lower of its latest year and its long average, so a business in decline prices itself out
+# instead of being dropped by a trend rule.
+LONG_YEARS = 10
+LONG_MIN_YEARS = 7
+LONG_SHARE = 0.8  # share of the years owner earnings / ROE must hold, as 4 of 5 did before
+
+
+def long_assessment(
+    years: dict[int, dict[str, float | None]],
+    *,
+    industry_code: str,
+    debt_ratio: float | None,
+    parent_share: float,
+    market_cap: float | None,
+    net_cash: float | None = None,
+) -> dict:
+    """The rule-v3 long-hold check over up to ten fiscal years, and its cash appraiser.
+
+    The earnings appraiser needs PBR and is computed with the other appraisers in gui_excel.
+    """
+    result: dict = {
+        "장기 체크(10년)": "",
+        "장기 통과": False,
+        "장기 연수": None,
+        "오너어닝(10년 평균, 억원)": None,
+        "오너어닝(최근 1년, 억원)": None,
+        "10년 평균 ROE(%)": None,
+        "최근 ROE(연간, %)": None,
+        "10년 평균 영업이익률(%)": None,
+        "현금 감정사 v3(%)": None,
+    }
+    if is_financial(industry_code):
+        result["장기 체크(10년)"] = "적용불가(금융업)"
+        return result
+    long_years = sorted(years, reverse=True)[:LONG_YEARS]
+    data = [years[year] for year in long_years]
+    result["장기 연수"] = len(data)
+    if len(data) < LONG_MIN_YEARS:
+        result["장기 체크(10년)"] = f"탈락: 연간 자료 {len(data)}년(최소 {LONG_MIN_YEARS}년)"
+        return result
+    needed = -(-len(data) * LONG_SHARE // 1)  # ceil: 8 of 10, 6 of 7
+
+    roes = [y["net_income"] / y["equity"] * 100 for y in data if y.get("net_income") is not None and y.get("equity")]
+    operating = [y.get("operating_income") for y in data]
+    margins = [y["operating_income"] / y["revenue"] * 100 for y in data if y.get("operating_income") is not None and y.get("revenue")]
+    ratios = [y["ppe"] / y["revenue"] for y in data if y.get("ppe") is not None and y.get("revenue")]
+    ppe_to_sales = sum(ratios) / len(ratios) if ratios else None
+    yearly: dict[int, float] = {}
+    for year in long_years:
+        value = owner_earnings(years, year, ppe_to_sales)
+        income = years[year].get("net_income")
+        # The same cap as the five-year view: a cash spike counts at most 1.5× that year's profit.
+        if value is not None and income and income > 0 and value > income * OWNER_EARNINGS_CAP:
+            value = income * OWNER_EARNINGS_CAP
+        if value is not None:
+            yearly[year] = value
+    if roes:
+        result["10년 평균 ROE(%)"] = sum(roes) / len(roes)
+    latest = data[0]
+    if latest.get("net_income") is not None and latest.get("equity"):
+        result["최근 ROE(연간, %)"] = latest["net_income"] / latest["equity"] * 100
+    if margins:
+        result["10년 평균 영업이익률(%)"] = sum(margins) / len(margins)
+
+    checks = {
+        "영업흑자": None not in operating and all(value > 0 for value in operating),
+        "현금": len(yearly) == len(data) and sum(value > 0 for value in yearly.values()) >= needed,
+        "ROE": len(roes) == len(data) and sum(roe >= CHECK_ROE for roe in roes) >= needed,
+        "저부채": debt_ratio is not None and debt_ratio < CHECK_MAX_DEBT,
+        "마진": len(margins) == len(data) and sum(margins) / len(margins) >= CHECK_MARGIN,
+    }
+    passed = [name for name, ok in checks.items() if ok]
+    optional = sum(checks[name] for name in OPTIONAL_CHECKS)
+    failed = [name for name in ("영업흑자", "현금") if not checks[name]]
+    result["장기 통과"] = not failed and optional >= MIN_OPTIONAL_CHECKS
+    result["장기 체크(10년)"] = (
+        f"{'통과' if result['장기 통과'] else '탈락'} {len(data)}년 ({'·'.join(passed) or '없음'})"
+        + (f" — 필수 미달: {'·'.join(failed)}" if failed else "")
+        + (f" — 선택 {optional}개" if optional < MIN_OPTIONAL_CHECKS else "")
+    )
+
+    if len(yearly) >= LONG_MIN_YEARS:
+        average = sum(yearly.values()) / len(yearly)
+        recent = yearly.get(long_years[0])
+        incomes = [y["net_income"] for y in data if y.get("net_income") is not None]
+        raw = [owner_earnings(years, year, ppe_to_sales) for year in long_years]
+        raw = [value for value in raw if value is not None]
+        income_average = sum(incomes) / len(incomes) if incomes else None
+        if income_average and income_average > 0 and sum(raw) / len(raw) > income_average * OWNER_EARNINGS_CAP:
+            # Customer money in the cash flow (as in the five-year view): profit instead, and the
+            # cash on hand is not the company's own.
+            average, recent, net_cash = income_average, data[0].get("net_income"), None
+        result["오너어닝(10년 평균, 억원)"] = average / 1e8
+        result["오너어닝(최근 1년, 억원)"] = recent / 1e8 if recent is not None else None
+        # Value on the worse of the latest year and the long average (decline prices itself out).
+        base = min(average, recent) if recent is not None else average
+        if market_cap and base > 0:
+            value = base * parent_share * (1 + STRESS_GROWTH / 100) / (STRESS_DISCOUNT_RATE / 100 - STRESS_GROWTH / 100)
+            value += (net_cash or 0) * parent_share
+            result["현금 감정사 v3(%)"] = (value / market_cap - 1) * 100
+        elif market_cap:
+            result["현금 감정사 v3(%)"] = -100.0
+    return result
+
+
 def financial_fair_value(row: dict) -> dict:
     """Banks, insurers and brokers are valued on book value: fair PBR = ROE ÷ discount rate."""
     roe, pbr, close = row.get("ROE(%)"), row.get("PBR(배)"), row.get("현재종가(원)")

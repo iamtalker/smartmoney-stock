@@ -26,6 +26,7 @@ GROUP_DX = "D-X 참고"
 GROUP_MAIN = "장기보유+저평가 추천"
 GROUP_CUSTOM = "사용자 조건 추천"
 GROUP_FIXED = "고정+촉매 추천"
+GROUP_FIXED_V2 = "비교군: 고정+촉매 v2"  # the five-year rule frozen earlier on 2026-09-26
 GROUP_FIXED_ALL = "비교군: 고정 통과 전체"  # 최종점수 = 촉매 점수, to judge each catalyst later
 FIXED_PICKS = 10
 GROUP_DROPPED = "비교군: 본질 탈락"
@@ -139,6 +140,7 @@ def record_picks(
     main_picks: pd.DataFrame | None = None,
     only_main: str | None = None,
     fixed_all: pd.DataFrame | None = None,
+    fixed_v2: pd.DataFrame | None = None,
 ) -> None:
     """Append this run's picks (the 수급+ROE list and the gated list) and two comparison groups.
 
@@ -195,6 +197,7 @@ def record_picks(
         *([rows(fixed_all.head(FIXED_PICKS), GROUP_FIXED + period, "순위"),
            rows(fixed_all.assign(최종점수=fixed_all["촉매 점수"]), GROUP_FIXED_ALL + period, "순위")]
           if fixed_all is not None and len(fixed_all) else []),
+        *([rows(fixed_v2.head(FIXED_PICKS), GROUP_FIXED_V2 + period, "순위")] if fixed_v2 is not None and len(fixed_v2) else []),
         rows(picks, GROUP_PICKS + period, "최종순위"),
         rows(dropped, GROUP_DROPPED + period, "수급순위"),
         rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),
@@ -208,6 +211,7 @@ def record_picks(
         replaced |= {GROUP_MAIN + period} if main_picks is not None else set()
         replaced |= {GROUP_DX + period} if dx_picks is not None else set()
         replaced |= {GROUP_FIXED + period, GROUP_FIXED_ALL + period} if fixed_all is not None else set()
+        replaced |= {GROUP_FIXED_V2 + period} if fixed_v2 is not None else set()
         old = old.loc[~((old["기준일"] == as_of) & old["그룹"].isin(replaced))]
         new = pd.concat([old, new], ignore_index=True)
     new.to_csv(history_path, index=False, encoding="utf-8-sig")
