@@ -126,6 +126,32 @@ def _chart_table(daily: pd.DataFrame, end: date) -> pd.DataFrame:
     return out.tail(CHART_DAYS + 26).reset_index(drop=True)
 
 
+GROWTH_YEARS = 10  # 성장 감정사: high growth for this many years, then TERMINAL_GROWTH for good
+TERMINAL_GROWTH = 0.03
+
+
+def implied_growth(price_value: float, start_earnings: float, rate: float = 0.10) -> float | None:
+    """The yearly growth over GROWTH_YEARS that makes owner earnings starting at `start_earnings`
+    worth `price_value` at `rate`, fading to TERMINAL_GROWTH afterwards (reverse DCF)."""
+    if not price_value or not start_earnings or start_earnings <= 0 or price_value <= 0:
+        return None
+
+    def value(growth: float) -> float:
+        total, earnings = 0.0, start_earnings
+        for year in range(1, GROWTH_YEARS + 1):
+            earnings *= 1 + growth
+            total += earnings / (1 + rate) ** year
+        return total + earnings * (1 + TERMINAL_GROWTH) / (rate - TERMINAL_GROWTH) / (1 + rate) ** GROWTH_YEARS
+
+    low, high = -0.5, 3.0
+    if value(high) < price_value:
+        return None
+    for _ in range(100):
+        middle = (low + high) / 2
+        low, high = (middle, high) if value(middle) < price_value else (low, middle)
+    return middle
+
+
 def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path, list[str]]:
     """Write the 종목진단 workbook and return it with a few summary lines."""
     say = progress or (lambda message: None)
@@ -217,6 +243,32 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     annual_year = year - 1 if REPORT_CODES[report_name] != "11011" else year
     statements = _ten_years(api_key, code, annual_year, str(row.get("재무제표 기준") or ""))
     chart = _chart_table(daily, end)
+
+    # 성장 감정사 — reference only (user decision 2026-09-26): what growth today's price assumes, beside
+    # what the business actually did. It never changes 고정, the catalysts, the ranking or the sale.
+    cap = number("시가총액(원)")
+    net_cash = (number("순현금(억원)") or 0) * 1e8
+    price_value = cap - net_cash if cap else None
+    recent_oe = (number("오너어닝(최근 1년, 억원)") or 0) * 1e8
+    average_oe = (number("오너어닝(10년 평균, 억원)") or 0) * 1e8
+    need_recent, need_average = implied_growth(price_value, recent_oe), implied_growth(price_value, average_oe)
+    history = statements.dropna(subset=["오너어닝(억원)"]) if len(statements) else statements
+    past = None
+    if len(history) >= 3 and history["오너어닝(억원)"].iloc[0] > 0 and history["오너어닝(억원)"].iloc[-1] > 0:
+        span = int(history["사업연도"].iloc[-1] - history["사업연도"].iloc[0])
+        past = (history["오너어닝(억원)"].iloc[-1] / history["오너어닝(억원)"].iloc[0]) ** (1 / span) - 1 if span else None
+
+    def pct(value: float | None) -> str:
+        return "-" if value is None else f"연 {value * 100:.1f}%"
+
+    growth_rows = [
+        ("참고", "성장 감정사: 지금 가격이 전제하는 성장", f"앞으로 {GROWTH_YEARS}년 오너어닝 성장률, 이후 연 3%, 할인율 10%",
+         f"최근 1년 이익에서 출발하면 {pct(need_recent)} · 10년 평균에서 출발하면 {pct(need_average)}", "판정에 안 씀"),
+        ("참고", "과거 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
+         pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), "판정에 안 씀"),
+        ("참고", "읽는 법", "", "전제 성장률이 과거 실제보다 크게 높으면, 가격에 과거보다 더 좋은 미래가 이미 들어 있다는 뜻. "
+         "규칙 밖에서 산 종목을 점검할 때 쓰는 정보이며 v3 추천·매도 규칙은 바꾸지 않는다", ""),
+    ]
     summary = pd.DataFrame(
         [("결론", "", "", verdict, ""),
          ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
@@ -224,7 +276,8 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          ("기준", "목표주가(두 감정사 중 낮은 쪽)", "", f"{target:,.0f}원" if target else "-", ""),
          *checks,
          *[("촉매", item, f"{points}점", detail, "") for item, points, detail in catalysts],
-         ("촉매", "촉매 점수 합계", "0~8", f"{score}점", "")],
+         ("촉매", "촉매 점수 합계", "0~8", f"{score}점", ""),
+         *growth_rows],
         columns=["구분", "항목", "기준", "값", "판정"],
     )
     out = Path("output") / f"종목진단_{name}_{end:%Y%m%d}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
