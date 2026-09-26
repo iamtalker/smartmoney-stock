@@ -248,6 +248,92 @@ def growth_prices(days: list[str]) -> dict[tuple[str, str], float]:
     return prices
 
 
+def result_file(day: str) -> Path | None:
+    files = list(RESULT_DIR.glob(f"스마트머니_분석_*~{day.replace('-', '')}_실행*.xlsx"))
+    return max(files, key=lambda f: f.stat().st_mtime) if files else None
+
+
+def rescore_targets(frame: pd.DataFrame, price_cache: dict) -> pd.DataFrame:
+    """목표주가가 바뀐 추천의 도달일·일수·결과 수익률을 종가로 다시 셈(성과 추적과 같은 방식)."""
+    frame = frame.copy()
+    for index, row in frame.iterrows():
+        code, start = row["종목코드"], pd.Timestamp(row["기준일"])
+        if code not in price_cache:
+            price_cache[code] = _closes(code)
+        closes, _ = price_cache[code]
+        series = pd.Series({pd.Timestamp(d): c for d, c in closes}).sort_index().loc[start + timedelta(days=1):]
+        base, target = row["기준가(원)"], row["목표주가(원)"]
+        reached = series[series >= target] if pd.notna(target) and len(series) else series.iloc[0:0]
+        if len(reached):
+            frame.loc[index, ["목표 도달일", "도달까지 일수", "결과 수익률(%)"]] = [
+                reached.index[0].strftime("%Y-%m-%d"), (reached.index[0] - start).days, (reached.iloc[0] / base - 1) * 100]
+        else:
+            frame.loc[index, ["목표 도달일", "도달까지 일수"]] = [None, None]
+            frame.loc[index, "결과 수익률(%)"] = (series.iloc[-1] / base - 1) * 100 if len(series) else None
+    return frame
+
+
+def half_cash_group(detail: pd.DataFrame, price_cache: dict) -> tuple[pd.DataFrame, list[str]]:
+    """비교군 '순현금 50% 인정': 현금 감정사에서 순현금(+일 때만)을 절반만 셈 → 고정 통과·목표주가 다시.
+    지배주주 몫은 결과 파일에 없어 1로 근사. 순서는 v3와 같은 촉매 순서, 최대 10개."""
+    fixed = detail[detail["그룹"] == GROUPS["고정 통과 전체"]]
+    kept, dropped = [], []
+    for day, rows in fixed.groupby("기준일"):
+        path = result_file(day)
+        if path is None:
+            continue
+        sheet = pd.read_excel(path, sheet_name="고정 통과 전체", header=1, dtype={"종목코드": str})
+        sheet["종목코드"] = sheet["종목코드"].str.zfill(6)
+        sheet = sheet.set_index("종목코드")
+        for _, row in rows.sort_values("순위").iterrows():
+            info = sheet.loc[row["종목코드"]] if row["종목코드"] in sheet.index else None
+            if info is None:
+                continue
+            net = info.get("순현금(억원)")
+            cut = 0.5 * net * 1e8 / info["시가총액(원)"] * 100 if pd.notna(net) and net > 0 else 0.0
+            cash = info["현금 감정사(%)"] - cut
+            if cash <= 0:
+                dropped.append(f"{day} {row['종목명']}")
+                continue
+            new = row.copy()
+            close = info["현재종가(원)"]
+            new["목표주가(원)"] = min(close * (1 + cash / 100), info["이익 적정주가(원)"])
+            kept.append(new)
+    frame = pd.DataFrame(kept)
+    if frame.empty:
+        return frame, dropped
+    frame = frame.groupby("기준일", group_keys=False).head(10)
+    return rescore_targets(frame, price_cache), dropped
+
+
+def stages(days: list[str], detail: pd.DataFrame) -> pd.DataFrame:
+    """기준일별 단계별 후보 수와 업종 쏠림(v3 추천 안에서 가장 많은 업종의 비율)."""
+    rows = []
+    v3 = detail[detail["그룹"] == GROUPS["v3 고정+촉매"]]
+    for day in days:
+        path = result_file(day)
+        if path is None:
+            continue
+        value = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+        long_ok = value["장기 통과"].astype(str).isin(["True", "true", "1", "통과"])
+        cash_ok = long_ok & (pd.to_numeric(value["현금 감정사 v3(%)"], errors="coerce") > 0)
+        picks = v3[v3["기준일"] == day]
+        codes = value.set_index(value["종목코드"].str.zfill(6))["업종코드"]
+        industries = picks["종목코드"].map(codes).fillna("?").str[:2]
+        top = industries.value_counts()
+        rows.append({
+            "기준일": day,
+            "재무 평가 종목(시총 1,000억↑)": len(value),
+            "금융업(적용 불가)": int(value["장기 체크(10년)"].astype(str).str.contains("금융").sum()),
+            "장기 조건 통과": int(long_ok.sum()),
+            "+ 현금 감정사 > 0": int(cash_ok.sum()),
+            "고정 통과(최종)": int((detail[(detail["그룹"] == GROUPS["고정 통과 전체"]) & (detail["기준일"] == day)]).shape[0]),
+            "v3 추천": len(picks),
+            "가장 많은 업종(KSIC 앞 2자리)": f"{top.index[0]} {top.iloc[0]}/{len(picks)}" if len(top) else "",
+        })
+    return pd.DataFrame(rows)
+
+
 def after_target(frame: pd.DataFrame, price_cache: dict) -> dict:
     """목표에 도달해 판 종목이 그 뒤 12개월 동안 더 오른 만큼(판 가격 대비) — 목표가 매도의 기회비용."""
     gains = []
@@ -340,6 +426,25 @@ def main() -> None:
     sells = pd.DataFrame(sells).drop(columns=["고점일", "바닥일"])
     sheets["매도 방식 비교(v3)"] = sells
     print(f"\n== 매도 방식 비교(v3 추천, 규칙 변경 아님)\n{sells.to_string(index=False)}")
+    half, dropped = half_cash_group(detail, cache)
+    if not half.empty:
+        half_table = pd.DataFrame({
+            "v3": summary(v3, days),
+            "순현금 50% 인정": summary(half, days),
+        })
+        result = portfolio(half.reset_index(drop=True), indexes, cache)
+        for key, value in result["포트폴리오"].items():
+            if key not in ("고점일", "바닥일"):
+                half_table.loc[f"포트폴리오 {key}", "순현금 50% 인정"] = value
+        base = portfolio(v3, indexes, cache)
+        for key, value in base["포트폴리오"].items():
+            if key not in ("고점일", "바닥일"):
+                half_table.loc[f"포트폴리오 {key}", "v3"] = value
+        sheets["순현금 50% 비교"] = half_table
+        print(f"\n== 비교군: 순현금 50% 인정 (빠진 추천 {len(dropped)}건: {', '.join(dropped[:8])}{' …' if len(dropped) > 8 else ''})\n{half_table.to_string()}")
+    stage_table = stages(days, detail)
+    sheets["단계별 후보·업종"] = stage_table
+    print(f"\n== 기준일별 단계별 후보 수·업종 쏠림\n{stage_table.to_string(index=False)}")
     extra = after_target(v3, cache)
     sheets["목표 도달 후 12개월"] = pd.DataFrame([extra])
     print(f"\n== 목표가에 판 뒤 12개월: {extra}")
@@ -347,7 +452,7 @@ def main() -> None:
     out = ROOT / "output" / "검증" / f"하락장_채점_{days[0][:7]}~{days[-1][:7]}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out) as writer:
         for sheet, table in sheets.items():
-            table.to_excel(writer, sheet_name=sheet, index=sheet.startswith("지표"))
+            table.to_excel(writer, sheet_name=sheet, index=sheet.startswith("지표") or sheet == "순현금 50% 비교")
     print(f"\n저장: {out.relative_to(ROOT)}")
 
 
