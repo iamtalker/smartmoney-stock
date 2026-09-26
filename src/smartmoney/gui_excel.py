@@ -1421,7 +1421,7 @@ class App:
         strategy = ttk.LabelFrame(body, text="전략", padding=10)
         strategy.pack(fill="x")
         self.strategy = tk.StringVar(value=DEFAULT_STRATEGY)
-        ttk.Combobox(strategy, textvariable=self.strategy, values=tuple(STRATEGIES), state="readonly", width=34).grid(
+        ttk.Combobox(strategy, textvariable=self.strategy, values=tuple(STRATEGIES), state="readonly", width=60).grid(
             row=0, column=0, columnspan=2, sticky="w")
         ttk.Button(strategy, text="조건 보기·수정", command=self.show_strategy).grid(row=0, column=2)
         ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
