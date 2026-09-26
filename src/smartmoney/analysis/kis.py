@@ -4,10 +4,11 @@ Read-only: this module only asks for an access token and calls quotation (시세
 no order or account endpoint here. The app key and secret come from the user's own KIS Developers
 application and are kept encrypted to this Windows account, like the OpenDART key.
 
-The investor endpoint returns roughly the last month of trading days per stock, so each call's
-days are stored under output/kis/일별 and merged; a three-month sum needs the store to cover it
-(run daily, and the coverage grows). From the store the three files the analysis already reads
-(외국인·기관·개인.xlsx, KRX layout) are written for any period the store covers.
+종목별 투자자매매동향(일별) gives the 30 trading days up to any date asked for — back to 2018 at
+least (checked 2026-09-26) — so a period is filled by walking back 30 days at a time. The days are
+stored under output/kis/일별 and never fetched again; from the store the three files the analysis
+already reads (외국인·기관·개인.xlsx, KRX layout) are written for any period it covers. Besides the
+three investor groups the rows keep 연기금·투신·금융투자 and the day's open·high·low·close·volume.
 """
 
 from __future__ import annotations
@@ -27,16 +28,24 @@ import pandas as pd
 from .opendart import _dpapi_transform
 
 BASE_URL = "https://openapi.koreainvestment.com:9443"  # 실전 (the 모의투자 host has no full quotation data)
-INVESTOR_PATH = "/uapi/domestic-stock/v1/quotations/inquire-investor"
-INVESTOR_TR = "FHKST01010900"  # 주식현재가 투자자 — daily rows, most recent first
-# 거래대금 fields come in 백만원 per the API documentation; to be confirmed against a KRX file on first use.
+DAILY_PATH = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
+DAILY_TR = "FHPTJ04160001"  # 종목별 투자자매매동향(일별): 30 trading days up to FID_INPUT_DATE_1
+# 거래대금 fields are in 백만원 (삼성전자 2022-06-15 외국인 −262,690 = −2,627억).
 AMOUNT_UNIT = 1_000_000
 PER_SECOND = 15  # the real-account limit is 20 calls a second; stay under it
-FIELDS = {  # KRX file name → (net amount field, net quantity field)
-    "외국인": ("frgn_ntby_tr_pbmn", "frgn_ntby_qty"),
-    "기관": ("orgn_ntby_tr_pbmn", "orgn_ntby_qty"),
-    "개인": ("prsn_ntby_tr_pbmn", "prsn_ntby_qty"),
+FIELDS = {  # KRX file name → field prefix in the API rows
+    "외국인": "frgn",
+    "기관": "orgn",
+    "개인": "prsn",
 }
+KEEP = [
+    "stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr", "acml_vol", "acml_tr_pbmn",
+    *(f"{who}_{kind}" for who in FIELDS.values() for kind in (
+        "ntby_qty", "ntby_tr_pbmn", "seln_vol", "shnu_vol", "seln_tr_pbmn", "shnu_tr_pbmn")),
+    # 기관 detail, kept for later study: 연기금, 투신, 금융투자, 보험, 사모, 은행, 기타법인
+    "fund_ntby_tr_pbmn", "ivtr_ntby_tr_pbmn", "scrt_ntby_tr_pbmn", "insu_ntby_tr_pbmn",
+    "pe_fund_ntby_tr_pbmn", "bank_ntby_tr_pbmn", "etc_corp_ntby_tr_pbmn",
+]
 ROOT = Path("output") / "kis"
 KEY_PATH = ROOT / "app_key.dpapi"
 TOKEN_PATH = ROOT / "token.dpapi"
@@ -114,24 +123,36 @@ class _Pace:
             self.times.append(time.monotonic())
 
 
-def investor_days(code: str, app_key: str, app_secret: str, token: str) -> pd.DataFrame:
-    reply = _call("GET", INVESTOR_PATH, headers={
-        "authorization": f"Bearer {token}", "appkey": app_key, "appsecret": app_secret,
-        "tr_id": INVESTOR_TR, "custtype": "P",
-    }, params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code})
+def investor_days(code: str, until: str, app_key: str, app_secret: str, token: str) -> pd.DataFrame:
+    """The 30 trading days up to `until` (YYYYMMDD) for one stock, oldest first."""
+    for attempt in range(6):
+        try:
+            reply = _call("GET", DAILY_PATH, headers={
+                "authorization": f"Bearer {token}", "appkey": app_key, "appsecret": app_secret,
+                "tr_id": DAILY_TR, "custtype": "P",
+            }, params={
+                "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code, "FID_INPUT_DATE_1": until,
+                "FID_ORG_ADJ_PRC": "", "FID_ETC_CLS_CODE": "",
+            })
+            break
+        except RuntimeError as exc:
+            # Another run (or the window) sharing the key can push past the per-second limit.
+            if "초당" not in str(exc) or attempt == 5:
+                raise
+            time.sleep(1 + attempt)
     if str(reply.get("rt_cd")) != "0":
         raise RuntimeError(f"{reply.get('msg_cd', '')} {reply.get('msg1', '')}".strip())
-    rows = reply.get("output") or []
-    frame = pd.DataFrame(rows)
-    if frame.empty:
-        return frame
-    keep = ["stck_bsop_date", *(field for pair in FIELDS.values() for field in pair)]
-    frame = frame[[c for c in keep if c in frame]].rename(columns={"stck_bsop_date": "date"})
+    frame = pd.DataFrame(reply.get("output2") or [])
+    if frame.empty or "stck_bsop_date" not in frame:
+        return pd.DataFrame(columns=["date"])
+    frame = frame.rename(columns={"stck_bsop_date": "date"})
+    frame = frame[["date", *(c for c in KEEP if c in frame)]]
+    frame = frame.loc[frame["date"].astype(str).str.len() == 8]
     # Today's row is still moving during market hours; only finished days are stored.
     frame = frame.loc[frame["date"].astype(str) < datetime.now().strftime("%Y%m%d")]
     for column in frame.columns[1:]:
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    return frame.dropna(how="all", subset=frame.columns[1:])
+    return frame.sort_values("date")
 
 
 def _merge(code: str, days: pd.DataFrame) -> None:
@@ -142,37 +163,61 @@ def _merge(code: str, days: pd.DataFrame) -> None:
     days.drop_duplicates("date", keep="last").sort_values("date").to_csv(path, index=False)
 
 
-def _last_stored(code: str) -> str | None:
+def _stored_dates(code: str) -> pd.Series:
     path = DAILY_DIR / f"{code}.csv"
     if not path.exists():
-        return None
-    dates = pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
-    return dates.max() if len(dates) else None
+        return pd.Series(dtype=str)
+    return pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
+
+
+def _day_before(day: str) -> str:
+    return (datetime.strptime(day, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
+
+
+def fill(code: str, start: str, end: str, app_key: str, app_secret: str, token: str, pace) -> int:
+    """Fetch what the store lacks of start~end (YYYYMMDD) for one stock, 30 trading days a call.
+
+    New days after the stored ones are fetched from `end` back to the store; missing days before
+    it from the store's first day back to `start`. A stock listed later simply runs out of days.
+    """
+    stored = _stored_dates(code)
+    calls = 0
+    ranges = []
+    if stored.empty:
+        ranges.append((end, start))
+    else:
+        if stored.max() < end:
+            ranges.append((end, stored.max()))  # walk back until reaching what is stored
+        if stored.min() > start:
+            ranges.append((_day_before(stored.min()), start))
+    for until, stop in ranges:
+        while until >= stop:
+            pace.wait()
+            days = investor_days(code, until, app_key, app_secret, token)
+            calls += 1
+            if days.empty:
+                break
+            _merge(code, days)
+            first = days["date"].min()
+            if first >= until:  # nothing earlier (listing day reached)
+                break
+            until = _day_before(first)
+    return calls
 
 
 def collect(
-    stocks: list[tuple[str, str]], app_key: str, app_secret: str, progress=None, last_day: str | None = None,
+    stocks: list[tuple[str, str]], app_key: str, app_secret: str, start: date, end: date, progress=None,
 ) -> list[dict]:
-    """Fetch and store the recent daily investor rows; returns the failures.
-
-    With last_day (YYYYMMDD, the latest finished trading day), a stock whose store already reaches
-    it is skipped — what was fetched once is not fetched again.
-    """
-    if last_day:
-        stocks = [(code, name) for code, name in stocks if (_last_stored(code) or "") < last_day]
-    if not stocks:
-        return []
+    """Bring the store up to start~end for every stock; what is already stored is not fetched again.
+    Returns the failures."""
+    first, last = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     token = access_token(app_key, app_secret)
     pace, errors = _Pace(), []
-
-    def one(code: str) -> None:
-        pace.wait()
-        days = investor_days(code, app_key, app_secret, token)
-        if not days.empty:
-            _merge(code, days)
-
     with ThreadPoolExecutor(max_workers=4) as executor:
-        jobs = {executor.submit(one, code): (code, name) for code, name in stocks}
+        jobs = {
+            executor.submit(fill, code, first, last, app_key, app_secret, token, pace): (code, name)
+            for code, name in stocks
+        }
         for done, future in enumerate(as_completed(jobs), 1):
             code, name = jobs[future]
             try:
@@ -223,8 +268,8 @@ def covers(stocks: list[tuple[str, str]], start: date, end: date) -> tuple[bool,
 def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folder: Path) -> dict:
     """Sum the stored days in start~end into 외국인·기관·개인.xlsx in the KRX layout.
 
-    Only 거래량_순매수 and 거래대금_순매수 are real (the API gives net figures); 매수·매도 columns
-    are left at 0 — the analysis reads the net amount only.
+    Days stored from the older endpoint (net figures only) count 0 in the 매수·매도 columns; the
+    analysis reads the net amount only.
     """
     first, last = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     totals = {category: [] for category in FIELDS}
@@ -239,11 +284,17 @@ def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folde
         window = days.loc[(days["date"] >= first) & (days["date"] <= last)]
         if window.empty:
             continue
-        for category, (amount, quantity) in FIELDS.items():
+        def total(column: str, unit: float = 1) -> float:
+            return window[column].sum() * unit if column in window else 0
+
+        for category, who in FIELDS.items():
             totals[category].append({
                 "종목코드": code, "종목명": name,
-                "거래량_매도": 0, "거래량_매수": 0, "거래량_순매수": window[quantity].sum(),
-                "거래대금_매도": 0, "거래대금_매수": 0, "거래대금_순매수": window[amount].sum() * AMOUNT_UNIT,
+                "거래량_매도": total(f"{who}_seln_vol"), "거래량_매수": total(f"{who}_shnu_vol"),
+                "거래량_순매수": total(f"{who}_ntby_qty"),
+                "거래대금_매도": total(f"{who}_seln_tr_pbmn", AMOUNT_UNIT),
+                "거래대금_매수": total(f"{who}_shnu_tr_pbmn", AMOUNT_UNIT),
+                "거래대금_순매수": total(f"{who}_ntby_tr_pbmn", AMOUNT_UNIT),
             })
     folder.mkdir(parents=True, exist_ok=True)
     for category, rows in totals.items():

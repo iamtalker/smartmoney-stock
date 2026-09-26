@@ -559,8 +559,8 @@ def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, pro
     """With 한국투자 keys saved, bring the stored daily flows up to date and, when they cover the
     period, write the three KRX-layout files from them — otherwise keep the KRX files given.
 
-    Stocks already stored up to the latest trading day are not fetched again. A past-date run
-    cannot fetch (the API has only the recent month) and uses the store only if it reaches back.
+    Days already stored are not fetched again; missing ones are fetched for any period, past
+    dates included (the API walks back 30 trading days a call).
     """
     try:
         key, secret = kis.load_keys()
@@ -572,7 +572,8 @@ def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, pro
         stocks, latest = kis_stocks_and_day()
         end = as_of or datetime.strptime(latest, "%Y%m%d").date()
         begin = start or _subtract_months(end, months)
-        failed = kis.collect(stocks, key, secret, progress, last_day=latest) if as_of is None else []
+        # Any period can be fetched (the API walks back by date), past-date runs included.
+        failed = kis.collect(stocks, key, secret, begin, end, progress)
         ok, line = kis.covers(stocks, begin, end)
         if failed:
             line += f", 이번 조회 실패 {len(failed)}건"
