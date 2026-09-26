@@ -256,7 +256,7 @@ FIXED_SHEET = "고정+촉매 추천"
 # 6 months, same stock and same distance to it): supply was the one catalyst that clearly sped the move
 # up (+10%p), so 수급 counts 2 and 수급 상위 5 (more than all the rest together); the chart ones only
 # leaned positive and 실적 개선 did nothing, so it was dropped. To be judged on later 기준일 only.
-CATALYST_WEIGHTS = {"수급": 2, "수급 상위": 5}
+CATALYST_WEIGHTS = {"수급": 2, "수급 상위": 5}  # frozen 2026-09-26 with the list (rule v2) — do not tune
 CATALYSTS = {
     # name: (group shown to the user, what it means)
     "수급": ("노력", "외국인·기관합계 순매수 > 0, 개인 순매도 (큰돈이 사는 중)"),
@@ -1057,9 +1057,9 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         }[rules.value_mode]),
         ("", "⑥ 주 추천", f"{len(picks)}종목 — {rules.sort_by} 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
-        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~9: 수급 상위 30 5점·수급 2점·추세 1점·완전 정배열 1점) 높은 순, 같으면 ROE 순으로 최대 10개. 2026-09-26 등록 — 이후 기준일로 판단"),
+        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~9: 수급 상위 30 5점·수급 2점·추세 1점·완전 정배열 1점) 높은 순, 같으면 ROE 순으로 최대 10개. 주 추천(규칙 v2, 2026-09-26 동결) — 이후 기준일로 판단"),
         ("", "고정 통과 전체", "고정을 통과한 모든 종목과 붙은 촉매. 촉매 없는 종목도 있음(느리지만 싼 좋은 회사)"),
-        ("", "장기보유+저평가 추천", "동결 규칙(D-V2). 위 ①~⑥을 모두 통과한 종목 — 수급을 필수로 쓰는 옛 틀, 비교를 위해 계속 기록"),
+        ("", "장기보유+저평가 추천", "비교용 동결 규칙(D-V2, 2026-09-25). 위 ①~⑥을 모두 통과한 종목 — 수급을 필수로 쓰는 옛 틀, 비교를 위해 계속 기록"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
         ("", "수급+ROE (참고)", "③의 30개 중 ROE 상위 10. 예전 주 추천. 수익은 더 났지만 크게 빠지는 종목도 많았음(비교용)"),
         ("", "D-X 참고", "크게 오른·떨어진 종목의 공통점 5가지(흑자, 120일선 위, 주가 감점 없이 투입률 순, 코스피·코스닥 5개씩)를 적용한 공격형 목록(비교용)"),
