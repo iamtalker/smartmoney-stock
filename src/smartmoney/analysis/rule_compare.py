@@ -116,7 +116,8 @@ PER_MARKET = 5  # picks per market for the balanced rules
 def _runs() -> dict[date, Path]:
     """Latest result workbook for each 기준일, read from the file name (시작일~기준일_실행시각)."""
     runs: dict[date, tuple[str, Path]] = {}
-    for path in [*OUTPUT.glob("스마트머니_분석_*~*_실행*.xlsx"), *(OUTPUT / "검증용").glob("스마트머니_분석_*~*_실행*.xlsx")]:
+    folders = (OUTPUT, OUTPUT / "검증용", OUTPUT / "추천", OUTPUT / "검증" / "기준일별")
+    for path in [p for folder in folders for p in folder.glob("스마트머니_분석_*~*_실행*.xlsx")]:
         match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
         if not match or "_사용자조건" in path.name:  # user-chosen rules are not the record being judged
             continue

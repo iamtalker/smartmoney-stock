@@ -1300,13 +1300,19 @@ class _Relay:
 # Results made from this run time on already follow the current rules (v3 final), even those made
 # before 규칙 버전 was written into 조회 기준.
 RULES_SINCE = "20260926_183000"
-# Past-date results made for 검증 (and by rerun.py) go here, so output/ itself holds what the user asked for.
-VALIDATION_DIR = Path("output") / "검증용"
+# output/ by kind (2026-09-26, user request): 추천 results, 종목분석, and 검증 reports with the past-date
+# results made for them (and by rerun.py) under 검증/기준일별.
+RECOMMEND_DIR = Path("output") / "추천"
+DIAGNOSE_DIR = Path("output") / "종목분석"
+REPORT_DIR = Path("output") / "검증"
+VALIDATION_DIR = REPORT_DIR / "기준일별"
+_OLD_RESULT_DIRS = (Path("output"), Path("output") / "검증용")  # where results were kept before
 
 
 def result_files() -> list[Path]:
-    """Every 추천 result, in output/ and output/검증용/."""
-    return sorted([*Path("output").glob("스마트머니_분석_*~*_실행*.xlsx"), *VALIDATION_DIR.glob("스마트머니_분석_*~*_실행*.xlsx")],
+    """Every 추천 result wherever it is kept, oldest name first."""
+    folders = (RECOMMEND_DIR, VALIDATION_DIR, *_OLD_RESULT_DIRS)
+    return sorted((path for folder in folders for path in folder.glob("스마트머니_분석_*~*_실행*.xlsx")),
                   key=lambda path: path.name)
 
 
@@ -1393,7 +1399,8 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
         "채점: 목표주가(살 때 두 감정사 중 낮은 쪽 적정가)에 닿으면 판 것으로 봄. 결과 수익률 = 도달했으면 그 종가, 아니면 현재가.",
         "주의: 결과를 보고 규칙을 고치면 과거에만 맞는 규칙이 된다. 상장폐지 종목이 빠져 있어 과거가 조금 좋게 나올 수 있다.",
     ]})
-    out = Path("output") / f"전략검증_{strategy.split(' ')[0]}_{min(days):%Y%m}~{max(days):%Y%m}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    out = REPORT_DIR / f"전략검증_{strategy.split(' ')[0]}_{min(days):%Y%m}~{max(days):%Y%m}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         table.round(2).to_excel(writer, "요약", index=False)
         guide.to_excel(writer, "요약", index=False, startrow=len(table) + 3)
@@ -1865,7 +1872,7 @@ class App:
             metadata["규칙 버전"] = RULE_TAG
 
             output = write_analysis_report(
-                scores, valuation, errors, metadata, months, result_dir or output_dir,
+                scores, valuation, errors, metadata, months, result_dir or RECOMMEND_DIR,
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
                 start=start,

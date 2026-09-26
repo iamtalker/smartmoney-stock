@@ -303,7 +303,8 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          *growth_rows],
         columns=["구분", "항목", "기준", "값", "판정"],
     )
-    out = Path("output") / f"종목진단_{name}_{end:%Y%m%d}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    g.DIAGNOSE_DIR.mkdir(parents=True, exist_ok=True)
+    out = g.DIAGNOSE_DIR / f"종목진단_{name}_{end:%Y%m%d}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         summary.to_excel(writer, "진단 요약", index=False)
         statements.to_excel(writer, "10년 재무", index=False)
