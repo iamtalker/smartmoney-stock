@@ -1321,14 +1321,14 @@ def current_results() -> dict[str, Path]:
         if not current:
             try:
                 current = bool((pd.read_excel(path, "조회 기준")["값"].astype(str) == RULE_TAG).any())
-            except (ValueError, OSError, KeyError):
+            except Exception:
                 current = False
         if current:
             try:  # a run cut short by the OpenDART limit has no valuation — not reusable
                 from openpyxl import load_workbook
 
                 current = "가치평가 전체" in load_workbook(path, read_only=True).sheetnames
-            except OSError:
+            except Exception:  # still being written, or damaged
                 current = False
         if current:
             found[match.group(1)] = path
