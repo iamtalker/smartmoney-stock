@@ -150,6 +150,11 @@ def _analyze_one(
     aligned = sum(closes[-20:]) / 20 >= sum(closes[-60:]) / 60 if len(closes) >= 60 else None
     averages = [sum(closes[-n:]) / n for n in (10, 20, 60, 120)] if len(closes) >= 120 else None
     fully_aligned = all(a >= b for a, b in zip(averages, averages[1:])) if averages else None
+    # Tradability (rule v3, 2026-09-26): average daily trading value over the last 20 days.
+    volume_index = columns.index("volume") if "volume" in columns else None
+    traded = [
+        float(row[close_index]) * float(row[volume_index] or 0) for row in rows[-20:]
+    ] if volume_index is not None else []
     year_change = (closes[-1] / closes[0] - 1) * 100 if len(closes) >= YEAR_DAYS and closes[0] > 0 else None
     from_high = (closes[-1] / max(closes) - 1) * 100 if len(closes) >= YEAR_DAYS else None
     # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
@@ -187,6 +192,7 @@ def _analyze_one(
         "120일선 위": above_trend,
         "정배열(20>60일선)": aligned,
         "완전 정배열(10·20·60·120)": fully_aligned,
+        "20일 평균 거래대금(원)": sum(traded) / len(traded) if traded else None,
         "1년 변동률(%)": year_change,
         "52주 고가 대비(%)": from_high,
     }
