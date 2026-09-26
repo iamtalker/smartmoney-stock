@@ -38,7 +38,6 @@ def latest_detail() -> tuple[str, pd.DataFrame]:
     detail = pd.read_excel(path, sheet_name="성과 추적 상세", dtype={"종목코드": str})
     detail["기준일"] = detail["기준일"].astype(str).str[:10]
     detail["종목코드"] = detail["종목코드"].str.zfill(6)
-    detail = detail[(detail["기준일"] >= FIRST) & (detail["기준일"] <= LAST)]
     return path.name, detail
 
 
@@ -104,14 +103,67 @@ def index_series() -> dict[str, pd.Series]:
     return out
 
 
-def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: dict) -> dict:
+SELL_METHODS = (
+    "목표가 매도(v3)",
+    "절반 매도(나머지 계속 보유)",
+    "목표 후 고점 대비 −15%",
+    "6개월 미도달이면 매도",
+    "고정 깨질 때까지 보유(근사)",
+    "끝까지 보유(참고)",
+)
+
+
+def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.Timestamp | None) -> pd.Series:
+    """한 종목의 가치(기준가=1, 살 때·팔 때 비용 0.25%씩). 팔면 그 값으로 고정(현금 0%)."""
+    keep = 1 - HALF_COST / 100
+    held = path * keep
+    reached = path[path >= target].index if target is not None else []
+    hit = reached[0] if len(reached) else None
+
+    def sell_at(day):
+        out = held.copy()
+        out.loc[day:] = path.loc[day] * keep * keep
+        return out
+
+    if method == "목표가 매도(v3)":
+        return sell_at(hit) if hit is not None else held
+    if method == "절반 매도(나머지 계속 보유)":
+        return (sell_at(hit) + held) / 2 if hit is not None else held
+    if method == "목표 후 고점 대비 −15%":
+        if hit is None:
+            return held
+        after = path.loc[hit:]
+        fall = after[after <= after.cummax() * 0.85].index
+        return sell_at(fall[0]) if len(fall) else held
+    if method == "6개월 미도달이면 매도":
+        limit = path.index[0] + timedelta(days=182)
+        if hit is not None and hit <= limit:
+            return sell_at(hit)
+        cut = path.loc[limit:].index
+        return sell_at(cut[0]) if len(cut) else held
+    if method == "고정 깨질 때까지 보유(근사)":
+        cut = path.loc[fixed_out:].index if fixed_out is not None else []
+        return sell_at(cut[0]) if len(cut) else held
+    return held  # 끝까지 보유
+
+
+def fixed_exit(code: str, start: str, fixed_by_day: dict[str, set[str]]) -> pd.Timestamp | None:
+    """산 뒤 처음으로 '고정 통과 전체' 명단에서 빠진 기준일(명단이 있는 기준일만 봄 — 근사)."""
+    for day in sorted(fixed_by_day):
+        if day > start and code not in fixed_by_day[day]:
+            return pd.Timestamp(day)
+    return None
+
+
+def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: dict,
+              method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None) -> dict:
     """매달 같은 금액(1)을 그달 추천에 나눠 사고, 목표주가 도달 종가에 팔아 현금(0%)으로 둠.
     시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복."""
     calendar = indexes["코스피"].loc[FIRST:].index
     value = pd.Series(0.0, index=calendar)
     market = pd.Series(0.0, index=calendar)
     flows = pd.Series(0.0, index=calendar)
-    skipped = []
+    skipped, finals = [], []
     for day, picks in frame.groupby("기준일"):
         start = pd.Timestamp(day)
         rows = []
@@ -131,17 +183,36 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
         for row, closes in rows:
             path = closes.reindex(calendar, method="ffill").loc[first_day:] / row.base
             target = row.target / row.base if pd.notna(row.target) else None
-            held = path * (1 - HALF_COST / 100)
-            if target is not None:
-                reached = path[path >= target]
-                if len(reached):
-                    sold_at = reached.index[0]
-                    held.loc[sold_at:] = path.loc[sold_at] * (1 - HALF_COST / 100) ** 2
+            out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
+            held = sell_path(method, path, target, out)
             value.loc[first_day:] += held * share
+            finals.append(held.iloc[-1] - 1)
             index = indexes.get(INDEX_NAME.get(str(row.시장), "코스피"), indexes["코스피"])
             level = index.reindex(calendar, method="ffill").loc[first_day:]
             market.loc[first_day:] += level / level.iloc[0] * share
-    return {"포트폴리오": _drawdown(value, flows), "시장": _drawdown(market, flows), "가격 없음·분할로 뺀 추천": skipped}
+    return {"포트폴리오": _drawdown(value, flows), "시장": _drawdown(market, flows), "가격 없음·분할로 뺀 추천": skipped,
+            "종목 평균 결과%(지금까지)": round(sum(finals) / len(finals) * 100, 1) if finals else None}
+
+
+def after_target(frame: pd.DataFrame, price_cache: dict) -> dict:
+    """목표에 도달해 판 종목이 그 뒤 12개월 동안 더 오른 만큼(판 가격 대비) — 목표가 매도의 기회비용."""
+    gains = []
+    for row in frame[frame["목표 도달일"].notna()].rename(columns={"목표 도달일": "hit_day"}).itertuples():
+        closes, _ = price_cache.get(row.종목코드) or _closes(row.종목코드)
+        series = pd.Series({pd.Timestamp(d): c for d, c in closes}).sort_index()
+        sold = pd.Timestamp(str(row.hit_day)[:10])
+        later = series.loc[sold + timedelta(days=365):]
+        if sold in series.index and len(later):
+            gains.append(later.iloc[0] / series.loc[sold] - 1)
+    if not gains:
+        return {}
+    gains_sorted = sorted(gains)
+    return {
+        "도달 후 12개월 추가 수익 평균%": round(sum(gains) / len(gains) * 100, 1),
+        "중앙%": round(gains_sorted[len(gains) // 2] * 100, 1),
+        "더 오른 비율%": round(sum(g > 0 for g in gains) / len(gains) * 100, 1),
+        "종목 수(추천 단위)": len(gains),
+    }
 
 
 def _drawdown(value: pd.Series, flows: pd.Series) -> dict:
@@ -173,7 +244,8 @@ def _drawdown(value: pd.Series, flows: pd.Series) -> dict:
 
 
 def main() -> None:
-    name, detail = latest_detail()
+    name, full = latest_detail()
+    detail = full[(full["기준일"] >= FIRST) & (full["기준일"] <= LAST)]
     days = sorted(detail["기준일"].unique())
     print(f"자료: {name} — 기준일 {len(days)}개 ({days[0]} ~ {days[-1]}), 상장폐지 반영 전")
     sheets = {}
@@ -199,10 +271,25 @@ def main() -> None:
     sheets["최대 낙폭·회복"] = drawdowns
     print(f"\n== 포트폴리오(매달 같은 금액, 목표가 매도, 현금 0%) vs 시장\n{drawdowns.to_string(index=False)}")
 
+    fixed_all = full[full["그룹"] == GROUPS["고정 통과 전체"]]
+    fixed_by_day = {day: set(g["종목코드"]) for day, g in fixed_all.groupby("기준일")}
+    fixed_by_day.update({day: set() for day in full["기준일"].unique() if day not in fixed_by_day})
+    v3 = detail[detail["그룹"] == GROUPS["v3 고정+촉매"]].reset_index(drop=True)
+    sells = []
+    for method in SELL_METHODS:
+        result = portfolio(v3, indexes, cache, method, fixed_by_day)
+        sells.append({"매도 방식": method, **result["포트폴리오"], "종목 평균 결과%(지금까지)": result["종목 평균 결과%(지금까지)"]})
+    sells = pd.DataFrame(sells).drop(columns=["고점일", "바닥일"])
+    sheets["매도 방식 비교(v3)"] = sells
+    print(f"\n== 매도 방식 비교(v3 추천, 규칙 변경 아님)\n{sells.to_string(index=False)}")
+    extra = after_target(v3, cache)
+    sheets["목표 도달 후 12개월"] = pd.DataFrame([extra])
+    print(f"\n== 목표가에 판 뒤 12개월: {extra}")
+
     out = ROOT / "output" / "검증" / f"하락장_채점_{days[0][:7]}~{days[-1][:7]}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out) as writer:
         for sheet, table in sheets.items():
-            table.to_excel(writer, sheet_name=sheet, index=sheet != "최대 낙폭·회복")
+            table.to_excel(writer, sheet_name=sheet, index=sheet.startswith("지표"))
     print(f"\n저장: {out.relative_to(ROOT)}")
 
 
