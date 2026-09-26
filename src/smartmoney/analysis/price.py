@@ -148,6 +148,8 @@ def _analyze_one(
     # the one-year move and how far the close sits below its 52-week high. None when too short.
     closes = [float(row[close_index]) for row in rows[-YEAR_DAYS:]]
     aligned = sum(closes[-20:]) / 20 >= sum(closes[-60:]) / 60 if len(closes) >= 60 else None
+    averages = [sum(closes[-n:]) / n for n in (10, 20, 60, 120)] if len(closes) >= 120 else None
+    fully_aligned = all(a >= b for a, b in zip(averages, averages[1:])) if averages else None
     year_change = (closes[-1] / closes[0] - 1) * 100 if len(closes) >= YEAR_DAYS and closes[0] > 0 else None
     from_high = (closes[-1] / max(closes) - 1) * 100 if len(closes) >= YEAR_DAYS else None
     # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
@@ -184,6 +186,7 @@ def _analyze_one(
         "수급가격점수": score,
         "120일선 위": above_trend,
         "정배열(20>60일선)": aligned,
+        "완전 정배열(10·20·60·120)": fully_aligned,
         "1년 변동률(%)": year_change,
         "52주 고가 대비(%)": from_high,
     }
