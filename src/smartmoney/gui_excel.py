@@ -543,6 +543,48 @@ def universe_with_codes(files: dict[str, Path]) -> tuple[pd.DataFrame, dict[str,
     return merged, {name: next(iter(found)) for name, found in codes.items() if len(found) == 1}, ambiguous
 
 
+def kis_stocks_and_day() -> tuple[list[tuple[str, str]], str]:
+    """Every KOSPI·KOSDAQ stock (code, name) and the latest finished trading day (YYYYMMDD)."""
+    quotes = _get_json(f"{PRICE_URL}/quotes.json")
+    items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or []
+    stocks = [
+        (str(item.get("종목코드") or item.get("code")).zfill(6), str(item.get("종목명") or item.get("name_ko") or item.get("name")))
+        for item in items
+        if str(item.get("mrktCtg") or "") in ("KOSPI", "KOSDAQ") and (item.get("종목코드") or item.get("code"))
+    ]
+    return stocks, str(quotes.get("as_of_iso") or quotes.get("as_of") or "").replace("-", "")[:8]
+
+
+def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, progress=None) -> tuple[dict[str, Path], str]:
+    """With 한국투자 keys saved, bring the stored daily flows up to date and, when they cover the
+    period, write the three KRX-layout files from them — otherwise keep the KRX files given.
+
+    Stocks already stored up to the latest trading day are not fetched again. A past-date run
+    cannot fetch (the API has only the recent month) and uses the store only if it reaches back.
+    """
+    try:
+        key, secret = kis.load_keys()
+    except RuntimeError:
+        key = secret = ""
+    if not key or not secret:
+        return files, ""
+    try:
+        stocks, latest = kis_stocks_and_day()
+        end = as_of or datetime.strptime(latest, "%Y%m%d").date()
+        begin = start or _subtract_months(end, months)
+        failed = kis.collect(stocks, key, secret, progress, last_day=latest) if as_of is None else []
+        ok, line = kis.covers(stocks, begin, end)
+        if failed:
+            line += f", 이번 조회 실패 {len(failed)}건"
+        if not ok:
+            return files, line + " → 아직 기간이 모자라 KRX 파일로 분석"
+        folder = Path.cwd() / "output" / "kis" / "파일" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
+        kis.write_krx_files(stocks, begin, end, folder)
+        return {category: folder / f"{category}.xlsx" for category in CATEGORIES}, line + " → 한국투자 자료로 분석"
+    except Exception as exc:  # the flows are a convenience; the KRX files still work
+        return files, f"한국투자 수급 받기 실패({exc}) → KRX 파일로 분석"
+
+
 def latest_report_default(today: datetime) -> tuple[int, str]:
     """Most recent periodic report whose statutory filing deadline has passed."""
     md = (today.month, today.day)
@@ -1316,12 +1358,12 @@ class App:
         ttk.Entry(kis_box, textvariable=self.kis_key, show="*", width=30).grid(row=0, column=1, sticky="ew", padx=6)
         ttk.Label(kis_box, text="App Secret").grid(row=0, column=2, sticky="w")
         ttk.Entry(kis_box, textvariable=self.kis_secret, show="*", width=30).grid(row=0, column=3, sticky="ew", padx=6)
-        self.kis_button = ttk.Button(kis_box, text="수급 받아 파일 만들기", command=self.fetch_kis)
+        self.kis_button = ttk.Button(kis_box, text="수급만 미리 받기", command=self.fetch_kis)
         self.kis_button.grid(row=0, column=4, padx=(6, 0))
         ttk.Label(
             kis_box,
-            text="위 기간(시작일~기준일)의 외국인·기관합계·개인 순매수를 받아 KRX와 같은 엑셀 3개를 만들고 위 파일 칸에 넣습니다. "
-                 "한 번에 최근 한 달 정도만 받을 수 있어, 3개월 누적은 매일 받아 쌓아야 채워집니다. 키는 이 Windows 계정에 암호화해 저장.",
+            text="키를 한 번 넣어 두면 '분석 실행' 때 새 날짜만 알아서 받아 쌓고, 시작일~기준일이 다 쌓였으면 그 자료로 분석합니다(모자라면 위 KRX 파일로). "
+                 "한 번에 최근 한 달 정도만 받을 수 있어 2~3주에 한 번 이상 실행해야 빈 날이 없습니다. 키는 이 Windows 계정에 암호화해 저장.",
             wraplength=660,
         ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
         kis_box.columnconfigure(1, weight=1)
@@ -1505,6 +1547,8 @@ class App:
                 messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
                 return
         files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
+        if self.kis_key.get().strip() and self.kis_secret.get().strip():
+            kis.save_keys(self.kis_key.get(), self.kis_secret.get())  # used by 분석 실행 from now on
         try:
             rules = self.read_rules()
         except ValueError as exc:
@@ -1537,6 +1581,11 @@ class App:
     ) -> None:
         try:
             output_dir = Path.cwd() / "output"
+            self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
+            files, flow_note = kis_flow_files(
+                files, months, start, as_of,
+                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
+            )
             merged = combine_files(files, rules)
             if merged.empty:
                 raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
@@ -1557,6 +1606,8 @@ class App:
             price_errors = price_errors.loc[price_errors["종목명"].isin(candidates)]
             if ambiguous:
                 metadata["고정+촉매 제외(종목명 중복)"] = ", ".join(ambiguous)
+            if flow_note:
+                metadata = {"수급 출처": flow_note, **metadata}
             if as_of is not None:
                 metadata["분석 기준일"] = (
                     f"{as_of:%Y-%m-%d} 과거 시점 분석 — 가격·시가총액·주가변동률은 그날 종가, 재무는 그날 이미 제출 기한이 지난 "
@@ -1672,16 +1723,11 @@ class App:
 
     def _fetch_kis(self, key: str, secret: str, start, end) -> None:
         try:
-            quotes = _get_json(f"{PRICE_URL}/quotes.json")
-            items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or []
-            stocks = [
-                (str(item.get("종목코드") or item.get("code")).zfill(6), str(item.get("종목명") or item.get("name_ko") or item.get("name")))
-                for item in items
-                if str(item.get("mrktCtg") or "") in ("KOSPI", "KOSDAQ") and (item.get("종목코드") or item.get("code"))
-            ]
+            stocks, latest = kis_stocks_and_day()
             errors = kis.collect(
                 stocks, key, secret,
                 progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
+                last_day=latest,
             )
             folder = Path.cwd() / "output" / "kis" / "파일" / f"{start:%Y%m%d}~{end:%Y%m%d}"
             report = kis.write_krx_files(stocks, start, end, folder)

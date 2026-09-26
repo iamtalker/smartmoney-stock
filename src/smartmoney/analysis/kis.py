@@ -142,8 +142,26 @@ def _merge(code: str, days: pd.DataFrame) -> None:
     days.drop_duplicates("date", keep="last").sort_values("date").to_csv(path, index=False)
 
 
-def collect(stocks: list[tuple[str, str]], app_key: str, app_secret: str, progress=None) -> list[dict]:
-    """Fetch and store the recent daily investor rows of every stock; returns the failures."""
+def _last_stored(code: str) -> str | None:
+    path = DAILY_DIR / f"{code}.csv"
+    if not path.exists():
+        return None
+    dates = pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
+    return dates.max() if len(dates) else None
+
+
+def collect(
+    stocks: list[tuple[str, str]], app_key: str, app_secret: str, progress=None, last_day: str | None = None,
+) -> list[dict]:
+    """Fetch and store the recent daily investor rows; returns the failures.
+
+    With last_day (YYYYMMDD, the latest finished trading day), a stock whose store already reaches
+    it is skipped — what was fetched once is not fetched again.
+    """
+    if last_day:
+        stocks = [(code, name) for code, name in stocks if (_last_stored(code) or "") < last_day]
+    if not stocks:
+        return []
     token = access_token(app_key, app_secret)
     pace, errors = _Pace(), []
 
@@ -177,6 +195,29 @@ def coverage() -> tuple[str | None, str | None]:
         return None, None
     firsts.sort()
     return firsts[len(firsts) // 2], max(lasts)
+
+
+# The first stored day may fall a few days after 시작일 (a weekend or holiday) and still cover it.
+START_SLACK_DAYS = 5
+COVERED_SHARE = 0.95  # use the API files only when this share of stocks reaches back to 시작일
+
+
+def covers(stocks: list[tuple[str, str]], start: date, end: date) -> tuple[bool, str]:
+    """Whether the store holds start~end for nearly every stock, and a line saying how far it goes."""
+    first_needed = (start + timedelta(days=START_SLACK_DAYS)).strftime("%Y%m%d")
+    reach, total = 0, 0
+    for code, _ in stocks:
+        path = DAILY_DIR / f"{code}.csv"
+        if not path.exists():
+            continue
+        dates = pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
+        if not len(dates):
+            continue
+        total += 1
+        reach += dates.min() <= first_needed and dates.max() >= end.strftime("%Y%m%d")
+    first, last = coverage()
+    share = reach / total if total else 0.0
+    return share >= COVERED_SHARE, f"한국투자 일별 수급 {first}~{last} 저장, 시작일~기준일을 채운 종목 {share:.0%}"
 
 
 def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folder: Path) -> dict:
