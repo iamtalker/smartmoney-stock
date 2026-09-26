@@ -167,6 +167,7 @@ class RuleParams:
     max_picks: int = 10
     near_floor: float = -20.0
     sort_by: str = "ROE"
+    supply_months: int = 3
 
     def changes(self) -> list[str]:
         """Plain-language list of every value that differs from the frozen rules."""
@@ -199,6 +200,7 @@ PARAM_LABELS = {
     "max_picks": "최대 추천 수",
     "near_floor": "근접 후보·재판단 하한(%)",
     "sort_by": "최종 정렬(ROE / 수급 순)",
+    "supply_months": "스마트머니 수급 기간(개월)",
 }
 
 
@@ -1266,6 +1268,7 @@ STRATEGIES = {
     "v3 고정+촉매 (주 추천)": (GROUP_FIXED, FIXED_SHEET,
         "전 종목 중 고정(10년 영업적자 0년·오너어닝·선택 2개·주의 신호 없음·거래대금 5억 원↑ + 두 감정사 모두 +)을 통과한 종목을 "
         "촉매 점수(수급 상위 30 5점·수급 2점·완전 정배열 1점) 순으로 최대 10개. 목표주가에 닿으면 판다."),
+    "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
     "고정 통과 전체 (촉매 무시)": (GROUP_FIXED_ALL, "고정 통과 전체", "v3 고정을 통과한 모든 종목 — 촉매 순서가 도움이 되는지 비교하는 기준."),
     "v2 고정+촉매 (5년·업종 제외)": (GROUP_FIXED_V2, None, "v3 직전 규칙: 5년 판정, 경기민감 업종 제외, 영업이익 2년 감소 탈락."),
     "D-V2 장기보유+저평가 (수급 필수)": (GROUP_MAIN, "장기보유+저평가 추천", "2026-09-25 동결 규칙: 수급 상위 30 안에서만 장기보유 조건 + 두 감정사."),
@@ -1273,7 +1276,6 @@ STRATEGIES = {
     "D-X": (GROUP_DX, "D-X 참고", "흑자·120일선 위 → 투입률 상위 30 → 코스피·코스닥 ROE 상위 5씩."),
     "E 본질 통과": (GROUP_PICKS, "본질 통과", "수급 후보 중 버핏 게이트 + 상승여력 > 0, 최종점수 순."),
     "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
-    "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
 }
 DEFAULT_STRATEGY = "v3 고정+촉매 (주 추천)"
 RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # written into 조회 기준; a result is reused only when it matches
@@ -1312,6 +1314,13 @@ def current_results() -> dict[str, Path]:
             try:
                 current = bool((pd.read_excel(path, "조회 기준")["값"].astype(str) == RULE_TAG).any())
             except (ValueError, OSError, KeyError):
+                current = False
+        if current:
+            try:  # a run cut short by the OpenDART limit has no valuation — not reusable
+                from openpyxl import load_workbook
+
+                current = "가치평가 전체" in load_workbook(path, read_only=True).sheetnames
+            except OSError:
                 current = False
         if current:
             found[match.group(1)] = path
@@ -1590,6 +1599,7 @@ class App:
             row[0] += 1
 
         section("① 수급 조건")
+        entry("supply_months", tuple(str(m) for m in range(1, 13)))
         for name in ("foreign_buy", "institution_buy", "individual_sell"):
             check(name)
         section("② 규모 · ③ 수급 순위")
@@ -1659,7 +1669,7 @@ class App:
         self.mode = ("recommend", self.strategy.get())
         threading.Thread(
             target=self.analyze,
-            args=(None, 3, load_api_key(DART_KEY_PATH), year, REPORT_CODES[report_name], day, None, rules),
+            args=(None, rules.supply_months, load_api_key(DART_KEY_PATH), year, REPORT_CODES[report_name], day, None, rules),
             daemon=True,
         ).start()
 
@@ -1701,7 +1711,7 @@ class App:
                 self.events.put(("status", f"검증 {number}/{len(days)} — {day:%Y-%m-%d} 기준 추천 만드는 중..."))
                 year, report_name = latest_report_default(datetime.combine(day, datetime.min.time()))
                 relay = _Relay(self)
-                App.analyze(relay, None, 3, api_key, year, REPORT_CODES[report_name], day, None, rules)
+                App.analyze(relay, None, rules.supply_months, api_key, year, REPORT_CODES[report_name], day, None, rules)
                 result = relay.results[-1] if relay.results else ("error", "결과 없음")
                 if result[0] == "error":
                     raise RuntimeError(f"{day:%Y-%m-%d}: {result[1]}")
