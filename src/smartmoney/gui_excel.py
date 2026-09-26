@@ -252,6 +252,9 @@ def long_hold_mask(frame: pd.DataFrame, rules: RuleParams) -> pd.Series:
 # longer a fixed point but one catalyst among several that may speed the move up; a catalyst only
 # adds points among the stocks that already passed, it can never let a stock in.
 FIXED_SHEET = "고정+촉매 추천"
+# 수급 상위 is the first catalyst (user decision 2026-09-26): in the 22-day replay it was the only one
+# that clearly sped the move up (rare, 12 months +35%p), so it outweighs all the others together.
+CATALYST_WEIGHTS = {"수급 상위": 5}
 CATALYSTS = {
     # name: (group shown to the user, what it means)
     "수급": ("노력", "외국인·기관합계 순매수 > 0, 개인 순매도 (큰돈이 사는 중)"),
@@ -295,7 +298,7 @@ def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply
     }
     for name, flag in flags.items():
         frame[f"촉매: {name}"] = flag
-    frame["촉매 점수"] = sum(flag.astype(int) for flag in flags.values())
+    frame["촉매 점수"] = sum(flag.astype(int) * CATALYST_WEIGHTS.get(name, 1) for name, flag in flags.items())
     frame["붙은 촉매"] = [
         ", ".join(name for name in CATALYSTS if row[f"촉매: {name}"]) or "없음"
         for _, row in frame.iterrows()
@@ -906,6 +909,7 @@ def write_analysis_report(
                     "2026-09-26 사용자 인식 전환(혼돈·고정·촉매)으로 추가한 목록. 수급 조건과 상관없이 KRX 파일의 모든 종목 중 "
                     f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상에서 고정(동결 장기보유 조건 + 두 감정사 모두 +)을 통과한 종목만. "
                     "촉매는 필수가 아니라 가산점: " + " / ".join(f"{name}({group}) = {desc}" for name, (group, desc) in CATALYSTS.items())
+                    + ". 가중치: 수급 상위 = 5점(제1촉매, 2026-09-26 사용자 결정 — 나머지를 다 합친 것보다 큼), 나머지 1점씩"
                     + f". 촉매 점수 높은 순, 같으면 ROE 순으로 최대 {FROZEN_RULES.max_picks}개. 동결 규칙(장기보유+저평가 추천)은 그대로 따로 기록"
                 ),
             }
@@ -1034,7 +1038,7 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         }[rules.value_mode]),
         ("", "⑥ 주 추천", f"{len(picks)}종목 — {rules.sort_by} 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
-        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~5) 높은 순, 같으면 ROE 순으로 최대 10개. 2026-09-26 등록 — 이후 기준일로 판단"),
+        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~9, 수급 상위 30이 5점으로 제1촉매) 높은 순, 같으면 ROE 순으로 최대 10개. 2026-09-26 등록 — 이후 기준일로 판단"),
         ("", "고정 통과 전체", "고정을 통과한 모든 종목과 붙은 촉매. 촉매 없는 종목도 있음(느리지만 싼 좋은 회사)"),
         ("", "장기보유+저평가 추천", "동결 규칙(D-V2). 위 ①~⑥을 모두 통과한 종목 — 수급을 필수로 쓰는 옛 틀, 비교를 위해 계속 기록"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
@@ -1045,7 +1049,7 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "수급 전체 분석 / 가치평가 전체", "모든 후보의 원자료"),
         ("", "조회 오류 / 조회 기준", "가격·재무를 못 가져온 종목, 계산 기준과 자료 출처(자세한 설명)"),
         ("열", "", ""),
-        ("", "촉매 점수 / 붙은 촉매", "수급(조건 통과)·수급 상위(상위 30)·추세(120일선 위)·정배열(20≥60일선)·실적 개선(영업이익 증가) 중 해당 개수. 수급 상위는 수급 조건 통과가 전제라 수급이 강하면 2점"),
+        ("", "촉매 점수 / 붙은 촉매", "수급(조건 통과)·수급 상위(상위 30)·추세(120일선 위)·정배열(20≥60일선)·실적 개선(영업이익 증가) 중 해당하는 것의 점수 합. 수급 상위 30 = 5점(제1촉매 — 과거 재현에서 유일하게 뚜렷했던 촉매), 나머지 1점씩. 수급 상위는 수급 조건 통과가 전제라 수급이 강하면 6점"),
         ("", "버틸 근거", "✅ 장기보유+저평가: 떨어져도 들고 갈 근거 있음 / ⚠️ 장기보유만(비쌈): 좋은 회사지만 비쌈 / ❌ 해당 없음: 장기보유 조건 미달"),
         ("", "수급 백분위(전체)", "그날 후보 전체 중 스마트머니 강도 위치. 100에 가까울수록 강함"),
         ("", "가치 백분위(전체)", "그날 후보 전체 중 싼 정도 위치(저평가 여유 기준). 100에 가까울수록 쌈"),
