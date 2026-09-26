@@ -270,15 +270,20 @@ def catalyst_column(name: str) -> str:
     return f"{name}({CATALYST_WEIGHTS.get(name, 1)}점)"
 
 
-def frozen_value_margin(frame: pd.DataFrame) -> pd.Series:
-    """The weaker of the two frozen appraisers (%), the same numbers as 저평가 여유 under the frozen rules."""
+def frozen_appraisers(frame: pd.DataFrame) -> pd.DataFrame:
+    """The two frozen appraisers (%) — cash and earnings — as in the main list under the frozen rules."""
     pbr = pd.to_numeric(frame["PBR(배)"], errors="coerce").where(lambda value: value > 0)
     roe5 = pd.to_numeric(frame["5년 평균 ROE(%)"], errors="coerce")
     net_cash = (frame["순현금 반영 상승여력(%)"] - frame["상승여력(%)"]).fillna(0)
     cash = frame["보수적 상승여력(%)"] + net_cash
     rate, keep = DISCOUNT_RATE / 100, FROZEN_RULES.rim_persistence
     earnings = ((1 + (roe5 / 100 - rate) * keep / (1 + rate - keep)) / pbr - 1) * 100
-    return pd.concat([cash, earnings], axis=1).min(axis=1, skipna=False)
+    return pd.DataFrame({"현금 감정사(%)": cash, "이익 감정사(%)": earnings}, index=frame.index)
+
+
+def frozen_value_margin(frame: pd.DataFrame) -> pd.Series:
+    """The weaker of the two frozen appraisers (%), the same numbers as 저평가 여유 under the frozen rules."""
+    return frozen_appraisers(frame).min(axis=1, skipna=False)
 
 
 def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply_top: set[str]) -> pd.DataFrame:
@@ -292,7 +297,13 @@ def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply
         valuation[["종목코드", *VALUE_COLUMNS, "업종코드"]], on="종목코드", how="inner"
     )
     fixed = long_hold_mask(frame, FROZEN_RULES)
-    frame["저평가 여유(%)"] = frozen_value_margin(frame)
+    frame = frame.join(frozen_appraisers(frame))
+    frame["저평가 여유(%)"] = frame[["현금 감정사(%)", "이익 감정사(%)"]].min(axis=1, skipna=False)
+    # How cheap, in won: the price both appraisers agree on (the weaker one) is the target.
+    close = frame["현재종가(원)"]
+    frame["목표주가(원)"] = close * (1 + frame["저평가 여유(%)"] / 100)
+    frame["현금 적정주가(원)"] = close * (1 + frame["현금 감정사(%)"] / 100)
+    frame["이익 적정주가(원)"] = close * (1 + frame["이익 감정사(%)"] / 100)
     frame = frame.loc[fixed & (frame["저평가 여유(%)"] > 0)].copy()
     flags = {
         "수급": frame["수급 조건"].astype("boolean").fillna(False).astype(bool),
@@ -585,6 +596,7 @@ NUMBER_FORMATS = {
     "순이익(TTM, 억원)": "#,##0",
     "영업이익(TTM, 억원)": "#,##0",
     "1년 변동률(%)": "0.0",
+    "목표주가(원)": "#,##0",
     "52주 고가 대비(%)": "0.0",
 }
 # The 0–100 columns that decide the ranking: a yellow header and white→green shading by value.
@@ -993,8 +1005,8 @@ def _fixed_sheets(fixed: pd.DataFrame, change: str) -> dict[str, tuple[pd.DataFr
     """The 고정+촉매 list (top picks) and every stock that passed the fixed point."""
     summary = [
         "순위", "종목명", "종목코드", "시장", "촉매 점수", *[catalyst_column(name) for name in CATALYSTS],
-        "붙은 촉매", "저평가 여유(%)", "ROE(%)",
-        "현재종가(원)", "영업이익 증가율(%)",
+        "붙은 촉매", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "현금 감정사(%)", "이익 감정사(%)",
+        "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "영업이익 증가율(%)",
     ]
     chart = ["120일선 위", "완전 정배열(10·20·60·120)", "정배열(20>60일선)", "1년 변동률(%)", "52주 고가 대비(%)", change]
     flow = ["수급 조건", "수급가격점수", "투입률(%)", "스마트머니우위(원)", "시가총액(원)"]
