@@ -18,3 +18,4 @@ output/history/*
 # list of stocks gone since 2024-09, taken from the old KRX files, is kept in git.
 자료/*
 !자료/사라진_종목_2024-09이후.csv
+!자료/KIND_상장폐지현황.csv
