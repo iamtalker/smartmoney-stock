@@ -18,7 +18,7 @@ from .price import BASE_URL, MAX_WORKERS, _get_json, _subtract_months, break_day
 
 HISTORY_COLUMNS = [
     "기준일", "기록시각", "그룹", "순위", "종목코드", "종목명", "기준가(원)",
-    "수급가격점수", "가치점수", "최종점수", "상승여력(%)",
+    "수급가격점수", "가치점수", "최종점수", "상승여력(%)", "목표주가(원)",
 ]
 GROUP_PICKS = "본질 통과"
 GROUP_ROE = "수급+ROE 추천"
@@ -110,6 +110,23 @@ def _at_horizon(
     )
 
 
+def _target_hit(
+    closes: list[tuple[date, float]], breaks: list[date], start: date | None, base: float, target: float,
+) -> tuple[str, float | None, float | None, float | None]:
+    """Whether the target was reached after 기준일: the day, the close sold at, and the worst close
+    (as a return) before then — or up to now while still held. Closes only; blank after a split."""
+    if not start or not base or not target or target != target or any(when > start for when in breaks):
+        return "", None, None, None
+    worst = 0.0
+    for when, close in closes:
+        if when <= start:
+            continue
+        worst = min(worst, (close / base - 1) * 100)
+        if close >= target:
+            return f"{when:%Y-%m-%d}", (when - start).days, close, worst
+    return "", None, None, worst
+
+
 def record_picks(
     history_path: Path,
     picks: pd.DataFrame,
@@ -149,6 +166,13 @@ def record_picks(
             "가치점수": numbers("가치점수"),
             "최종점수": numbers("최종점수"),
             "상승여력(%)": numbers("상승여력(%)"),
+            # The price to sell at (user rule 2026-09-26: hold until the target, then sell), fixed
+            # on the day of the pick: the fair value both appraisers agree on.
+            "목표주가(원)": (
+                numbers("목표주가(원)") if "목표주가(원)" in frame
+                else numbers("현재종가(원)") * (1 + numbers("저평가 여유(%)") / 100) if "저평가 여유(%)" in frame
+                else float("nan")
+            ),
         }, index=range(len(frame)))
         return out[HISTORY_COLUMNS]
 
@@ -247,6 +271,34 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
     history["최대 상승률(%)"] = [peak for peak, _ in peaks]
     history["최고 종가일"] = [when for _, when in peaks]
 
+    # The user's rule (2026-09-26): hold until the target price, then sell — so a pick is scored by
+    # whether and how fast it got there, and what it made (at the target, or now while still held).
+    if "목표주가(원)" not in history:
+        history["목표주가(원)"] = float("nan")
+    # A stock already above its fair value on 기준일 has no target to reach (it was dear, not cheap).
+    dear = history["목표주가(원)"] <= history["기준가(원)"]
+    history.loc[dear, "목표주가(원)"] = float("nan")
+    has_target = history["목표주가(원)"].notna()
+    hits = [
+        _target_hit(*series[str(code).zfill(6)], _day(day), base, target)
+        for code, day, base, target in zip(
+            history["종목코드"], history["기준일"], history["기준가(원)"], history["목표주가(원)"]
+        )
+    ]
+    history["목표까지(%)"] = (history["목표주가(원)"] / history["기준가(원)"] - 1) * 100
+    history["목표 도달일"] = [hit for hit, *_ in hits]
+    history["도달까지 일수"] = [days for _, days, _, _ in hits]
+    history["상태"] = [
+        "" if not has and not is_dear else "이미 비쌈(목표 없음)" if not has else "도달(매도)" if hit else "판단 불가(분할)" if worst is None else "보유 중"
+        for has, is_dear, (hit, _, _, worst) in zip(has_target, dear, hits)
+    ]
+    history["결과 수익률(%)"] = [
+        (sold / base - 1) * 100 if sold else now
+        for (_, _, sold, _), base, now in zip(hits, history["기준가(원)"], history["수익률(%)"])
+    ]
+    history.loc[~has_target, "결과 수익률(%)"] = None
+    history["도달 전 최저(%)"] = [worst for *_, worst in hits]
+
     for months in HORIZONS:
         fixed = [
             _at_horizon(*series[str(code).zfill(6)], _day(day), base, months, today)
@@ -275,6 +327,12 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
             상승종목비율=("수익률(%)", lambda values: (values > 0).mean() * 100),
             평균최대상승률=("최대 상승률(%)", "mean"),
             중앙최대상승률=("최대 상승률(%)", "median"),
+            목표있음=("목표주가(원)", "count"),
+            목표까지=("목표까지(%)", "mean"),
+            도달=("상태", lambda values: (values == "도달(매도)").sum()),
+            도달일수=("도달까지 일수", "median"),
+            결과수익률=("결과 수익률(%)", "mean"),
+            도달전최저=("도달 전 최저(%)", "median"),
             **{
                 f"{months}개월 {label}": (f"{months}개월 {column}", how)
                 for months in HORIZONS
@@ -293,8 +351,25 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
             "상승종목비율": "오른 종목 비율(%)",
             "평균최대상승률": "평균 최대 상승률(%)",
             "중앙최대상승률": "최대 상승률 중앙값(%)",
+            "목표있음": "목표 있는 종목수",
+            "목표까지": "기준일 목표까지 평균(%)",
+            "도달": "목표 도달(매도) 종목수",
+            "도달일수": "도달까지 일수 중앙값",
+            "결과수익률": "결과 수익률 평균(%)",
+            "도달전최저": "도달 전 최저 중앙값(%)",
         })
         .sort_values(["기준일", "그룹"], ascending=[False, True])
     )
+    summary.insert(
+        summary.columns.get_loc("목표 도달(매도) 종목수") + 1, "목표 도달률(%)",
+        summary["목표 도달(매도) 종목수"] / summary["목표 있는 종목수"].where(lambda n: n > 0) * 100,
+    )
+    # Target-based columns first: that is how the rule is judged; fixed-period returns stay as extra.
+    first = ["기준일", "그룹", "종목수", "경과일", "목표 있는 종목수", "기준일 목표까지 평균(%)", "목표 도달(매도) 종목수",
+             "목표 도달률(%)", "도달까지 일수 중앙값", "결과 수익률 평균(%)", "도달 전 최저 중앙값(%)"]
+    summary = summary[first + [c for c in summary.columns if c not in first]]
+    lead = ["기준일", "그룹", "순위", "종목코드", "종목명", "기준가(원)", "목표주가(원)", "목표까지(%)", "상태",
+            "목표 도달일", "도달까지 일수", "결과 수익률(%)", "도달 전 최저(%)"]
+    history = history[lead + [c for c in history.columns if c not in lead]]
     detail = history.sort_values(["기준일", "그룹", "순위"], ascending=[False, True, True])
     return summary, detail
