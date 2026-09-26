@@ -1,0 +1,281 @@
+"""종목 진단기: one stock through the same rule-v3 judgment the 추천기 uses, laid out to be read.
+
+For a stock (name or code) and a 기준일 (default the latest trading day) it shows each 고정 check
+with its number, the two appraisers and the 목표주가, the catalysts, ten years of statements, and
+charts — price with 10·20·60·120-day averages, volume, 일목균형표 (from the 한국투자 high/low) and
+cumulative investor flows. Only data known on the 기준일 is used, as in the 추천기.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from pathlib import Path
+import re
+
+import pandas as pd
+from openpyxl.chart import BarChart, LineChart, Reference
+from openpyxl.styles import Alignment, Font, PatternFill
+
+from smartmoney import gui_excel as g
+from smartmoney.analysis import kis
+from smartmoney.analysis.opendart import (
+    FS_NAMES, REPORT_CODES, _annual_series, _fetch_statement_rows, _NoStatement, fetch_per_batch,
+    load_api_key, load_corp_codes,
+)
+from smartmoney.analysis.price import _subtract_months, analyze_prices
+from smartmoney.analysis.valuation import (
+    CHECK_MARGIN, CHECK_MAX_DEBT, CHECK_ROE, LONG_MIN_YEARS, LONG_YEARS, owner_earnings,
+)
+
+CHART_DAYS = 250  # about a year of trading days on the charts
+PASS, FAIL, NA = "✅ 통과", "❌ 탈락", "— 판단 불가"
+
+
+def resolve(query: str) -> tuple[str, str]:
+    """(code, name) from a 6-character code or a name (exact, else the one name containing it)."""
+    stocks, _ = g.kis_stocks_and_day()
+    text = query.strip()
+    for code, name in stocks:
+        if text.upper() == code or text == name:
+            return code, name
+    found = [(code, name) for code, name in stocks if text in name]
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise ValueError(f"'{text}' 종목을 찾지 못했습니다 (코스피·코스닥, 가격 자료에 있는 종목만).")
+    raise ValueError(f"'{text}'이(가) 들어간 종목이 여러 개입니다: " + ", ".join(name for _, name in found[:10]))
+
+
+def _supply_top(code: str, end: date) -> bool | None:
+    """Whether the stock was in that day's frozen top-30 supply pool, from the 추천기 result of
+    that 기준일 if one exists (the rank needs every stock); None when there is none."""
+    runs = sorted(
+        path for path in Path("output").glob(f"스마트머니_분석_*~{end:%Y%m%d}_실행*.xlsx") if "사용자조건" not in path.name
+    )
+    if not runs:
+        return None
+    supply = pd.read_excel(runs[-1], "수급 전체 분석", dtype={"종목코드": str})
+    supply["종목코드"] = supply["종목코드"].str.zfill(6)
+    pool = g.eligible_scores(supply).sort_values("수급가격점수", ascending=False).head(g.FROZEN_RULES.pool)
+    return code in set(pool["종목코드"])
+
+
+def _ten_years(api_key: str, code: str, annual_year: int, fs_label: str) -> pd.DataFrame:
+    """Yearly lines from the same four annual reports the v3 view reads (cached, no new calls)."""
+    corps = load_corp_codes(api_key, Path("output") / "opendart" / "corpCode.zip")
+    corp = corps.get(code)
+    fs_div = next((key for key, label in FS_NAMES.items() if label == fs_label), "CFS")
+    years: dict[int, dict] = {}
+    if corp:
+        for back in (0, 2, 5, 8):
+            try:
+                rows = _fetch_statement_rows(api_key, corp["corp_code"], annual_year - back, "11011", fs_div)
+            except _NoStatement:
+                continue
+            for year, values in _annual_series(rows, annual_year - back).items():
+                years.setdefault(year, values)
+    recent = sorted(years, reverse=True)[:LONG_YEARS]
+    ratios = [years[y]["ppe"] / years[y]["revenue"] for y in recent if years[y].get("ppe") and years[y].get("revenue")]
+    ppe_to_sales = sum(ratios) / len(ratios) if ratios else None
+    table = []
+    for year in sorted(recent):
+        data = years[year]
+        revenue, op, net, equity = (data.get(k) for k in ("revenue", "operating_income", "net_income", "equity"))
+        oe = owner_earnings(years, year, ppe_to_sales)
+        table.append({
+            "사업연도": year,
+            "매출(억원)": revenue / 1e8 if revenue is not None else None,
+            "영업이익(억원)": op / 1e8 if op is not None else None,
+            "순이익(억원)": net / 1e8 if net is not None else None,
+            "영업이익률(%)": op / revenue * 100 if op is not None and revenue else None,
+            "ROE(%)": net / equity * 100 if net is not None and equity else None,
+            "영업활동현금흐름(억원)": data["cfo"] / 1e8 if data.get("cfo") is not None else None,
+            "오너어닝(억원)": oe / 1e8 if oe is not None else None,
+        })
+    return pd.DataFrame(table)
+
+
+def _chart_table(daily: pd.DataFrame, end: date) -> pd.DataFrame:
+    """Price, averages, 일목균형표 lines and cumulative flows by day (선행스팬 drawn 26 days ahead)."""
+    days = daily.loc[daily["date"] <= end.strftime("%Y%m%d")].copy()
+    for column in ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr", "acml_vol"):
+        days[column] = pd.to_numeric(days[column], errors="coerce") if column in days else float("nan")
+    close, high, low = days["stck_clpr"], days["stck_hgpr"], days["stck_lwpr"]
+    out = pd.DataFrame({
+        "날짜": pd.to_datetime(days["date"], format="%Y%m%d"),
+        "시가": days["stck_oprc"], "고가": high, "저가": low, "종가": close, "거래량": days["acml_vol"],
+    })
+    for n in (10, 20, 60, 120):
+        out[f"{n}일선"] = close.rolling(n).mean()
+    turning = (high.rolling(9).max() + low.rolling(9).min()) / 2
+    base = (high.rolling(26).max() + low.rolling(26).min()) / 2
+    span1 = (turning + base) / 2
+    span2 = (high.rolling(52).max() + low.rolling(52).min()) / 2
+    out["전환선"], out["기준선"] = turning, base
+    out["후행스팬"] = close.shift(-26)
+    for who, label in (("frgn", "외국인"), ("orgn", "기관"), ("prsn", "개인")):
+        column = f"{who}_ntby_tr_pbmn"
+        values = pd.to_numeric(days[column], errors="coerce") if column in days else pd.Series(0.0, index=days.index)
+        out[f"{label} 누적 순매수(억원)"] = (values.fillna(0) * kis.AMOUNT_UNIT / 1e8).cumsum()
+    out = out.reset_index(drop=True)
+    # 선행스팬 are drawn 26 trading days ahead: extend the table into the future for them.
+    future = pd.bdate_range(out["날짜"].iloc[-1] + timedelta(days=1), periods=26) if len(out) else []
+    out = pd.concat([out, pd.DataFrame({"날짜": future})], ignore_index=True)
+    out["선행스팬1"] = pd.concat([pd.Series([None] * 26), span1.reset_index(drop=True)], ignore_index=True).iloc[: len(out)].values
+    out["선행스팬2"] = pd.concat([pd.Series([None] * 26), span2.reset_index(drop=True)], ignore_index=True).iloc[: len(out)].values
+    return out.tail(CHART_DAYS + 26).reset_index(drop=True)
+
+
+def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path, list[str]]:
+    """Write the 종목진단 workbook and return it with a few summary lines."""
+    say = progress or (lambda message: None)
+    code, name = resolve(query)
+    stocks, latest = g.kis_stocks_and_day()
+    end = as_of or datetime.strptime(latest, "%Y%m%d").date()
+    start = _subtract_months(end, 3)
+    key, secret = kis.load_keys()
+    if not key:
+        raise RuntimeError("한국투자 키가 없습니다 — 설정에서 넣어 주세요.")
+    say(f"{name}: 한국투자 수급·시세 확인 중...")
+    kis.collect([(code, name)], key, secret, end - timedelta(days=int(CHART_DAYS * 1.6)), end)
+    daily = kis._read(kis.DAILY_DIR / f"{code}.csv")
+    window = daily.loc[(daily["date"] >= start.strftime("%Y%m%d")) & (daily["date"] <= end.strftime("%Y%m%d"))]
+    flows = {label: pd.to_numeric(window.get(f"{who}_ntby_tr_pbmn"), errors="coerce").sum() * kis.AMOUNT_UNIT
+             for who, label in (("frgn", "외국인"), ("orgn", "기관"), ("prsn", "개인"))}
+    merged = pd.DataFrame([{
+        "종목명": name, "외국인": flows["외국인"], "기관": flows["기관"], "개인(순매수원금)": flows["개인"],
+        "개인(부호반전)": -flows["개인"], "총합계(스마트머니우위)": flows["외국인"] + flows["기관"] - flows["개인"],
+    }])
+    say(f"{name}: 가격 분석 중...")
+    scores, price_errors, _ = analyze_prices(merged, 3, as_of=as_of)
+    if scores.empty:
+        raise RuntimeError(f"{name} 가격을 분석하지 못했습니다: " + "; ".join(price_errors["오류"].astype(str)))
+    say(f"{name}: OpenDART 재무 확인 중...")
+    api_key = load_api_key(Path("output") / "opendart" / "api_key.dpapi")
+    year, report_name = g.latest_report_default(datetime.combine(end, datetime.min.time()))
+    rows, dart_errors, _ = fetch_per_batch(
+        [{"종목명": name, "종목코드": code}], api_key, year, REPORT_CODES[report_name],
+        Path("output") / "opendart" / "corpCode.zip",
+        prices=g.past_prices(scores, as_of) if as_of is not None else None,
+    )
+    value = pd.DataFrame(rows).reindex(columns=["종목코드", *g.VALUE_COLUMNS, *g.LOOKUP_COLUMNS])
+    frame = scores.drop(columns=[c for c in g.VALUE_COLUMNS if c in scores]).merge(value, on="종목코드")
+    frame = frame.join(g.v3_appraisers(frame))
+    row = frame.iloc[0]
+
+    def number(column: str) -> float | None:
+        value = pd.to_numeric(pd.Series([row.get(column)]), errors="coerce").iloc[0]
+        return None if pd.isna(value) else float(value)
+
+    long_text = str(row.get("장기 체크(10년)") or "")
+    passed = set(re.search(r"\(([^)]*)\)", long_text).group(1).split("·")) if "(" in long_text else set()
+    years_on_file = number("장기 연수")
+    label = str(row.get("가치 판단") or "")
+    trading = number("20일 평균 거래대금(원)")
+    cash, earn = number("현금 감정사(%)"), number("이익 감정사(%)")
+    margin = min(cash, earn) if cash is not None and earn is not None else None
+    close = number("현재종가(원)")
+    target = close * (1 + margin / 100) if close and margin is not None else None
+    financial = "금융업" in long_text
+
+    def mark(ok: bool | None) -> str:
+        return NA if ok is None else PASS if ok else FAIL
+
+    enough = None if financial else (years_on_file or 0) >= LONG_MIN_YEARS
+    optional = sum(name in passed for name in ("ROE", "저부채", "마진"))
+    checks = [
+        ("고정", "연간 재무 자료", f"최소 {LONG_MIN_YEARS}년", f"{years_on_file:.0f}년" if years_on_file else "-", mark(enough)),
+        ("고정", "10년 영업적자 0년", "모든 해 영업이익 > 0", long_text, mark(None if financial or not enough else "영업흑자" in passed)),
+        ("고정", "오너어닝 플러스", "80% 연도 이상", f"10년 평균 {number('오너어닝(10년 평균, 억원)') or 0:,.0f}억, 최근 {number('오너어닝(최근 1년, 억원)') or 0:,.0f}억", mark(None if financial or not enough else "현금" in passed)),
+        ("고정", "선택 2개 이상", f"ROE {CHECK_ROE:g}%(80% 연도)·부채 {CHECK_MAX_DEBT:g}% 미만·10년 평균 이익률 {CHECK_MARGIN:g}%",
+         f"ROE 10년 평균 {number('10년 평균 ROE(%)') or 0:.1f}%, 부채비율 {number('부채비율(%)') or 0:.0f}%, 이익률 {number('10년 평균 영업이익률(%)') or 0:.1f}% → {optional}개",
+         mark(None if financial or not enough else optional >= 2)),
+        ("고정", "재무 주의 신호 없음", "판단불가·주의가 아님", f"{label} {row.get('주의 신호') or ''}".strip(), mark(label not in ("판단불가", "주의(일회성 의심)", "주의(데이터 확인)"))),
+        ("고정", "거래대금", f"20일 평균 {g.MIN_TRADING_VALUE / 1e8:g}억 원 이상", f"{(trading or 0) / 1e8:.1f}억 원", mark(None if trading is None else trading >= g.MIN_TRADING_VALUE)),
+        ("저평가", "현금 감정사", "> 0%", f"{cash:+.1f}%" if cash is not None else "-", mark(None if cash is None else cash > 0)),
+        ("저평가", "이익 감정사", "> 0%", f"{earn:+.1f}%" if earn is not None else "-", mark(None if earn is None else earn > 0)),
+    ]
+    fixed_ok = all(result == PASS for *_, result in checks)
+    supply_ok = flows["외국인"] > 0 and flows["기관"] > 0 and flows["개인"] < 0
+    top = _supply_top(code, end)
+    aligned = bool(row.get("완전 정배열(10·20·60·120)")) if pd.notna(row.get("완전 정배열(10·20·60·120)")) else False
+    catalysts = [
+        ("수급 상위 30", g.CATALYST_WEIGHTS.get("수급 상위", 1) if top else 0,
+         "확인 불가 — 그날 추천기 결과가 없음" if top is None else ("상위 30 안" if top else "상위 30 밖")),
+        ("수급", g.CATALYST_WEIGHTS.get("수급", 1) if supply_ok else 0,
+         f"3개월 외국인 {flows['외국인'] / 1e8:+,.0f}억, 기관 {flows['기관'] / 1e8:+,.0f}억, 개인 {flows['개인'] / 1e8:+,.0f}억"),
+        ("완전 정배열", 1 if aligned else 0, "10≥20≥60≥120일선" + (" 맞음" if aligned else " 아님")),
+    ]
+    score = sum(points for _, points, _ in catalysts)
+    failed = [f"{item}({value})" for kind, item, _, value, result in checks if result != PASS]
+    if fixed_ok:
+        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%), 촉매 {score}점"
+    else:
+        verdict = "고정 탈락 — " + ", ".join(failed[:3])
+
+    say(f"{name}: 엑셀 만드는 중...")
+    annual_year = year - 1 if REPORT_CODES[report_name] != "11011" else year
+    statements = _ten_years(api_key, code, annual_year, str(row.get("재무제표 기준") or ""))
+    chart = _chart_table(daily, end)
+    summary = pd.DataFrame(
+        [("결론", "", "", verdict, ""),
+         ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
+         ("기준", "현재가", "", f"{close:,.0f}원" if close else "-", ""),
+         ("기준", "목표주가(두 감정사 중 낮은 쪽)", "", f"{target:,.0f}원" if target else "-", ""),
+         *checks,
+         *[("촉매", item, f"{points}점", detail, "") for item, points, detail in catalysts],
+         ("촉매", "촉매 점수 합계", "0~8", f"{score}점", "")],
+        columns=["구분", "항목", "기준", "값", "판정"],
+    )
+    out = Path("output") / f"종목진단_{name}_{end:%Y%m%d}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        summary.to_excel(writer, "진단 요약", index=False)
+        statements.to_excel(writer, "10년 재무", index=False)
+        chart.to_excel(writer, "차트 자료", index=False)
+        sheet = writer.sheets["진단 요약"]
+        for column, width in (("A", 10), ("B", 28), ("C", 44), ("D", 70), ("E", 12)):
+            sheet.column_dimensions[column].width = width
+        for cells in sheet.iter_rows(min_row=1):
+            for cell in cells:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+        sheet["D2"].font = Font(bold=True, size=12)
+        sheet["D2"].fill = PatternFill("solid", fgColor="E2EFDA" if fixed_ok else "FCE4D6")
+        _charts(writer.book, writer.sheets["차트 자료"], len(chart), writer.sheets["10년 재무"], len(statements))
+    lines = [f"{name}({code}) {end:%Y-%m-%d}", verdict]
+    return out, lines
+
+
+def _charts(book, data, rows: int, finance, years: int) -> None:
+    """Price/averages, volume, 일목균형표 and flows from the 차트 자료 sheet; profits from 10년 재무."""
+    sheet = book.create_sheet("차트", 1)
+    header = {cell.value: cell.column for cell in data[1]}
+    dates = Reference(data, min_col=header["날짜"], min_row=2, max_row=rows + 1)
+
+    def line(title: str, names: list[str], anchor: str, height: float = 9, width: float = 26) -> None:
+        chart = LineChart()
+        chart.title, chart.height, chart.width = title, height, width
+        for name in names:
+            chart.add_data(Reference(data, min_col=header[name], min_row=1, max_row=rows + 1), titles_from_data=True)
+        chart.set_categories(dates)
+        chart.x_axis.number_format = "yy-mm"
+        for series in chart.series:
+            series.smooth = False
+            series.graphicalProperties.line.width = 12000
+        sheet.add_chart(chart, anchor)
+
+    line("주가와 이동평균", ["종가", "10일선", "20일선", "60일선", "120일선"], "A1")
+    volume = BarChart()
+    volume.title, volume.height, volume.width = "거래량", 5, 26
+    volume.add_data(Reference(data, min_col=header["거래량"], min_row=1, max_row=rows + 1), titles_from_data=True)
+    volume.set_categories(dates)
+    sheet.add_chart(volume, "A19")
+    line("일목균형표 (선행스팬 사이가 구름)", ["종가", "전환선", "기준선", "선행스팬1", "선행스팬2", "후행스팬"], "A29")
+    line("차트 기간 누적 순매수(억원)", ["외국인 누적 순매수(억원)", "기관 누적 순매수(억원)", "개인 누적 순매수(억원)"], "A47")
+    if years:
+        profit = BarChart()
+        profit.title, profit.height, profit.width = "10년 영업이익·오너어닝(억원)", 8, 26
+        head = {cell.value: cell.column for cell in finance[1]}
+        for name in ("영업이익(억원)", "오너어닝(억원)"):
+            profit.add_data(Reference(finance, min_col=head[name], min_row=1, max_row=years + 1), titles_from_data=True)
+        profit.set_categories(Reference(finance, min_col=head["사업연도"], min_row=2, max_row=years + 1))
+        sheet.add_chart(profit, "A65")
