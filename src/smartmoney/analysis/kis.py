@@ -174,35 +174,71 @@ def _day_before(day: str) -> str:
     return (datetime.strptime(day, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
 
 
-def fill(code: str, start: str, end: str, app_key: str, app_secret: str, token: str, pace) -> int:
-    """Fetch what the store lacks of start~end (YYYYMMDD) for one stock, 30 trading days a call.
+FLOORS_PATH = ROOT / "첫거래일.json"  # stock → first day the API has (listed later), so it is not asked again
+_floors_lock = threading.Lock()
 
-    New days after the stored ones are fetched from `end` back to the store; missing days before
-    it from the store's first day back to `start`. A stock listed later simply runs out of days.
+
+def _floors() -> dict[str, str]:
+    try:
+        return json.loads(FLOORS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_floor(code: str, day: str) -> None:
+    with _floors_lock:
+        floors = _floors()
+        floors[code] = max(day, floors.get(code, ""))
+        FLOORS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        FLOORS_PATH.write_text(json.dumps(floors, ensure_ascii=False), encoding="utf-8")
+
+
+def trading_days(start: str, end: str) -> list[str]:
+    """Market days in start~end (YYYYMMDD), from 삼성전자's daily price history."""
+    from .price import BASE_URL as PRICE_URL, _get_json
+
+    history = _get_json(f"{PRICE_URL}/s/005930_history.json")
+    at = history["columns"].index("date")
+    days = sorted({str(row[at]).replace("-", "")[:8] for row in history["rows"]})
+    return [day for day in days if start <= day <= end]
+
+
+def missing_days(code: str, needed: list[str], floors: dict[str, str] | None = None) -> list[str]:
+    stored = set(_stored_dates(code))
+    floor = (floors if floors is not None else _floors()).get(code, "")
+    return [day for day in needed if day not in stored and day >= floor]
+
+
+def fill(code: str, needed: list[str], app_key: str, app_secret: str, token: str, pace) -> int:
+    """Fetch only the market days of `needed` the store lacks, 30 trading days a call from the
+    latest missing one back — a gap in the middle is found too, and nothing outside is fetched.
+
+    Days a call covered but did not return (a trading halt, or before listing) count as settled,
+    so a stock never loops; before-listing is remembered so it is not asked again next time.
     """
-    stored = _stored_dates(code)
+    missing = missing_days(code, needed)
     calls = 0
-    ranges = []
-    if stored.empty:
-        ranges.append((end, start))
-    else:
-        if stored.max() < end:
-            ranges.append((end, stored.max()))  # walk back until reaching what is stored
-        if stored.min() > start:
-            ranges.append((_day_before(stored.min()), start))
-    for until, stop in ranges:
-        while until >= stop:
-            pace.wait()
-            days = investor_days(code, until, app_key, app_secret, token)
-            calls += 1
-            if days.empty:
-                break
-            _merge(code, days)
-            first = days["date"].min()
-            if first >= until:  # nothing earlier (listing day reached)
-                break
-            until = _day_before(first)
+    while missing:
+        until = missing[-1]
+        pace.wait()
+        days = investor_days(code, until, app_key, app_secret, token)
+        calls += 1
+        if days.empty:
+            _set_floor(code, _next_day(until))
+            missing = [day for day in missing if day > until]
+            continue
+        _merge(code, days)
+        first = days["date"].min()
+        if len(days) < 30 and first > missing[0]:
+            _set_floor(code, first)  # the API has nothing earlier: listed on or after `first`
+        missing = [day for day in missing if day < first and day not in set(days["date"])]
+        if len(days) < 30:
+            missing = []
     return calls
+
+
+def _next_day(day: str) -> str:
+    return (datetime.strptime(day, "%Y%m%d") + timedelta(days=1)).strftime("%Y%m%d")
 
 
 def collect(
@@ -210,12 +246,16 @@ def collect(
 ) -> list[dict]:
     """Bring the store up to start~end for every stock; what is already stored is not fetched again.
     Returns the failures."""
-    first, last = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+    needed = trading_days(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+    floors = _floors()
+    stocks = [(code, name) for code, name in stocks if missing_days(code, needed, floors)]
+    if not stocks:
+        return []
     token = access_token(app_key, app_secret)
     pace, errors = _Pace(), []
     with ThreadPoolExecutor(max_workers=4) as executor:
         jobs = {
-            executor.submit(fill, code, first, last, app_key, app_secret, token, pace): (code, name)
+            executor.submit(fill, code, needed, app_key, app_secret, token, pace): (code, name)
             for code, name in stocks
         }
         for done, future in enumerate(as_completed(jobs), 1):
@@ -242,27 +282,24 @@ def coverage() -> tuple[str | None, str | None]:
     return firsts[len(firsts) // 2], max(lasts)
 
 
-# The first stored day may fall a few days after 시작일 (a weekend or holiday) and still cover it.
-START_SLACK_DAYS = 5
-COVERED_SHARE = 0.95  # use the API files only when this share of stocks reaches back to 시작일
+COVERED_SHARE = 0.95  # use the API files only when this share of stocks holds every day of the period
+MISSING_ALLOWED = 2  # days a stock may lack inside the period (a trading halt) and still count as full
 
 
 def covers(stocks: list[tuple[str, str]], start: date, end: date) -> tuple[bool, str]:
-    """Whether the store holds start~end for nearly every stock, and a line saying how far it goes."""
-    first_needed = (start + timedelta(days=START_SLACK_DAYS)).strftime("%Y%m%d")
-    reach, total = 0, 0
+    """Whether nearly every stock holds every market day of start~end (checked day by day against
+    the calendar, so a gap in the middle counts), and a line saying how far the store goes."""
+    needed = trading_days(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+    floors = _floors()
+    full = total = 0
     for code, _ in stocks:
-        path = DAILY_DIR / f"{code}.csv"
-        if not path.exists():
-            continue
-        dates = pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
-        if not len(dates):
+        if not (DAILY_DIR / f"{code}.csv").exists():
             continue
         total += 1
-        reach += dates.min() <= first_needed and dates.max() >= end.strftime("%Y%m%d")
+        full += len(missing_days(code, needed, floors)) <= MISSING_ALLOWED
     first, last = coverage()
-    share = reach / total if total else 0.0
-    return share >= COVERED_SHARE, f"한국투자 일별 수급 {first}~{last} 저장, 시작일~기준일을 채운 종목 {share:.0%}"
+    share = full / total if total else 0.0
+    return share >= COVERED_SHARE, f"한국투자 일별 수급 {first}~{last} 저장, 시작일~기준일 거래일을 다 가진 종목 {share:.0%}"
 
 
 def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folder: Path) -> dict:
