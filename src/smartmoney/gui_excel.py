@@ -1429,7 +1429,7 @@ class App:
         day_row = ttk.Frame(strategy)
         day_row.grid(row=1, column=1, sticky="w", pady=(10, 0))
         ttk.Entry(day_row, textvariable=self.as_of, width=11).pack(side="left")
-        ttk.Label(day_row, text="비우면 오늘").pack(side="left", padx=6)
+        ttk.Label(day_row, text="이 날 기준으로 추천 (비우면 오늘)").pack(side="left", padx=6)
         self.recommend_button = ttk.Button(strategy, text="추천", command=self.recommend, width=12)
         self.recommend_button.grid(row=1, column=2, pady=(10, 0))
         ttk.Label(strategy, text="검증 기간", width=9).grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -1440,7 +1440,7 @@ class App:
         ttk.Entry(period, textvariable=self.from_month, width=8).pack(side="left")
         ttk.Label(period, text="~").pack(side="left", padx=4)
         ttk.Entry(period, textvariable=self.to_month, width=8).pack(side="left")
-        ttk.Label(period, text="(연월)").pack(side="left", padx=6)
+        ttk.Label(period, text="이 기간의 과거 성적 (연월)").pack(side="left", padx=6)
         self.validate_button = ttk.Button(strategy, text="검증", command=self.validate, width=12)
         self.validate_button.grid(row=2, column=2, pady=(8, 0))
         strategy.columnconfigure(1, weight=1)
@@ -1555,10 +1555,8 @@ class App:
         ttk.Button(frame, text="저장", command=save).grid(row=len(rows) + 1, column=2, sticky="e")
 
     def show_strategy(self) -> None:
-        name = self.strategy.get()
-        if name != "사용자 조건 (D-V2 변형)":
-            messagebox.showinfo(name, STRATEGIES[name][2] + "\n\n(규칙은 동결 — 바꾸려면 '사용자 조건'을 고르세요.)")
-            return
+        # Editing always means the user's own rules (2026-09-26, user request): switch to 사용자 조건.
+        self.strategy.set("사용자 조건 (D-V2 변형)")
         if self.custom_window is not None and self.custom_window.winfo_exists():
             self.custom_window.deiconify()
             self.custom_window.lift()
@@ -1566,6 +1564,11 @@ class App:
         self.custom_window = tk.Toplevel(self.root)
         self.custom_window.title("사용자 조건 (D-V2 변형)")
         self.custom_window.protocol("WM_DELETE_WINDOW", self.custom_window.withdraw)
+        ttk.Label(
+            self.custom_window, padding=(16, 12, 16, 0), wraplength=360,
+            text="사용자 조건은 D-V2(수급 상위 N 안에서 장기보유 조건 + 저평가)를 바탕으로 조건을 바꿔 보는 곳입니다. "
+                 "여기서 바꾼 조건으로 [추천]·[검증]이 돌고, 성과는 동결 규칙과 따로 기록됩니다.",
+        ).pack(side="top", anchor="w")
         self._build_rule_panel(self.custom_window)
 
     def _build_rule_panel(self, parent) -> None:
