@@ -8,12 +8,12 @@ build/
 *.exe
 *.xlsx
 *.xls
-# Result workbooks can be rebuilt from krx_data + code; the OpenDART key must never be recorded.
-output/*
-# ...but the performance record is the one thing that cannot be rebuilt (the real, forward test).
-!output/history/
-output/history/*
-!output/history/추천기록.csv
+# Result workbooks can be rebuilt; keys and tokens (설정/) must never be recorded.
+output/
+설정/
+# The performance record is the one thing that cannot be rebuilt (the real, forward test).
+기록/*
+!기록/추천기록.csv
 # Raw data (한국투자 일별, OpenDART 재무, 가격 캐시) can be fetched again (2026-09-26); only the
 # list of stocks gone since 2024-09, taken from the old KRX files, is kept in git.
 자료/*

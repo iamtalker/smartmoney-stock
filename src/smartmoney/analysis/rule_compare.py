@@ -6,7 +6,7 @@ picks did over a fixed 1 and 3 months afterwards. Run with:
 
     .venv\\Scripts\\python -m smartmoney.analysis.rule_compare   (PYTHONPATH=src)
 
-It writes output/비교도구/후보공식_비교_실행{시각}.xlsx (keeping only the last few) and changes nothing else.
+It writes output/검증/비교도구/후보공식_비교_실행{시각}.xlsx (keeping only the last few) and changes nothing else.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ ROE_POOL = 30  # rule D takes the best ROE among this many top supply stocks
 MIN_MARKET_CAP = 1_000 * 1e8
 OUTPUT = Path("output")
 # A working file for checking the rules, not for the user: kept apart from the result workbooks.
-COMPARE_DIR = OUTPUT / "비교도구"
+COMPARE_DIR = OUTPUT / "검증" / "비교도구"
 KEEP_COMPARISONS = 3
 # Added 2026-09-25 after HJ중공업 (조선, +36% in the three weeks before 04-24) fell ~50% in D's picks.
 # Thresholds fixed before replaying; these are post-hoc diagnostics, not preregistered rules.

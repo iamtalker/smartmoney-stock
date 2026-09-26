@@ -16,7 +16,7 @@ from smartmoney.analysis.opendart import REPORT_CODES, load_api_key
 as_of = datetime.strptime(sys.argv[1], "%Y%m%d").date()
 months = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 print(f"수급: 한국투자 {g.period_label(months)} (기준일 {as_of:%Y%m%d})")
-api_key = load_api_key(Path("output/opendart/api_key.dpapi"))
+api_key = load_api_key(g.DART_KEY_PATH)
 report_year, report_name = g.latest_report_default(datetime.combine(as_of, datetime.min.time()))
 
 

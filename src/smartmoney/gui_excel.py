@@ -593,7 +593,7 @@ def kis_flow_files(
             if required:
                 raise RuntimeError(line + " — 기간을 다 채우지 못해 분석하지 않았습니다. 다시 실행하면 빠진 날만 이어서 받습니다.")
             return files, line + " → 아직 기간이 모자라 KRX 파일로 분석"
-        folder = Path.cwd() / "output" / "kis" / "파일" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
+        folder = Path.cwd() / "자료" / "한국투자_기간합계" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
         kis.write_krx_files(stocks, begin, end, folder)
         return {category: folder / f"{category}.xlsx" for category in CATEGORIES}, line + " → 한국투자 자료로 분석"
     except Exception as exc:
@@ -1290,7 +1290,9 @@ STRATEGIES = {
 }
 DEFAULT_STRATEGY = "v3 고정+촉매 (주 추천)"
 RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26; written into 조회 기준 and results are reused only when it matches — keep the text
-DART_KEY_PATH = Path("output") / "opendart" / "api_key.dpapi"
+DART_KEY_PATH = Path("설정") / "opendart" / "api_key.dpapi"  # keys under 설정/ (2026-09-26)
+# The performance record — the one thing that cannot be rebuilt — under 기록/ (2026-09-26).
+HISTORY_PATH = Path("기록") / "추천기록.csv"
 
 
 class _Relay:
@@ -1773,7 +1775,7 @@ class App:
             if not done:
                 raise RuntimeError("검증할 기준일을 하나도 만들지 못했습니다.")
             self.events.put(("status", "성과 채점 중(목표 도달)..."))
-            tracked = track_performance(Path("output") / "history" / "추천기록.csv")
+            tracked = track_performance(HISTORY_PATH)
             if tracked is None:
                 raise RuntimeError("성과 기록이 없습니다.")
             report = validation_report(strategy, done, tracked[1])
@@ -1882,7 +1884,7 @@ class App:
                             "OpenDART 하루 조회 한도를 넘었습니다(오류 020). 재무가 일부 빠진 추천은 믿을 수 없어 "
                             "수급 결과만 저장합니다. 한도가 풀리는 내일 다시 실행하세요"
                         )
-                    save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
+                    save_api_key(api_key, DART_KEY_PATH)
                     valuation = pd.DataFrame(rows)
                     per_count = sum(row.get("PER(배)") is not None for row in rows)
                     errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
@@ -1907,7 +1909,7 @@ class App:
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, result_dir or RECOMMEND_DIR,
                 friendly=result_dir is None,
-                history_path=output_dir / "history" / "추천기록.csv",
+                history_path=HISTORY_PATH,
                 as_of=as_of,
                 start=start,
                 rules=rules,
@@ -1995,7 +1997,7 @@ class App:
             # No sheet of its own (v2, 수급만 상위 10): the picks as recorded for that 기준일.
             try:
                 day = result_day(output)
-                record = pd.read_csv(Path("output") / "history" / "추천기록.csv", dtype={"기준일": str}, encoding="utf-8-sig")
+                record = pd.read_csv(HISTORY_PATH, dtype={"기준일": str}, encoding="utf-8-sig")
                 rows = record.loc[
                     (record["기준일"] == f"{day[:4]}-{day[4:6]}-{day[6:]}")
                     & record["그룹"].str.startswith(STRATEGIES[strategy][0] + " (")

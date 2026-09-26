@@ -196,7 +196,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     if scores.empty:
         raise RuntimeError(f"{name} 가격을 분석하지 못했습니다: " + "; ".join(price_errors["오류"].astype(str)))
     say(f"{name}: OpenDART 재무 확인 중...")
-    api_key = load_api_key(Path("output") / "opendart" / "api_key.dpapi")
+    api_key = load_api_key(g.DART_KEY_PATH)
     year, report_name = g.latest_report_default(datetime.combine(end, datetime.min.time()))
     rows, dart_errors, _ = fetch_per_batch(
         [{"종목명": name, "종목코드": code}], api_key, year, REPORT_CODES[report_name],

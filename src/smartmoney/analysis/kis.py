@@ -6,7 +6,7 @@ application and are kept encrypted to this Windows account, like the OpenDART ke
 
 종목별 투자자매매동향(일별) gives the 30 trading days up to any date asked for — back to 2018 at
 least (checked 2026-09-26) — so a period is filled by walking back 30 days at a time. The days are
-stored under output/kis/일별 and never fetched again; from the store the three files the analysis
+stored under 자료/한국투자_일별 and never fetched again; from the store the three files the analysis
 already reads (외국인·기관·개인.xlsx, KRX layout) are written for any period it covers. Besides the
 three investor groups the rows keep 연기금·투신·금융투자 and the day's open·high·low·close·volume.
 """
@@ -47,10 +47,11 @@ KEEP = [
     "fund_ntby_tr_pbmn", "ivtr_ntby_tr_pbmn", "scrt_ntby_tr_pbmn", "insu_ntby_tr_pbmn",
     "pe_fund_ntby_tr_pbmn", "bank_ntby_tr_pbmn", "etc_corp_ntby_tr_pbmn",
 ]
-ROOT = Path("output") / "kis"
+# Keys and the token are kept apart from results and data (2026-09-26, user request).
+ROOT = Path("설정") / "kis"
 KEY_PATH = ROOT / "app_key.dpapi"
 TOKEN_PATH = ROOT / "token.dpapi"
-# Raw data lives under 자료/ (2026-09-26, user request); only the keys and token stay in output/.
+# Raw data lives under 자료/ (2026-09-26, user request).
 DATA = Path("자료")
 DAILY_DIR = DATA / "한국투자_일별"
 

@@ -23,7 +23,7 @@ from .opendart import _dpapi_transform
 
 BASE_URL = "https://api.nhplug.com:8443"
 INVESTOR_PATH = "/krstock/quote/v1/currentInvestor"
-ROOT = Path("output") / "nh"
+ROOT = Path("설정") / "nh"
 KEY_PATH = ROOT / "app_key.dpapi"
 TOKEN_PATH = ROOT / "token.dpapi"
 

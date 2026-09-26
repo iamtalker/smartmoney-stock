@@ -106,7 +106,7 @@ def validation():
     from smartmoney.analysis.tracking import track_performance
 
     days = sorted(datetime.strptime(day, "%Y%m%d").date() for day in g.current_results())[-4:-1]
-    tracked = track_performance(Path("output") / "history" / "추천기록.csv")
+    tracked = track_performance(g.HISTORY_PATH)
     out = g.validation_report(g.DEFAULT_STRATEGY, days, tracked[1])
     out.unlink()  # a check, not a result to keep
     return f"{days[0]}~{days[-1]} 보고서 생성 확인"
