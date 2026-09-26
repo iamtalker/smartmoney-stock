@@ -1525,8 +1525,11 @@ class App:
                     skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
             if skipped:
                 metadata["가치평가"] = skipped
-            requested = len(stocks) if api_key and not skipped else 0
-            warnings = missing_data_warnings(scores, valuation, errors, requested, rules)
+            # Judge the failure rate on the supply candidates as before; the wider market adds many
+            # SPACs, REITs and funds without statements, which would set the warning off every time.
+            requested = sum(stock["종목명"] in candidates for stock in stocks) if api_key and not skipped else 0
+            checked = [e for e in errors if e.get("분류") != "OpenDART" or e.get("종목명") in candidates]
+            warnings = missing_data_warnings(scores, valuation, checked, requested, rules)
             metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
 
             output = write_analysis_report(
