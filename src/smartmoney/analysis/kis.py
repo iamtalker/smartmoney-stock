@@ -16,6 +16,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -155,19 +156,37 @@ def investor_days(code: str, until: str, app_key: str, app_secret: str, token: s
     return frame.sort_values("date")
 
 
+def _valid(frame: pd.DataFrame) -> pd.DataFrame:
+    """Only rows whose date is a real YYYYMMDD (a line torn by two writers is dropped; its day is
+    simply missing and fetched again next time)."""
+    dates = frame["date"].astype(str)
+    return frame.loc[dates.str.fullmatch(r"(19|20)\d{6}")]
+
+
+def _read(path: Path) -> pd.DataFrame:
+    try:
+        return _valid(pd.read_csv(path, dtype={"date": str}))
+    except (OSError, ValueError, pd.errors.ParserError):
+        return pd.DataFrame(columns=["date"])
+
+
 def _merge(code: str, days: pd.DataFrame) -> None:
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
     path = DAILY_DIR / f"{code}.csv"
     if path.exists():
-        days = pd.concat([pd.read_csv(path, dtype={"date": str}), days.astype({"date": str})])
-    days.drop_duplicates("date", keep="last").sort_values("date").to_csv(path, index=False)
+        days = pd.concat([_read(path), days.astype({"date": str})])
+    # Written to a side file and swapped in whole, so a stopped or overlapping run never leaves
+    # half a file behind (2026-09-26: nine files had a torn last line from two runs at once).
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
+    _valid(days).drop_duplicates("date", keep="last").sort_values("date").to_csv(temp, index=False)
+    os.replace(temp, path)
 
 
 def _stored_dates(code: str) -> pd.Series:
     path = DAILY_DIR / f"{code}.csv"
     if not path.exists():
         return pd.Series(dtype=str)
-    return pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
+    return _read(path)["date"]
 
 
 def _day_before(day: str) -> str:
@@ -273,7 +292,7 @@ def coverage() -> tuple[str | None, str | None]:
     """First and last stored day over all stocks (the last day of the widest-reaching stock)."""
     firsts, lasts = [], []
     for path in DAILY_DIR.glob("*.csv"):
-        dates = pd.read_csv(path, dtype={"date": str}, usecols=["date"])["date"]
+        dates = _read(path)["date"]
         if len(dates):
             firsts.append(dates.min()); lasts.append(dates.max())
     if not firsts:
@@ -315,7 +334,7 @@ def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folde
         path = DAILY_DIR / f"{code}.csv"
         if not path.exists():
             continue
-        days = pd.read_csv(path, dtype={"date": str})
+        days = _read(path)
         if days["date"].min() > first:
             short += 1  # the store does not reach back to the start for this stock
         window = days.loc[(days["date"] >= first) & (days["date"] <= last)]
