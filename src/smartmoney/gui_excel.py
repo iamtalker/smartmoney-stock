@@ -1295,28 +1295,45 @@ class _Relay:
             self.window.events.put(event)
 
 
-def month_days(first: str, last: str) -> list:
-    """The last market day of each month from `first` to `last` (YYYYMM or YYYYMMDD), up to yesterday."""
+# Results made from this run time on already follow the current rules (v3 final), even those made
+# before 규칙 버전 was written into 조회 기준.
+RULES_SINCE = "20260926_183000"
+
+
+def current_results() -> dict[str, Path]:
+    """기준일 (YYYYMMDD) → the newest result made under the current rules (user-rule files aside)."""
+    found: dict[str, Path] = {}
+    for path in sorted(Path("output").glob("스마트머니_분석_*~*_실행*.xlsx")):
+        match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
+        if not match or "사용자조건" in path.name:
+            continue
+        current = match.group(2) >= RULES_SINCE
+        if not current:
+            try:
+                current = bool((pd.read_excel(path, "조회 기준")["값"].astype(str) == RULE_TAG).any())
+            except (ValueError, OSError, KeyError):
+                current = False
+        if current:
+            found[match.group(1)] = path
+    return found
+
+
+def month_days(first: str, last: str) -> tuple[list, int]:
+    """One 기준일 per month from `first` to `last` (YYYYMM), up to yesterday: a day that already has a
+    result under the current rules if the month has one (so it is reused), else the month's last
+    market day. Returns the days and how many of them are reused."""
     start, end = first[:6] + "01", last[:6] + "31"
     days = kis.trading_days(start, min(end, (datetime.now().date() - timedelta(days=1)).strftime("%Y%m%d")))
+    made = current_results()
     by_month: dict[str, str] = {}
     for day in days:
         by_month[day[:6]] = day
-    return [datetime.strptime(day, "%Y%m%d").date() for day in sorted(by_month.values())]
-
-
-def reusable_result(as_of) -> Path | None:
-    """A result already made for this 기준일 under the current rules (so 검증 need not run it again)."""
-    for path in sorted(Path("output").glob(f"스마트머니_분석_*~{as_of:%Y%m%d}_실행*.xlsx"), reverse=True):
-        if "사용자조건" in path.name:
-            continue
-        try:
-            meta = pd.read_excel(path, "조회 기준")
-        except (ValueError, OSError):
-            continue
-        if (meta["값"].astype(str) == RULE_TAG).any():
-            return path
-    return None
+    reused = 0
+    for month in by_month:
+        existing = sorted(day for day in made if day[:6] == month)
+        if existing:
+            by_month[month], reused = existing[-1], reused + 1
+    return [datetime.strptime(day, "%Y%m%d").date() for day in sorted(by_month.values())], reused
 
 
 def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
@@ -1375,8 +1392,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 분석")
-        root.geometry("760x520")
-        root.minsize(700, 480)
+        root.geometry("720x430")
+        root.minsize(680, 420)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.custom_window = None
         self.rule_vars: dict[str, tk.Variable] = {}
@@ -1395,27 +1412,29 @@ class App:
         strategy = ttk.LabelFrame(body, text="전략", padding=10)
         strategy.pack(fill="x")
         self.strategy = tk.StringVar(value=DEFAULT_STRATEGY)
-        ttk.Combobox(strategy, textvariable=self.strategy, values=tuple(STRATEGIES), state="readonly", width=34).grid(row=0, column=0, sticky="w")
-        ttk.Button(strategy, text="조건 보기·수정", command=self.show_strategy).grid(row=0, column=1, padx=8)
-        ttk.Label(strategy, text="기준일").grid(row=1, column=0, sticky="w", pady=(10, 0))
+        ttk.Combobox(strategy, textvariable=self.strategy, values=tuple(STRATEGIES), state="readonly", width=34).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Button(strategy, text="조건 보기·수정", command=self.show_strategy).grid(row=0, column=2)
+        ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
         self.as_of = tk.StringVar()
         day_row = ttk.Frame(strategy)
-        day_row.grid(row=1, column=0, sticky="e", pady=(10, 0))
+        day_row.grid(row=1, column=1, sticky="w", pady=(10, 0))
         ttk.Entry(day_row, textvariable=self.as_of, width=11).pack(side="left")
         ttk.Label(day_row, text="비우면 오늘").pack(side="left", padx=6)
         self.recommend_button = ttk.Button(strategy, text="추천", command=self.recommend, width=12)
         self.recommend_button.grid(row=1, column=2, pady=(10, 0))
-        ttk.Label(strategy, text="검증 기간").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(strategy, text="검증 기간", width=9).grid(row=2, column=0, sticky="w", pady=(8, 0))
         period = ttk.Frame(strategy)
-        period.grid(row=2, column=0, sticky="e", pady=(8, 0))
-        self.from_month, self.to_month = tk.StringVar(value="202501"), tk.StringVar(value=f"{datetime.now():%Y%m}")
+        period.grid(row=2, column=1, sticky="w", pady=(8, 0))
+        self.from_month = tk.StringVar(value=f"{_subtract_months(datetime.now().date(), 12):%Y%m}")
+        self.to_month = tk.StringVar(value=f"{datetime.now():%Y%m}")
         ttk.Entry(period, textvariable=self.from_month, width=8).pack(side="left")
         ttk.Label(period, text="~").pack(side="left", padx=4)
         ttk.Entry(period, textvariable=self.to_month, width=8).pack(side="left")
         ttk.Label(period, text="(연월)").pack(side="left", padx=6)
         self.validate_button = ttk.Button(strategy, text="검증", command=self.validate, width=12)
         self.validate_button.grid(row=2, column=2, pady=(8, 0))
-        strategy.columnconfigure(0, weight=1)
+        strategy.columnconfigure(1, weight=1)
 
         stock = ttk.LabelFrame(body, text="종목 분석", padding=10)
         stock.pack(fill="x", pady=(12, 0))
@@ -1433,9 +1452,7 @@ class App:
         data.pack(fill="x", pady=(12, 0))
         self.data_line = tk.StringVar(value="자료 확인 중...")
         ttk.Label(data, textvariable=self.data_line, wraplength=560).pack(side="left")
-        self.backfill_button = ttk.Button(data, text="과거 자료 채우기", command=self.backfill)
-        self.backfill_button.pack(side="right")
-        self.buttons = (self.recommend_button, self.validate_button, self.diagnose_button, self.backfill_button)
+        self.buttons = (self.recommend_button, self.validate_button, self.diagnose_button)
         threading.Thread(target=self._data_status, daemon=True).start()
         root.after(100, self.poll)
 
@@ -1648,9 +1665,9 @@ class App:
 
     def validate(self) -> None:
         try:
-            days = month_days(self.from_month.get().strip(), self.to_month.get().strip())
+            days, reused = month_days(self.from_month.get().strip(), self.to_month.get().strip())
         except Exception:
-            days = []
+            days, reused = [], 0
         if not days:
             messagebox.showerror("검증 기간", "검증 기간을 202501 ~ 202603처럼 연월로 넣어 주세요(오늘 이전).")
             return
@@ -1664,9 +1681,10 @@ class App:
         strategy = self.strategy.get()
         if not messagebox.askyesno(
             "검증",
-            f"{strategy}\n{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}, 기준일 {len(days)}개.\n\n"
-            "기준일마다 그날 자료로 추천을 다시 만듭니다(이미 만든 날은 재사용). 처음이면 오래 걸리고, "
-            "OpenDART 하루 한도에 걸리면 거기까지 하고 멈춥니다 — 다음 날 다시 누르면 이어서 합니다. 시작할까요?",
+            f"{strategy}\n{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}, 기준일 {len(days)}개(매달 하나)\n"
+            f"• 이미 만든 결과 재사용: {reused}개\n• 새로 만들 기준일: {len(days) - reused}개\n\n"
+            "새로 만드는 날은 그날의 수급·재무·가격 중 아직 없는 것만 받습니다(처음 보는 기간이면 오래 걸림). "
+            "OpenDART 하루 한도에 걸리면 거기까지 하고 멈추고, 다음에 누르면 이어서 합니다. 시작할까요?",
         ):
             return
         self._busy(True)
@@ -1677,7 +1695,7 @@ class App:
             api_key = load_api_key(DART_KEY_PATH)
             done = []
             for number, day in enumerate(days, 1):
-                if rules == FROZEN_RULES and reusable_result(day):
+                if rules == FROZEN_RULES and f"{day:%Y%m%d}" in current_results():
                     done.append(day)
                     continue
                 self.events.put(("status", f"검증 {number}/{len(days)} — {day:%Y-%m-%d} 기준 추천 만드는 중..."))
@@ -1720,155 +1738,6 @@ class App:
             self.events.put(("file_done", "종목 분석", "\n".join(lines), out))
         except Exception as exc:
             self.events.put(("fail", "종목 분석 오류", str(exc)))
-
-    def backfill(self) -> None:
-        if not self._keys_ready() or not messagebox.askyesno(
-            "과거 자료 채우기", "한국투자 일별 자료를 아직 없는 가장 최근 1년치만 받습니다(전 종목, 30분~1시간). 시작할까요?"
-        ):
-            return
-        self._busy(True)
-        threading.Thread(target=self._backfill, daemon=True).start()
-
-    def _backfill(self) -> None:
-        try:
-            stocks, latest = kis_stocks_and_day()
-            kis.backfill(
-                stocks, datetime.strptime(latest, "%Y%m%d").date(), 1,
-                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
-                log=lambda line: self.events.put(("status", line)),
-            )
-            self._data_status()
-            self.events.put(("idle", "과거 자료 채우기 끝"))
-        except Exception as exc:
-            self.events.put(("fail", "과거 자료 채우기 오류", str(exc)))
-
-    def analyze(
-        self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
-        as_of=None, start=None, rules: RuleParams = FROZEN_RULES,
-    ) -> None:
-        try:
-            output_dir = Path.cwd() / "output"
-            self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
-            files, flow_note = kis_flow_files(
-                files, months, start, as_of, required=files is None,
-                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
-            )
-            merged = combine_files(files, rules)
-            if merged.empty:
-                raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
-            # The fixed point is judged over every stock, not only the supply candidates (혼돈·고정·촉매,
-            # 2026-09-26), so all of them are priced; the supply sheets still hold the candidates only.
-            universe_merged, universe_codes, ambiguous = universe_with_codes(files)
-            self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중(전 종목)..."))
-            universe, price_errors, metadata = analyze_prices(
-                universe_merged,
-                months,
-                progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
-                as_of=as_of,
-                start=start,
-            )
-            universe["수급 조건"] = universe["종목명"].map(dict(zip(universe_merged["종목명"], universe_merged["수급 조건"])))
-            candidates = set(merged["종목명"])
-            scores = universe.loc[universe["종목명"].isin(candidates)].drop(columns="수급 조건").reset_index(drop=True)
-            price_errors = price_errors.loc[price_errors["종목명"].isin(candidates)]
-            if ambiguous:
-                metadata["고정+촉매 제외(종목명 중복)"] = ", ".join(ambiguous)
-            if flow_note:
-                metadata = {"수급 출처": flow_note, **metadata}
-            if as_of is not None:
-                metadata["분석 기준일"] = (
-                    f"{as_of:%Y-%m-%d} 과거 시점 분석 — 가격·시가총액·주가변동률은 그날 종가, 재무는 그날 이미 제출 기한이 지난 "
-                    f"보고서({year}년 {report_code})만 사용. 수급 파일도 그날까지의 기간으로 받아야 함"
-                )
-            errors = [
-                {"종목코드": "", "종목명": error["종목명"], "분류": "가격", "오류": error["오류"]}
-                for error in price_errors.to_dict("records")
-            ]
-
-            valuation = None
-            per_count = None
-            skipped = ""
-            if not api_key:
-                skipped = "OpenDART 인증키가 없어 가치평가를 생략했습니다."
-            else:
-                try:
-                    # Only candidates above the market-cap floor reach the result sheets, so only they need statements.
-                    top_codes = set(eligible_scores(scores, rules)["종목코드"].astype(str).str.zfill(6))
-                    stocks = [
-                        stock for stock in filtered_stocks_with_codes(files, rules)
-                        if str(stock["종목코드"]).zfill(6) in top_codes
-                    ]
-                    # Plus every other stock above the floor, for the fixed point over the whole market.
-                    wide = universe.loc[universe["시가총액(원)"] >= MIN_MARKET_CAP, "종목명"]
-                    known = {stock["종목명"] for stock in stocks}
-                    stocks += [
-                        {"종목명": name, "종목코드": universe_codes[name]}
-                        for name in wide if name not in known and name in universe_codes
-                    ]
-                    self.events.put(("status", f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 {len(stocks):,}개 종목의 재무를 조회하는 중..."))
-                    rows, dart_errors, dart_metadata = fetch_per_batch(
-                        stocks,
-                        api_key,
-                        year,
-                        report_code,
-                        CORP_CODE_PATH,
-                        progress=lambda current, total, name: self.events.put(
-                            ("dart_progress", current, total, name)
-                        ),
-                        prices=past_prices(universe, as_of) if as_of is not None else None,
-                    )
-                    # OpenDART allows about 20,000 calls a day; once over it every later company comes back empty,
-                    # and a list ranked on half the financials would look complete while it is not.
-                    if any("020" in str(error.get("오류", "")) for error in dart_errors):
-                        raise RuntimeError(
-                            "OpenDART 하루 조회 한도를 넘었습니다(오류 020). 재무가 일부 빠진 추천은 믿을 수 없어 "
-                            "수급 결과만 저장합니다. 한도가 풀리는 내일 다시 실행하세요"
-                        )
-                    save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
-                    valuation = pd.DataFrame(rows)
-                    per_count = sum(row.get("PER(배)") is not None for row in rows)
-                    errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
-                    metadata.update(dart_metadata)
-                    metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
-                    metadata["대상 종목"] = (
-                        "KRX 파일의 시가총액 1,000억 이상 전 종목(수급 조건과 무관 — 고정+촉매 목록용, 2026-09-26부터). "
-                        "수급 시트·동결 규칙 목록은 그중 수급 조건 통과 종목만 씀 (우선주·신규상장 제외)"
-                    )
-                except Exception as exc:
-                    skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
-            if skipped:
-                metadata["가치평가"] = skipped
-            # Judge the failure rate on the supply candidates as before; the wider market adds many
-            # SPACs, REITs and funds without statements, which would set the warning off every time.
-            requested = sum(stock["종목명"] in candidates for stock in stocks) if api_key and not skipped else 0
-            checked = [e for e in errors if e.get("분류") != "OpenDART" or e.get("종목명") in candidates]
-            warnings = missing_data_warnings(scores, valuation, checked, requested, rules)
-            metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
-            metadata["규칙 버전"] = RULE_TAG
-
-            output = write_analysis_report(
-                scores, valuation, errors, metadata, months, output_dir,
-                history_path=output_dir / "history" / "추천기록.csv",
-                as_of=as_of,
-                start=start,
-                rules=rules,
-                universe=universe,
-            )
-            # KRX files carry no dates and get overwritten by the next download; file this run's inputs
-            # under their period so it can be redone (a price-data fix needed exactly that).
-            period = re.search(r"(\d{8})~(\d{8})", output.name)
-            if period:
-                start, end = (datetime.strptime(day, "%Y%m%d").date() for day in period.groups())
-                # Files made from the 한국투자 store can be made again; only KRX downloads are filed.
-                if "kis" not in files["외국인"].parts:
-                    if as_of is None:  # a past-date run was already checked before it started
-                        warning = stale_input_warning(files, start, end, Path.cwd())
-                        if warning:
-                            skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
-                    archive_krx_inputs(files, start, end, Path.cwd())
-            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings))
-        except Exception as exc:
-            self.events.put(("error", str(exc)))
 
     def poll(self) -> None:
         try:
