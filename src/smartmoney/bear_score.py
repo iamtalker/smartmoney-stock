@@ -109,11 +109,13 @@ SELL_METHODS = (
     "목표 후 고점 대비 −15%",
     "6개월 미도달이면 매도",
     "고정 깨질 때까지 보유(근사)",
+    "목표가 절반 + 성장 감정사 가격 나머지",
     "끝까지 보유(참고)",
 )
 
 
-def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.Timestamp | None) -> pd.Series:
+def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.Timestamp | None,
+              growth: float | None = None) -> pd.Series:
     """한 종목의 가치(기준가=1, 살 때·팔 때 비용 0.25%씩). 팔면 그 값으로 고정(현금 0%)."""
     keep = 1 - HALF_COST / 100
     held = path * keep
@@ -141,6 +143,16 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
             return sell_at(hit)
         cut = path.loc[limit:].index
         return sell_at(cut[0]) if len(cut) else held
+    if method == "목표가 절반 + 성장 감정사 가격 나머지":
+        if hit is None:
+            return held
+        # 성장 감정사 가격이 목표주가보다 낮거나 없으면 나머지 절반도 목표가에서 팖(더 기다릴 근거 없음)
+        second = hit
+        if growth is not None and growth > target:
+            later = path.loc[hit:]
+            reached_growth = later[later >= growth].index
+            second = reached_growth[0] if len(reached_growth) else None
+        return (sell_at(hit) + (sell_at(second) if second is not None else held)) / 2
     if method == "고정 깨질 때까지 보유(근사)":
         cut = path.loc[fixed_out:].index if fixed_out is not None else []
         return sell_at(cut[0]) if len(cut) else held
@@ -156,7 +168,8 @@ def fixed_exit(code: str, start: str, fixed_by_day: dict[str, set[str]]) -> pd.T
 
 
 def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: dict,
-              method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None) -> dict:
+              method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None,
+              growth_by_pick: dict[tuple[str, str], float] | None = None) -> dict:
     """매달 같은 금액(1)을 그달 추천에 나눠 사고, 목표주가 도달 종가에 팔아 현금(0%)으로 둠.
     시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복."""
     calendar = indexes["코스피"].loc[FIRST:].index
@@ -184,7 +197,8 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             path = closes.reindex(calendar, method="ffill").loc[first_day:] / row.base
             target = row.target / row.base if pd.notna(row.target) else None
             out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
-            held = sell_path(method, path, target, out)
+            growth = (growth_by_pick or {}).get((day, row.종목코드))
+            held = sell_path(method, path, target, out, growth / row.base if growth else None)
             value.loc[first_day:] += held * share
             finals.append(held.iloc[-1] - 1)
             index = indexes.get(INDEX_NAME.get(str(row.시장), "코스피"), indexes["코스피"])
@@ -192,6 +206,46 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             market.loc[first_day:] += level / level.iloc[0] * share
     return {"포트폴리오": _drawdown(value, flows), "시장": _drawdown(market, flows), "가격 없음·분할로 뺀 추천": skipped,
             "종목 평균 결과%(지금까지)": round(sum(finals) / len(finals) * 100, 1) if finals else None}
+
+
+def growth_prices(days: list[str]) -> dict[tuple[str, str], float]:
+    """기준일마다 v3 추천 종목의 성장 감정사 적정주가(diagnose와 같은 공식, 재무는 캐시만).
+    작년 오너어닝이 과거 10년 실제 성장률(0~30%)로 10년 더 크고 이후 3%, 할인율 10%, + 순현금.
+    지배주주 몫은 결과 파일에 없어 1로 둠(종목 분석 화면과 같음)."""
+    from smartmoney import gui_excel as g
+    from smartmoney.analysis.opendart import REPORT_CODES, load_api_key
+    from smartmoney.diagnose import GROWTH_CAP, _ten_years, growth_value
+
+    api_key = load_api_key(g.DART_KEY_PATH)
+    prices = {}
+    for day in days:
+        files = list(RESULT_DIR.glob(f"스마트머니_분석_*~{day.replace('-', '')}_실행*.xlsx"))
+        if not files:
+            continue
+        path = max(files, key=lambda f: f.stat().st_mtime)
+        picks = pd.read_excel(path, sheet_name="고정+촉매 추천", header=1, dtype={"종목코드": str})
+        basis = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str})
+        basis = dict(zip(basis["종목코드"].str.zfill(6), basis["재무제표 기준"]))
+        year, report = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
+        annual_year = year - 1 if REPORT_CODES[report] != "11011" else year
+        for row in picks.dropna(subset=["종목코드"]).itertuples(index=False):
+            values = dict(zip(picks.columns, row))
+            code = str(values["종목코드"]).zfill(6)
+            cap, close = values.get("시가총액(원)"), values.get("현재종가(원)")
+            recent = (values.get("오너어닝(최근 1년, 억원)") or 0) * 1e8
+            net_cash = (values.get("순현금(억원)") if pd.notna(values.get("순현금(억원)")) else 0) * 1e8
+            history = _ten_years(api_key, code, annual_year, str(basis.get(code) or ""))
+            history = history.dropna(subset=["오너어닝(억원)"]) if len(history) else history
+            if len(history) < 3 or not cap or not close or recent <= 0:
+                continue
+            first, last = history["오너어닝(억원)"].iloc[0], history["오너어닝(억원)"].iloc[-1]
+            span = int(history["사업연도"].iloc[-1] - history["사업연도"].iloc[0])
+            if first <= 0 or last <= 0 or not span:
+                continue
+            used = min(max((last / first) ** (1 / span) - 1, 0.0), GROWTH_CAP)
+            worth = growth_value(recent, used) + net_cash
+            prices[(day, code)] = close * worth / cap
+    return prices
 
 
 def after_target(frame: pd.DataFrame, price_cache: dict) -> dict:
@@ -276,8 +330,12 @@ def main() -> None:
     fixed_by_day.update({day: set() for day in full["기준일"].unique() if day not in fixed_by_day})
     v3 = detail[detail["그룹"] == GROUPS["v3 고정+촉매"]].reset_index(drop=True)
     sells = []
+    growth = growth_prices(sorted(v3["기준일"].unique()))
+    v3_targets = dict(zip(zip(v3["기준일"], v3["종목코드"]), v3["목표주가(원)"]))
+    above = sum(1 for key, price in growth.items() if pd.notna(v3_targets.get(key)) and price > v3_targets[key])
+    print(f"(성장 감정사 가격: v3 추천 {len(v3)}건 중 {len(growth)}건 계산, 그중 목표주가보다 높은 것 {above}건)")
     for method in SELL_METHODS:
-        result = portfolio(v3, indexes, cache, method, fixed_by_day)
+        result = portfolio(v3, indexes, cache, method, fixed_by_day, growth)
         sells.append({"매도 방식": method, **result["포트폴리오"], "종목 평균 결과%(지금까지)": result["종목 평균 결과%(지금까지)"]})
     sells = pd.DataFrame(sells).drop(columns=["고점일", "바닥일"])
     sheets["매도 방식 비교(v3)"] = sells
