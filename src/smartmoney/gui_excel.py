@@ -762,6 +762,7 @@ def write_analysis_report(
     start=None,
     rules: RuleParams = FROZEN_RULES,
     universe: pd.DataFrame | None = None,
+    friendly: bool = False,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
 
@@ -784,6 +785,10 @@ def write_analysis_report(
     custom = rules != FROZEN_RULES
     suffix = "_사용자조건" if custom else ""
     output = output_dir / f"스마트머니_분석_{period}실행{datetime.now():%Y%m%d_%H%M%S}{suffix}.xlsx"
+    if friendly and end:
+        # What the user asked for: one file per 기준일, replaced on a rerun (2026-09-26 user request).
+        months_note = f"_{period_label(months, start)}" if custom and months != 3 else ""
+        output = output_dir / f"추천종목_{end:%Y-%m-%d}기준{suffix}{months_note}.xlsx"
     change = change_column(months, start)
     if rules.price_penalty != "제곱" and change in scores:
         # The same 투입률, with the price move counted linearly or not at all (user-chosen rule).
@@ -1096,6 +1101,7 @@ def write_analysis_report(
     sheets["조회 기준"] = (pd.DataFrame(metadata.items(), columns=["항목", "값"]), None)
 
     formats = {**NUMBER_FORMATS, change: "0.00"}
+    final, output = output, output.with_name(f"~저장중_{output.name}")
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for name, (frame, groups) in sheets.items():
             frame.to_excel(writer, index=False, sheet_name=name, startrow=1 if groups else 0)
@@ -1105,7 +1111,12 @@ def write_analysis_report(
             _style_sheet(writer.sheets[name], groups, formats)
         if excluded_list is not None:
             _append_excluded(writer.sheets["본질 통과"], excluded_list, small_caps)
-    return output
+    try:
+        output.replace(final)
+    except PermissionError:
+        output.unlink(missing_ok=True)
+        raise RuntimeError(f"'{final.name}' 파일이 엑셀에서 열려 있어 새 결과로 바꾸지 못했습니다. 엑셀에서 닫고 다시 눌러 주세요.") from None
+    return final
 
 
 def _fixed_sheets(fixed: pd.DataFrame, change: str) -> dict[str, tuple[pd.DataFrame, list | None]]:
@@ -1310,20 +1321,42 @@ _OLD_RESULT_DIRS = (Path("output"), Path("output") / "검증용")  # where resul
 
 
 def result_files() -> list[Path]:
-    """Every 추천 result wherever it is kept, oldest name first."""
+    """Every 추천 result wherever it is kept (older runs first)."""
     folders = (RECOMMEND_DIR, VALIDATION_DIR, *_OLD_RESULT_DIRS)
-    return sorted((path for folder in folders for path in folder.glob("스마트머니_분석_*~*_실행*.xlsx")),
-                  key=lambda path: path.name)
+    found = [path for folder in folders for pattern in ("스마트머니_분석_*~*_실행*.xlsx", "추천종목_*기준*.xlsx")
+             for path in folder.glob(pattern)]
+    return sorted(found, key=lambda path: path.stat().st_mtime)
+
+
+def result_day(path: Path) -> str | None:
+    """기준일 (YYYYMMDD) of a result, from either name: 추천종목_2026-09-22기준 or …~20260922_실행…."""
+    match = re.search(r"추천종목_(\d{4})-(\d{2})-(\d{2})기준", path.name) or re.search(r"~(\d{4})(\d{2})(\d{2})_실행", path.name)
+    return "".join(match.groups()) if match else None
+
+
+def save_replacing(write, path: Path) -> Path:
+    """Write through a side file and swap it in, so one name per day is kept (user request 2026-09-26);
+    a file open in Excel cannot be replaced, which is said plainly."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"~저장중_{path.name}")
+    write(temp)
+    try:
+        temp.replace(path)
+    except PermissionError:
+        temp.unlink(missing_ok=True)
+        raise RuntimeError(f"'{path.name}' 파일이 엑셀에서 열려 있어 새 결과로 바꾸지 못했습니다. 엑셀에서 닫고 다시 눌러 주세요.") from None
+    return path
 
 
 def current_results() -> dict[str, Path]:
     """기준일 (YYYYMMDD) → the newest result made under the current rules (user-rule files aside)."""
     found: dict[str, Path] = {}
     for path in result_files():
-        match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
-        if not match or "사용자조건" in path.name:
+        day = result_day(path)
+        if not day or "사용자조건" in path.name or path.name.startswith("~"):
             continue
-        current = match.group(2) >= RULES_SINCE
+        stamp = re.search(r"_실행(\d{8}_\d{6})", path.name)
+        current = bool(stamp) and stamp.group(1) >= RULES_SINCE
         if not current:
             try:
                 current = bool((pd.read_excel(path, "조회 기준")["값"].astype(str) == RULE_TAG).any())
@@ -1337,7 +1370,7 @@ def current_results() -> dict[str, Path]:
             except Exception:  # still being written, or damaged
                 current = False
         if current:
-            found[match.group(1)] = path
+            found[day] = path
     return found
 
 
@@ -1873,6 +1906,7 @@ class App:
 
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, result_dir or RECOMMEND_DIR,
+                friendly=result_dir is None,
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
                 start=start,
@@ -1960,7 +1994,7 @@ class App:
         else:
             # No sheet of its own (v2, 수급만 상위 10): the picks as recorded for that 기준일.
             try:
-                day = re.search(r"~(\d{8})_", output.name).group(1)
+                day = result_day(output)
                 record = pd.read_csv(Path("output") / "history" / "추천기록.csv", dtype={"기준일": str}, encoding="utf-8-sig")
                 rows = record.loc[
                     (record["기준일"] == f"{day[:4]}-{day[4:6]}-{day[6:]}")

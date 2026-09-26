@@ -50,7 +50,7 @@ def _supply_top(code: str, end: date) -> bool | None:
     """Whether the stock was in that day's frozen top-30 supply pool, from the 추천기 result of
     that 기준일 if one exists (the rank needs every stock); None when there is none."""
     runs = sorted(
-        path for path in g.result_files() if f"~{end:%Y%m%d}_실행" in path.name and "사용자조건" not in path.name
+        path for path in g.result_files() if g.result_day(path) == f"{end:%Y%m%d}" and "사용자조건" not in path.name
     )
     if not runs:
         return None
@@ -170,6 +170,13 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     code, name = resolve(query)
     stocks, latest = g.kis_stocks_and_day()
     end = as_of or datetime.strptime(latest, "%Y%m%d").date()
+    made = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"
+    if made.exists():  # the same stock and day was analysed already: open that, fetch nothing
+        try:
+            verdict = str(pd.read_excel(made, "진단 요약").iloc[0]["값"])
+        except Exception:
+            verdict = ""
+        return made, [f"{name}({code}) {end:%Y-%m-%d} — 이미 만든 결과를 엽니다", verdict]
     start = _subtract_months(end, 3)
     key, secret = kis.load_keys()
     if not key:
@@ -303,8 +310,17 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          *growth_rows],
         columns=["구분", "항목", "기준", "값", "판정"],
     )
-    g.DIAGNOSE_DIR.mkdir(parents=True, exist_ok=True)
-    out = g.DIAGNOSE_DIR / f"종목진단_{name}_{end:%Y%m%d}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    out = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"  # one file per stock and day, replaced (user request)
+
+    def write(target: Path) -> None:
+        _write_workbook(target, summary, statements, chart, fixed_ok)
+
+    g.save_replacing(write, out)
+    lines = [f"{name}({code}) {end:%Y-%m-%d}", verdict]
+    return out, lines
+
+
+def _write_workbook(out: Path, summary: pd.DataFrame, statements: pd.DataFrame, chart: pd.DataFrame, fixed_ok: bool) -> None:
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         summary.to_excel(writer, "진단 요약", index=False)
         statements.to_excel(writer, "10년 재무", index=False)
@@ -318,8 +334,6 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         sheet["D2"].font = Font(bold=True, size=12)
         sheet["D2"].fill = PatternFill("solid", fgColor="E2EFDA" if fixed_ok else "FCE4D6")
         _charts(writer.book, writer.sheets["차트 자료"], len(chart), writer.sheets["10년 재무"], len(statements))
-    lines = [f"{name}({code}) {end:%Y-%m-%d}", verdict]
-    return out, lines
 
 
 def _charts(book, data, rows: int, finance, years: int) -> None:

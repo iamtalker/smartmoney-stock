@@ -117,16 +117,18 @@ def _runs() -> dict[date, Path]:
     """Latest result workbook for each 기준일, read from the file name (시작일~기준일_실행시각)."""
     runs: dict[date, tuple[str, Path]] = {}
     folders = (OUTPUT, OUTPUT / "검증용", OUTPUT / "추천", OUTPUT / "검증" / "기준일별")
-    for path in [p for folder in folders for p in folder.glob("스마트머니_분석_*~*_실행*.xlsx")]:
-        match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
-        if not match or "_사용자조건" in path.name:  # user-chosen rules are not the record being judged
+    names = ("스마트머니_분석_*~*_실행*.xlsx", "추천종목_*기준*.xlsx")
+    for path in [p for folder in folders for pattern in names for p in folder.glob(pattern)]:
+        match = re.search(r"~(\d{8})_실행", path.name) or re.search(r"추천종목_(\d{4})-(\d{2})-(\d{2})기준", path.name)
+        if not match or "_사용자조건" in path.name or path.name.startswith("~"):  # user-chosen rules are not the record being judged
             continue
-        day = datetime.strptime(match[1], "%Y%m%d").date()
+        day = datetime.strptime("".join(match.groups()), "%Y%m%d").date()
+        stamp = f"{path.stat().st_mtime:015.3f}"
         # A run without financials (no key, or the OpenDART daily limit) cannot be replayed here.
         if "가치평가 전체" not in load_workbook(path, read_only=True).sheetnames:
             continue
-        if day not in runs or match[2] > runs[day][0]:
-            runs[day] = (match[2], path)
+        if day not in runs or stamp > runs[day][0]:
+            runs[day] = (stamp, path)
     return {day: path for day, (_, path) in sorted(runs.items())}
 
 
