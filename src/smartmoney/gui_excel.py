@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
 import queue
@@ -17,7 +17,8 @@ from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
-from smartmoney.analysis.price import _subtract_months, analyze_prices, change_column, period_label
+from smartmoney.analysis import kis
+from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import GROUP_CUSTOM, record_picks, track_performance
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
 from smartmoney.analysis.opendart import (
@@ -1203,8 +1204,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 주식 분석 — 엑셀 입력")
-        root.geometry("1260x760")
-        root.minsize(1100, 680)
+        root.geometry("1260x880")
+        root.minsize(1100, 780)
         self.events: queue.Queue[tuple] = queue.Queue()
 
         base = Path.cwd()
@@ -1301,6 +1302,30 @@ class App:
         self.as_of.trace_add("write", lambda *_: self.sync_as_of())
         self.sync_as_of()
         dart.columnconfigure(1, weight=1)
+
+        # 한국투자 Open API (2026-09-26): investor flows instead of downloading the KRX files by hand.
+        # Read-only — the module has no order endpoint. Keys are kept encrypted like the OpenDART key.
+        kis_box = ttk.LabelFrame(body, text="한국투자 수급 자동 수집(조회 전용) — 키가 없으면 KRX 파일을 그대로 씀", padding=10)
+        kis_box.pack(fill="x", pady=(0, 12))
+        try:
+            saved_key, saved_secret = kis.load_keys()
+        except RuntimeError:
+            saved_key, saved_secret = "", ""
+        self.kis_key, self.kis_secret = tk.StringVar(value=saved_key), tk.StringVar(value=saved_secret)
+        ttk.Label(kis_box, text="App Key").grid(row=0, column=0, sticky="w")
+        ttk.Entry(kis_box, textvariable=self.kis_key, show="*", width=30).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Label(kis_box, text="App Secret").grid(row=0, column=2, sticky="w")
+        ttk.Entry(kis_box, textvariable=self.kis_secret, show="*", width=30).grid(row=0, column=3, sticky="ew", padx=6)
+        self.kis_button = ttk.Button(kis_box, text="수급 받아 파일 만들기", command=self.fetch_kis)
+        self.kis_button.grid(row=0, column=4, padx=(6, 0))
+        ttk.Label(
+            kis_box,
+            text="위 기간(시작일~기준일)의 외국인·기관합계·개인 순매수를 받아 KRX와 같은 엑셀 3개를 만들고 위 파일 칸에 넣습니다. "
+                 "한 번에 최근 한 달 정도만 받을 수 있어, 3개월 누적은 매일 받아 쌓아야 채워집니다. 키는 이 Windows 계정에 암호화해 저장.",
+            wraplength=660,
+        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        kis_box.columnconfigure(1, weight=1)
+        kis_box.columnconfigure(3, weight=1)
 
         self.status = tk.StringVar(value="준비됨")
         ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(0, 8))
@@ -1624,6 +1649,47 @@ class App:
         except Exception as exc:
             self.events.put(("error", str(exc)))
 
+    def fetch_kis(self) -> None:
+        key, secret = self.kis_key.get().strip(), self.kis_secret.get().strip()
+        if not key or not secret:
+            messagebox.showerror("한국투자 키", "App Key와 App Secret을 입력하세요 (KIS Developers에서 발급).")
+            return
+        end = parse_day(self.as_of.get()) if self.as_of.get().strip() else datetime.now().date() - timedelta(days=1)
+        if end is None:
+            messagebox.showerror("기준일 오류", "분석 기준일은 20260825처럼 8자리로 입력하거나 비워두세요.")
+            return
+        if self.period.get() == CUSTOM_PERIOD:
+            start = parse_day(self.start.get())
+            if start is None:
+                messagebox.showerror("시작일 오류", "커스텀 기간은 시작일을 8자리로 입력하세요.")
+                return
+        else:
+            start = _subtract_months(end, int(self.period.get().removesuffix("개월")))
+        kis.save_keys(key, secret)
+        self.kis_button.configure(state="disabled")
+        self.status.set("한국투자에서 수급을 받는 중...")
+        threading.Thread(target=self._fetch_kis, args=(key, secret, start, end), daemon=True).start()
+
+    def _fetch_kis(self, key: str, secret: str, start, end) -> None:
+        try:
+            quotes = _get_json(f"{PRICE_URL}/quotes.json")
+            items = quotes.get("rows") or quotes.get("data") or quotes.get("items") or []
+            stocks = [
+                (str(item.get("종목코드") or item.get("code")).zfill(6), str(item.get("종목명") or item.get("name_ko") or item.get("name")))
+                for item in items
+                if str(item.get("mrktCtg") or "") in ("KOSPI", "KOSDAQ") and (item.get("종목코드") or item.get("code"))
+            ]
+            errors = kis.collect(
+                stocks, key, secret,
+                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
+            )
+            folder = Path.cwd() / "output" / "kis" / "파일" / f"{start:%Y%m%d}~{end:%Y%m%d}"
+            report = kis.write_krx_files(stocks, start, end, folder)
+            first, last = kis.coverage()
+            self.events.put(("kis_done", folder, report, first, last, errors))
+        except Exception as exc:
+            self.events.put(("kis_error", str(exc)))
+
     def poll(self) -> None:
         try:
             while True:
@@ -1654,6 +1720,33 @@ class App:
                         messagebox.showwarning("분석 완료 (가치평가 실패)", message)
                     else:
                         messagebox.showinfo("분석 완료", message)
+                elif event[0] == "kis_progress":
+                    _, current, total, name = event
+                    self.bar.configure(maximum=max(total, 1), value=current)
+                    self.status.set(f"한국투자 수급 {current:,}/{total:,} — {name}")
+                elif event[0] == "kis_done":
+                    _, folder, report, first, last, errors = event
+                    self.kis_button.configure(state="normal")
+                    for category in CATEGORIES:
+                        self.paths[category].set(str(folder / f"{category}.xlsx"))
+                    short = report["시작일 못 미친 종목"]
+                    message = (
+                        f"{report['종목수']:,}개 종목의 수급 파일을 만들어 위 파일 칸에 넣었습니다.\n"
+                        f"쌓인 자료: {first} ~ {last} (종목 대부분 기준), 조회 실패 {len(errors)}건\n폴더: {folder}"
+                    )
+                    self.status.set("한국투자 수급 파일 준비 완료")
+                    if short:
+                        messagebox.showwarning(
+                            "수급 기간 부족",
+                            message + f"\n\n⚠️ {short:,}개 종목은 쌓인 자료가 시작일까지 닿지 않아 기간 합계가 짧습니다. "
+                            "매일 받아 쌓으면 채워집니다 — 그 전에는 분석 결과를 판단에 쓰지 마세요.",
+                        )
+                    else:
+                        messagebox.showinfo("한국투자 수급", message)
+                elif event[0] == "kis_error":
+                    self.kis_button.configure(state="normal")
+                    self.status.set("한국투자 수급 받기 실패")
+                    messagebox.showerror("한국투자 수급 오류", event[1])
                 elif event[0] == "error":
                     self.run_button.configure(state="normal")
                     self.status.set("처리 중 오류가 발생했습니다.")
