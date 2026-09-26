@@ -130,6 +130,18 @@ GROWTH_YEARS = 10  # 성장 감정사: high growth for this many years, then TER
 TERMINAL_GROWTH = 0.03
 
 
+GROWTH_CAP = 0.30  # the past rate used by 성장 감정사 is held to 0~30% so one boom decade cannot run away
+
+
+def growth_value(start_earnings: float, growth: float, rate: float = 0.10) -> float:
+    """Value of owner earnings growing `growth` a year for GROWTH_YEARS, then TERMINAL_GROWTH."""
+    total, earnings = 0.0, start_earnings
+    for year in range(1, GROWTH_YEARS + 1):
+        earnings *= 1 + growth
+        total += earnings / (1 + rate) ** year
+    return total + earnings * (1 + TERMINAL_GROWTH) / (rate - TERMINAL_GROWTH) / (1 + rate) ** GROWTH_YEARS
+
+
 def implied_growth(price_value: float, start_earnings: float, rate: float = 0.10) -> float | None:
     """The yearly growth over GROWTH_YEARS that makes owner earnings starting at `start_earnings`
     worth `price_value` at `rate`, fading to TERMINAL_GROWTH afterwards (reverse DCF)."""
@@ -261,13 +273,24 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     def pct(value: float | None) -> str:
         return "-" if value is None else f"연 {value * 100:.1f}%"
 
+    # 성장 감정사 as a ± like the other two: if the business keeps growing as fast as it did (0~30%).
+    growth_margin = growth_price = None
+    if past is not None and recent_oe > 0 and cap:
+        used = min(max(past, 0.0), GROWTH_CAP)
+        share = min(max(number("지배주주 몫") or 1.0, 0.0), 1.0) if "지배주주 몫" in row else 1.0
+        worth = growth_value(recent_oe * share, used) + net_cash
+        growth_margin = (worth / cap - 1) * 100
+        growth_price = close * worth / cap if close else None
+
     growth_rows = [
-        ("참고", "성장 감정사: 지금 가격이 전제하는 성장", f"앞으로 {GROWTH_YEARS}년 오너어닝 성장률, 이후 연 3%, 할인율 10%",
-         f"최근 1년 이익에서 출발하면 {pct(need_recent)} · 10년 평균에서 출발하면 {pct(need_average)}", "판정에 안 씀"),
-        ("참고", "과거 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
-         pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), "판정에 안 씀"),
-        ("참고", "읽는 법", "", "전제 성장률이 과거 실제보다 크게 높으면, 가격에 과거보다 더 좋은 미래가 이미 들어 있다는 뜻. "
-         "규칙 밖에서 산 종목을 점검할 때 쓰는 정보이며 v3 추천·매도 규칙은 바꾸지 않는다", ""),
+        ("참고", "성장 감정사", "과거 10년만큼 앞으로 10년도 성장한다면 (판정에 안 씀)",
+         "-" if growth_margin is None else
+         f"{growth_margin:+.1f}% (적정주가 {growth_price:,.0f}원) — 작년 오너어닝에서 연 {min(max(past, 0), GROWTH_CAP) * 100:.1f}%씩 10년, 이후 연 3%, 할인율 10%",
+         "" if growth_margin is None else ("싸다" if growth_margin > 0 else "비싸다")),
+        ("참고", "과거 10년 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
+         pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), ""),
+        ("참고", "지금 가격이 요구하는 성장", "지금 가격에 사서 연 10%를 벌려면 앞으로 10년 필요한 연 성장률",
+         f"{pct(need_recent)} (작년 이익 기준)", ""),
     ]
     summary = pd.DataFrame(
         [("결론", "", "", verdict, ""),
