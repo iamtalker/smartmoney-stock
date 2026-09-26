@@ -17,7 +17,7 @@ from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
-from smartmoney.analysis import kis
+from smartmoney.analysis import kis, nh
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import GROUP_CUSTOM, record_picks, track_performance
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
@@ -1370,6 +1370,19 @@ class App:
         ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
         kis_box.columnconfigure(1, weight=1)
         kis_box.columnconfigure(3, weight=1)
+        # NH투자증권 PLUG (2026-09-26, user request): a second read-only source, saved for later use —
+        # 외국인지분율 and 외국계 창구 순매수 that 한국투자 does not give. The analysis does not use it yet.
+        try:
+            nh_key, nh_secret = nh.load_keys()
+        except RuntimeError:
+            nh_key, nh_secret = "", ""
+        self.nh_key, self.nh_secret = tk.StringVar(value=nh_key), tk.StringVar(value=nh_secret)
+        ttk.Label(kis_box, text="NH App Key").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(kis_box, textvariable=self.nh_key, show="*", width=30).grid(row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(kis_box, text="NH Secret").grid(row=2, column=2, sticky="w", pady=(6, 0))
+        ttk.Entry(kis_box, textvariable=self.nh_secret, show="*", width=30).grid(row=2, column=3, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(kis_box, text="NH투자증권(나무 PLUG) 키 — 저장만 해 두고 분석에는 아직 안 씀(외국인지분율·외국계 창구 순매수용 예비).",
+                  wraplength=660).grid(row=3, column=0, columnspan=4, sticky="w")
 
         self.status = tk.StringVar(value="준비됨")
         ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(0, 8))
@@ -1551,6 +1564,8 @@ class App:
         files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
         if self.kis_key.get().strip() and self.kis_secret.get().strip():
             kis.save_keys(self.kis_key.get(), self.kis_secret.get())  # used by 분석 실행 from now on
+        if self.nh_key.get().strip() and self.nh_secret.get().strip():
+            nh.save_keys(self.nh_key.get(), self.nh_secret.get())
         try:
             rules = self.read_rules()
         except ValueError as exc:
