@@ -557,7 +557,9 @@ def kis_stocks_and_day() -> tuple[list[tuple[str, str]], str]:
     return stocks, str(quotes.get("as_of_iso") or quotes.get("as_of") or "").replace("-", "")[:8]
 
 
-def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, progress=None) -> tuple[dict[str, Path], str]:
+def kis_flow_files(
+    files: dict[str, Path] | None, months: int | None, start, as_of, progress=None, required: bool = False,
+) -> tuple[dict[str, Path], str]:
     """With 한국투자 keys saved, bring the stored daily flows up to date and, when they cover the
     period, write the three KRX-layout files from them — otherwise keep the KRX files given.
 
@@ -569,6 +571,8 @@ def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, pro
     except RuntimeError:
         key = secret = ""
     if not key or not secret:
+        if required:
+            raise RuntimeError("한국투자 키가 저장돼 있지 않습니다. 창에 App Key와 App Secret을 넣고 다시 실행하세요.")
         return files, ""
     try:
         stocks, latest = kis_stocks_and_day()
@@ -580,11 +584,15 @@ def kis_flow_files(files: dict[str, Path], months: int | None, start, as_of, pro
         if failed:
             line += f", 이번 조회 실패 {len(failed)}건"
         if not ok:
+            if required:
+                raise RuntimeError(line + " — 기간을 다 채우지 못해 분석하지 않았습니다. 다시 실행하면 빠진 날만 이어서 받습니다.")
             return files, line + " → 아직 기간이 모자라 KRX 파일로 분석"
         folder = Path.cwd() / "output" / "kis" / "파일" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
         kis.write_krx_files(stocks, begin, end, folder)
         return {category: folder / f"{category}.xlsx" for category in CATEGORIES}, line + " → 한국투자 자료로 분석"
-    except Exception as exc:  # the flows are a convenience; the KRX files still work
+    except Exception as exc:
+        if required:
+            raise RuntimeError(f"한국투자 수급 받기 실패: {exc}") from None
         return files, f"한국투자 수급 받기 실패({exc}) → KRX 파일로 분석"
 
 
@@ -1250,8 +1258,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 주식 분석 — 엑셀 입력")
-        root.geometry("1260x880")
-        root.minsize(1100, 780)
+        root.geometry("1260x800")
+        root.minsize(1100, 700)
         self.events: queue.Queue[tuple] = queue.Queue()
 
         base = Path.cwd()
@@ -1263,25 +1271,10 @@ class App:
         ttk.Label(body, text="스마트머니 주식 분석", font=("맑은 고딕", 16, "bold")).pack(anchor="w")
         ttk.Label(
             body,
-            text="직접 내려받은 투자자별 Excel 4개를 합친 뒤 시총·주가눌림을 분석하고, OpenDART 재무로 가치평가를 붙입니다. KRX에는 접속하지 않으며, 가격 데이터는 aikstockdata.com 공개 자료를 이용합니다.",
+            text="수급(외국인·기관합계·개인)은 한국투자 API에서 알아서 받고, OpenDART 재무로 고정(가치)을 판정합니다. KRX에는 접속하지 않으며, 가격 데이터는 aikstockdata.com 공개 자료를 이용합니다.",
             wraplength=670,
         ).pack(anchor="w", pady=(5, 16))
 
-        self.paths: dict[str, tk.StringVar] = {}
-        for category in CATEGORIES:
-            row = ttk.Frame(body)
-            row.pack(fill="x", pady=4)
-            ttk.Label(row, text=category, width=9).pack(side="left")
-            value = tk.StringVar(value=str(base / f"{category}.xlsx"))
-            self.paths[category] = value
-            ttk.Entry(row, textvariable=value).pack(side="left", fill="x", expand=True, padx=8)
-            ttk.Button(row, text="찾아보기", command=lambda c=category: self.choose_file(c)).pack(side="left")
-
-        ttk.Label(
-            body,
-            text="기관 파일은 KRX '기관합계'(연기금 포함)로 받으세요. 외국인·기관합계 순매수, 개인 순매도 종목을 고릅니다. 3개 파일의 조회 기간과 아래 주가 변동 기준을 같게 맞추세요. 실행하면 입력 파일이 krx_data\\시작일~기준일 폴더에 자동 보관됩니다.",
-            wraplength=670,
-        ).pack(anchor="w", pady=(14, 10))
         period_row = ttk.Frame(body)
         period_row.pack(anchor="w", pady=(0, 10))
         ttk.Label(period_row, text="주가 변동 기준:").pack(side="left")
@@ -1307,7 +1300,7 @@ class App:
         ttk.Entry(period_row, textvariable=self.as_of, width=11).pack(side="left", padx=6)
         ttk.Label(
             body,
-            text="기준일을 비우면 최신 분석(시작일은 최신 가격일 − 선택한 개월). 과거 검증은 예: 20260825 — KRX 파일도 시작일~기준일로 받으세요.",
+            text="기준일을 비우면 최신 분석(시작일은 최신 가격일 − 선택한 개월). 과거 검증은 예: 20260825 — 그 기간 수급도 한국투자에서 받습니다.",
             wraplength=670,
         ).pack(anchor="w", pady=(0, 10))
 
@@ -1351,7 +1344,7 @@ class App:
 
         # 한국투자 Open API (2026-09-26): investor flows instead of downloading the KRX files by hand.
         # Read-only — the module has no order endpoint. Keys are kept encrypted like the OpenDART key.
-        kis_box = ttk.LabelFrame(body, text="한국투자 수급 자동 수집(조회 전용) — 키가 없으면 KRX 파일을 그대로 씀", padding=10)
+        kis_box = ttk.LabelFrame(body, text="한국투자 수급(조회 전용) — 키가 있어야 분석할 수 있음", padding=10)
         kis_box.pack(fill="x", pady=(0, 12))
         try:
             saved_key, saved_secret = kis.load_keys()
@@ -1364,7 +1357,7 @@ class App:
         ttk.Entry(kis_box, textvariable=self.kis_secret, show="*", width=30).grid(row=0, column=3, sticky="ew", padx=6)
         ttk.Label(
             kis_box,
-            text="키를 한 번 넣어 두면 '분석 실행' 때 새 날짜만 알아서 받아 쌓고, 시작일~기준일이 다 쌓였으면 그 자료로 분석합니다(모자라면 위 KRX 파일로). "
+            text="키를 한 번 넣어 두면 '분석 실행' 때 새 날짜만 알아서 받아 쌓고, 그 자료로 시작일~기준일 수급을 계산합니다. "
                  "한 번에 최근 한 달 정도만 받을 수 있어 2~3주에 한 번 이상 실행해야 빈 날이 없습니다. 키는 이 Windows 계정에 암호화해 저장.",
             wraplength=660,
         ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
@@ -1391,15 +1384,6 @@ class App:
         self.run_button = ttk.Button(body, text="분석 실행", command=self.run)
         self.run_button.pack(fill="x")
         root.after(100, self.poll)
-
-    def choose_file(self, category: str) -> None:
-        selected = filedialog.askopenfilename(
-            title=f"{category} Excel 선택",
-            filetypes=(("Excel 파일", "*.xlsx"), ("모든 파일", "*.*")),
-            initialdir=str(Path(self.paths[category].get()).parent),
-        )
-        if selected:
-            self.paths[category].set(selected)
 
     def _build_rule_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text="필터 조건 — 기본값 = 2026-09-25 동결 규칙", padding=12)
@@ -1561,9 +1545,11 @@ class App:
             except (ValueError, KeyError):
                 messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
                 return
-        files = {category: Path(self.paths[category].get().strip()) for category in CATEGORIES}
-        if self.kis_key.get().strip() and self.kis_secret.get().strip():
-            kis.save_keys(self.kis_key.get(), self.kis_secret.get())  # used by 분석 실행 from now on
+        if not (self.kis_key.get().strip() and self.kis_secret.get().strip()):
+            messagebox.showerror("한국투자 키", "수급을 받으려면 한국투자 App Key와 App Secret을 입력하세요 (KIS Developers에서 발급).")
+            return
+        kis.save_keys(self.kis_key.get(), self.kis_secret.get())  # used by 분석 실행 from now on
+        files = None  # the window takes 수급 from 한국투자 only (2026-09-26); rerun.py can still pass KRX files
         if self.nh_key.get().strip() and self.nh_secret.get().strip():
             nh.save_keys(self.nh_key.get(), self.nh_secret.get())
         try:
@@ -1577,15 +1563,8 @@ class App:
             + "\n\n결과 파일에 '_사용자조건'이 붙고 성과는 따로 기록됩니다. 계속할까요?",
         ):
             return
-        if as_of is not None:
-            warning = stale_input_warning(files, start or _subtract_months(as_of, months), as_of, Path.cwd())
-            if warning and not messagebox.askyesno(
-                "입력 파일 확인",
-                f"{warning}\n새로 받은 파일로 바꾸지 않은 것 같습니다. 그래도 실행할까요?",
-            ):
-                return
         self.run_button.configure(state="disabled")
-        self.status.set("파일을 읽고 합산하는 중...")
+        self.status.set("한국투자 수급 확인 중...")
         threading.Thread(
             target=self.analyze,
             args=(files, months, api_key, year, report_code, as_of, start, rules),
@@ -1593,14 +1572,14 @@ class App:
         ).start()
 
     def analyze(
-        self, files: dict[str, Path], months: int | None, api_key: str, year: int, report_code: str,
+        self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
         as_of=None, start=None, rules: RuleParams = FROZEN_RULES,
     ) -> None:
         try:
             output_dir = Path.cwd() / "output"
             self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
             files, flow_note = kis_flow_files(
-                files, months, start, as_of,
+                files, months, start, as_of, required=files is None,
                 progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
             )
             merged = combine_files(files, rules)
@@ -1708,11 +1687,13 @@ class App:
             period = re.search(r"(\d{8})~(\d{8})", output.name)
             if period:
                 start, end = (datetime.strptime(day, "%Y%m%d").date() for day in period.groups())
-                if as_of is None:  # a past-date run was already checked before it started
-                    warning = stale_input_warning(files, start, end, Path.cwd())
-                    if warning:
-                        skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
-                archive_krx_inputs(files, start, end, Path.cwd())
+                # Files made from the 한국투자 store can be made again; only KRX downloads are filed.
+                if "kis" not in files["외국인"].parts:
+                    if as_of is None:  # a past-date run was already checked before it started
+                        warning = stale_input_warning(files, start, end, Path.cwd())
+                        if warning:
+                            skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
+                    archive_krx_inputs(files, start, end, Path.cwd())
             self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings))
         except Exception as exc:
             self.events.put(("error", str(exc)))
