@@ -1879,7 +1879,8 @@ class App:
                     )
                     # OpenDART allows about 20,000 calls a day; once over it every later company comes back empty,
                     # and a list ranked on half the financials would look complete while it is not.
-                    if any("020" in str(error.get("오류", "")) for error in dart_errors):
+                    # match the status itself ("OpenDART 오류 020: …"), not any "020" — "2020년 사업보고서 …" is no limit
+                    if any("오류 020" in str(error.get("오류", "")) for error in dart_errors):
                         raise RuntimeError(
                             "OpenDART 하루 조회 한도를 넘었습니다(오류 020). 재무가 일부 빠진 추천은 믿을 수 없어 "
                             "수급 결과만 저장합니다. 한도가 풀리는 내일 다시 실행하세요"
