@@ -11,7 +11,7 @@ import re
 import shutil
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -19,10 +19,14 @@ import pandas as pd
 
 from smartmoney.analysis import kis, nh
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
-from smartmoney.analysis.tracking import GROUP_CUSTOM, record_picks, track_performance
+from smartmoney.analysis.tracking import (
+    GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE,
+    GROUP_SUPPLY_ONLY, record_picks, track_performance,
+)
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
 from smartmoney.analysis.opendart import (
     CORP_CODE_PATH,
+    STATEMENT_CACHE,
     REPORT_CODES,
     fetch_per_batch,
     load_api_key,
@@ -36,7 +40,6 @@ CATEGORIES = ("외국인", "기관", "개인")
 # KRX files carry no dates and the user renames every download to the same three names, so each
 # run files its inputs away as krx_data/{시작일~기준일}/ (made automatically; 2026-09-25 user request).
 KRX_DATA = "krx_data"
-CUSTOM_PERIOD = "커스텀"
 
 
 def parse_day(text: str):
@@ -1255,136 +1258,289 @@ def _append_excluded(sheet, excluded: pd.DataFrame, small_caps: int) -> None:
                 cell.number_format = NUMBER_FORMATS["수급가격점수"]
 
 
+# The one window (2026-09-26, user design): a strategy is chosen once and shared by the two buttons —
+# 추천 (its picks on a day) and 검증 (how its picks did over past months) — plus 종목 분석 for one stock.
+# Data is fetched by whichever button needs it; keys live in the 설정 window.
+STRATEGIES = {
+    # shown name: (performance-record group, result sheet or None, what it is)
+    "v3 고정+촉매 (주 추천)": (GROUP_FIXED, FIXED_SHEET,
+        "전 종목 중 고정(10년 영업적자 0년·오너어닝·선택 2개·주의 신호 없음·거래대금 5억 원↑ + 두 감정사 모두 +)을 통과한 종목을 "
+        "촉매 점수(수급 상위 30 5점·수급 2점·완전 정배열 1점) 순으로 최대 10개. 목표주가에 닿으면 판다."),
+    "고정 통과 전체 (촉매 무시)": (GROUP_FIXED_ALL, "고정 통과 전체", "v3 고정을 통과한 모든 종목 — 촉매 순서가 도움이 되는지 비교하는 기준."),
+    "v2 고정+촉매 (5년·업종 제외)": (GROUP_FIXED_V2, None, "v3 직전 규칙: 5년 판정, 경기민감 업종 제외, 영업이익 2년 감소 탈락."),
+    "D-V2 장기보유+저평가 (수급 필수)": (GROUP_MAIN, "장기보유+저평가 추천", "2026-09-25 동결 규칙: 수급 상위 30 안에서만 장기보유 조건 + 두 감정사."),
+    "D 수급+ROE": (GROUP_ROE, "수급+ROE (참고)", "수급가격점수 상위 30 → ROE 상위 10."),
+    "D-X": (GROUP_DX, "D-X 참고", "흑자·120일선 위 → 투입률 상위 30 → 코스피·코스닥 ROE 상위 5씩."),
+    "E 본질 통과": (GROUP_PICKS, "본질 통과", "수급 후보 중 버핏 게이트 + 상승여력 > 0, 최종점수 순."),
+    "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
+    "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
+}
+DEFAULT_STRATEGY = "v3 고정+촉매 (주 추천)"
+RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # written into 조회 기준; a result is reused only when it matches
+DART_KEY_PATH = Path("output") / "opendart" / "api_key.dpapi"
+
+
+class _Relay:
+    """Stands in for the window while 검증 runs 추천 day by day: progress goes to the window, each
+    day's done/error is kept for the loop."""
+
+    def __init__(self, window: "App") -> None:
+        self.window, self.results = window, []
+        self.events = self
+
+    def put(self, event: tuple) -> None:
+        if event[0] in ("done", "error"):
+            self.results.append(event)
+        else:
+            self.window.events.put(event)
+
+
+def month_days(first: str, last: str) -> list:
+    """The last market day of each month from `first` to `last` (YYYYMM or YYYYMMDD), up to yesterday."""
+    start, end = first[:6] + "01", last[:6] + "31"
+    days = kis.trading_days(start, min(end, (datetime.now().date() - timedelta(days=1)).strftime("%Y%m%d")))
+    by_month: dict[str, str] = {}
+    for day in days:
+        by_month[day[:6]] = day
+    return [datetime.strptime(day, "%Y%m%d").date() for day in sorted(by_month.values())]
+
+
+def reusable_result(as_of) -> Path | None:
+    """A result already made for this 기준일 under the current rules (so 검증 need not run it again)."""
+    for path in sorted(Path("output").glob(f"스마트머니_분석_*~{as_of:%Y%m%d}_실행*.xlsx"), reverse=True):
+        if "사용자조건" in path.name:
+            continue
+        try:
+            meta = pd.read_excel(path, "조회 기준")
+        except (ValueError, OSError):
+            continue
+        if (meta["값"].astype(str) == RULE_TAG).any():
+            return path
+    return None
+
+
+def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
+    """The 검증 workbook: the strategy beside 고정 통과 전체 and the market, overall and by 기준일."""
+    group = STRATEGIES[strategy][0]
+    wanted = {f"{day:%Y-%m-%d}" for day in days}
+    detail = detail.assign(전략=detail["그룹"].str.replace(r" \(.*\)$", "", regex=True))
+    detail = detail.loc[detail["기준일"].astype(str).isin(wanted)]
+
+    def summary(rows: pd.DataFrame) -> dict:
+        scored = rows.loc[rows["상태"].isin(["도달(매도)", "보유 중"])]
+        reached = scored["상태"] == "도달(매도)"
+        out = {
+            "추천 건수": len(rows), "기준일 수": rows["기준일"].nunique(),
+            "목표 있는 건수": len(scored), "목표까지 평균(%)": scored["목표까지(%)"].mean(),
+            "목표 도달률(%)": reached.mean() * 100 if len(scored) else None,
+            "도달까지 일수 중앙값": scored.loc[reached, "도달까지 일수"].median(),
+            "결과 수익률 평균(%)": scored["결과 수익률(%)"].mean(),
+            "결과 수익률 중앙값(%)": scored["결과 수익률(%)"].median(),
+            "못 간 종목 평균(%)": scored.loc[~reached, "결과 수익률(%)"].mean(),
+            "도달 전 최저 중앙값(%)": scored["도달 전 최저(%)"].median(),
+        }
+        for months in (3, 6, 12):
+            column = f"{months}개월 수익률(%)"
+            if column in rows:
+                out[f"{months}개월 수익률 평균(%)"] = rows[column].mean()
+                out[f"{months}개월 시장 대비(%p)"] = rows[f"{months}개월 초과수익률(%)"].mean()
+                out[f"{months}개월 −20% 이하 비율(%)"] = (rows[column] <= -20).mean() * 100 if rows[column].notna().any() else None
+        return out
+
+    compare = [strategy] + [name for name in (DEFAULT_STRATEGY, "고정 통과 전체 (촉매 무시)") if name != strategy]
+    table = pd.DataFrame(
+        [{"전략": name, **summary(detail.loc[detail["전략"] == STRATEGIES[name][0]])} for name in compare]
+    )
+    mine = detail.loc[detail["전략"] == group]
+    by_day = pd.DataFrame([{"기준일": day, **summary(rows)} for day, rows in mine.groupby("기준일")])
+    guide = pd.DataFrame({"안내": [
+        f"전략: {strategy} — {STRATEGIES[strategy][2]}",
+        f"기간: {min(days):%Y-%m-%d} ~ {max(days):%Y-%m-%d}, 매달 마지막 거래일 {len(days)}개. 각 기준일은 그날 알 수 있던 자료만으로 다시 만든 추천.",
+        "채점: 목표주가(살 때 두 감정사 중 낮은 쪽 적정가)에 닿으면 판 것으로 봄. 결과 수익률 = 도달했으면 그 종가, 아니면 현재가.",
+        "주의: 결과를 보고 규칙을 고치면 과거에만 맞는 규칙이 된다. 상장폐지 종목이 빠져 있어 과거가 조금 좋게 나올 수 있다.",
+    ]})
+    out = Path("output") / f"전략검증_{strategy.split(' ')[0]}_{min(days):%Y%m}~{max(days):%Y%m}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        table.round(2).to_excel(writer, "요약", index=False)
+        guide.to_excel(writer, "요약", index=False, startrow=len(table) + 3)
+        by_day.round(2).to_excel(writer, "기준일별", index=False)
+        mine.to_excel(writer, "종목별", index=False)
+        for sheet in writer.sheets.values():
+            for column in sheet.columns:
+                sheet.column_dimensions[column[0].column_letter].width = 16
+    return out
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        root.title("스마트머니 주식 분석 — 엑셀 입력")
-        root.geometry("1260x800")
-        root.minsize(1100, 700)
+        root.title("스마트머니 분석")
+        root.geometry("760x520")
+        root.minsize(700, 480)
         self.events: queue.Queue[tuple] = queue.Queue()
+        self.custom_window = None
+        self.rule_vars: dict[str, tk.Variable] = {}
+        body = ttk.Frame(root, padding=18)
+        body.pack(fill="both", expand=True)
 
-        base = Path.cwd()
-        container = ttk.Frame(root)
-        container.pack(fill="both", expand=True)
-        body = ttk.Frame(container, padding=20)
-        body.pack(side="left", fill="both", expand=True)
-        self._build_rule_panel(container)
-        ttk.Label(body, text="스마트머니 주식 분석", font=("맑은 고딕", 16, "bold")).pack(anchor="w")
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        ttk.Label(top, text="스마트머니 분석", font=("맑은 고딕", 16, "bold")).pack(side="left")
+        ttk.Button(top, text="설정", command=self.open_settings).pack(side="right")
         ttk.Label(
-            body,
-            text="수급(외국인·기관합계·개인)은 한국투자 API에서 알아서 받고, OpenDART 재무로 고정(가치)을 판정합니다. KRX에는 접속하지 않으며, 가격 데이터는 aikstockdata.com 공개 자료를 이용합니다.",
-            wraplength=670,
-        ).pack(anchor="w", pady=(5, 16))
+            body, text="혼돈·고정·촉매 — 좋은 회사가 쌀 때(고정)만 사고, 수급·차트(촉매)는 순서만 바꾼다. 목표주가에 닿으면 판다.",
+            wraplength=700,
+        ).pack(anchor="w", pady=(4, 12))
 
-        period_row = ttk.Frame(body)
-        period_row.pack(anchor="w", pady=(0, 10))
-        ttk.Label(period_row, text="주가 변동 기준:").pack(side="left")
-        # Picking N개월 fills 시작일 = 기준일 − N개월; typing a 시작일 of one's own switches to 커스텀
-        # (2026-09-25 user request). Either way 시작일~기준일 is also the KRX query period.
-        self.period = tk.StringVar(value="3개월")
-        period_box = ttk.Combobox(
-            period_row,
-            textvariable=self.period,
-            values=(*(f"{month}개월" for month in range(1, 13)), CUSTOM_PERIOD),
-            state="readonly",
-            width=7,
-        )
-        period_box.pack(side="left", padx=8)
-        period_box.bind("<<ComboboxSelected>>", lambda _event: self.sync_start())
-        ttk.Label(period_row, text="   시작일:").pack(side="left")
-        self.start = tk.StringVar(value="")
-        start_entry = ttk.Entry(period_row, textvariable=self.start, width=11)
-        start_entry.pack(side="left", padx=6)
-        start_entry.bind("<KeyRelease>", lambda _event: self.start_typed())
-        ttk.Label(period_row, text="~  분석 기준일:").pack(side="left")
-        self.as_of = tk.StringVar(value="")
-        ttk.Entry(period_row, textvariable=self.as_of, width=11).pack(side="left", padx=6)
-        ttk.Label(
-            body,
-            text="기준일을 비우면 최신 분석(시작일은 최신 가격일 − 선택한 개월). 과거 검증은 예: 20260825 — 그 기간 수급도 한국투자에서 받습니다.",
-            wraplength=670,
-        ).pack(anchor="w", pady=(0, 10))
+        strategy = ttk.LabelFrame(body, text="전략", padding=10)
+        strategy.pack(fill="x")
+        self.strategy = tk.StringVar(value=DEFAULT_STRATEGY)
+        ttk.Combobox(strategy, textvariable=self.strategy, values=tuple(STRATEGIES), state="readonly", width=34).grid(row=0, column=0, sticky="w")
+        ttk.Button(strategy, text="조건 보기·수정", command=self.show_strategy).grid(row=0, column=1, padx=8)
+        ttk.Label(strategy, text="기준일").grid(row=1, column=0, sticky="w", pady=(10, 0))
+        self.as_of = tk.StringVar()
+        day_row = ttk.Frame(strategy)
+        day_row.grid(row=1, column=0, sticky="e", pady=(10, 0))
+        ttk.Entry(day_row, textvariable=self.as_of, width=11).pack(side="left")
+        ttk.Label(day_row, text="비우면 오늘").pack(side="left", padx=6)
+        self.recommend_button = ttk.Button(strategy, text="추천", command=self.recommend, width=12)
+        self.recommend_button.grid(row=1, column=2, pady=(10, 0))
+        ttk.Label(strategy, text="검증 기간").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        period = ttk.Frame(strategy)
+        period.grid(row=2, column=0, sticky="e", pady=(8, 0))
+        self.from_month, self.to_month = tk.StringVar(value="202501"), tk.StringVar(value=f"{datetime.now():%Y%m}")
+        ttk.Entry(period, textvariable=self.from_month, width=8).pack(side="left")
+        ttk.Label(period, text="~").pack(side="left", padx=4)
+        ttk.Entry(period, textvariable=self.to_month, width=8).pack(side="left")
+        ttk.Label(period, text="(연월)").pack(side="left", padx=6)
+        self.validate_button = ttk.Button(strategy, text="검증", command=self.validate, width=12)
+        self.validate_button.grid(row=2, column=2, pady=(8, 0))
+        strategy.columnconfigure(0, weight=1)
 
-        dart = ttk.LabelFrame(body, text="OpenDART 가치평가 — 인증키가 없으면 수급 분석만 저장", padding=10)
-        dart.pack(fill="x", pady=(4, 12))
-        ttk.Label(dart, text="인증키").grid(row=0, column=0, sticky="w")
-        self.dart_key_path = Path.cwd() / "output" / "opendart" / "api_key.dpapi"
-        try:
-            saved_api_key = load_api_key(self.dart_key_path)
-        except RuntimeError:
-            saved_api_key = ""
-        self.dart_key = tk.StringVar(value=saved_api_key)
-        ttk.Entry(dart, textvariable=self.dart_key, show="*", width=44).grid(
-            row=0, column=1, columnspan=5, sticky="ew", padx=6, pady=3
-        )
-        ttk.Label(dart, text="인증키는 이 Windows 계정에 암호화해 저장되며 다음 실행부터 자동 입력됩니다.", wraplength=660).grid(
-            row=1, column=0, columnspan=6, sticky="w", padx=2, pady=(0, 3)
-        )
-        ttk.Label(dart, text="사업연도").grid(row=2, column=0, sticky="w")
-        default_year, default_report = latest_report_default(datetime.now())
-        self.dart_year = tk.StringVar(value=str(default_year))
-        self.dart_year_entry = ttk.Entry(dart, textvariable=self.dart_year, width=7)
-        self.dart_year_entry.grid(row=2, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(dart, text="보고서").grid(row=2, column=2, sticky="e")
-        self.dart_report_name = tk.StringVar(value=default_report)
-        self.dart_report_box = ttk.Combobox(
-            dart,
-            textvariable=self.dart_report_name,
-            values=tuple(REPORT_CODES),
-            state="readonly",
-            width=8,
-        )
-        self.dart_report_box.grid(row=2, column=3, sticky="w", padx=6, pady=3)
-        self.dart_basis_note = tk.StringVar()
-        ttk.Label(dart, textvariable=self.dart_basis_note, wraplength=660).grid(
-            row=3, column=0, columnspan=6, sticky="w", padx=2, pady=(2, 0)
-        )
-        self.as_of.trace_add("write", lambda *_: self.sync_as_of())
-        self.sync_as_of()
-        dart.columnconfigure(1, weight=1)
-
-        # 한국투자 Open API (2026-09-26): investor flows instead of downloading the KRX files by hand.
-        # Read-only — the module has no order endpoint. Keys are kept encrypted like the OpenDART key.
-        kis_box = ttk.LabelFrame(body, text="한국투자 수급(조회 전용) — 키가 있어야 분석할 수 있음", padding=10)
-        kis_box.pack(fill="x", pady=(0, 12))
-        try:
-            saved_key, saved_secret = kis.load_keys()
-        except RuntimeError:
-            saved_key, saved_secret = "", ""
-        self.kis_key, self.kis_secret = tk.StringVar(value=saved_key), tk.StringVar(value=saved_secret)
-        ttk.Label(kis_box, text="App Key").grid(row=0, column=0, sticky="w")
-        ttk.Entry(kis_box, textvariable=self.kis_key, show="*", width=30).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Label(kis_box, text="App Secret").grid(row=0, column=2, sticky="w")
-        ttk.Entry(kis_box, textvariable=self.kis_secret, show="*", width=30).grid(row=0, column=3, sticky="ew", padx=6)
-        ttk.Label(
-            kis_box,
-            text="키를 한 번 넣어 두면 '분석 실행' 때 새 날짜만 알아서 받아 쌓고, 그 자료로 시작일~기준일 수급을 계산합니다. "
-                 "한 번에 최근 한 달 정도만 받을 수 있어 2~3주에 한 번 이상 실행해야 빈 날이 없습니다. 키는 이 Windows 계정에 암호화해 저장.",
-            wraplength=660,
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        kis_box.columnconfigure(1, weight=1)
-        kis_box.columnconfigure(3, weight=1)
-        # NH투자증권 PLUG (2026-09-26, user request): a second read-only source, saved for later use —
-        # 외국인지분율 and 외국계 창구 순매수 that 한국투자 does not give. The analysis does not use it yet.
-        try:
-            nh_key, nh_secret = nh.load_keys()
-        except RuntimeError:
-            nh_key, nh_secret = "", ""
-        self.nh_key, self.nh_secret = tk.StringVar(value=nh_key), tk.StringVar(value=nh_secret)
-        ttk.Label(kis_box, text="NH App Key").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(kis_box, textvariable=self.nh_key, show="*", width=30).grid(row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
-        ttk.Label(kis_box, text="NH Secret").grid(row=2, column=2, sticky="w", pady=(6, 0))
-        ttk.Entry(kis_box, textvariable=self.nh_secret, show="*", width=30).grid(row=2, column=3, sticky="ew", padx=6, pady=(6, 0))
-        ttk.Label(kis_box, text="NH투자증권(나무 PLUG) 키 — 저장만 해 두고 분석에는 아직 안 씀(외국인지분율·외국계 창구 순매수용 예비).",
-                  wraplength=660).grid(row=3, column=0, columnspan=4, sticky="w")
+        stock = ttk.LabelFrame(body, text="종목 분석", padding=10)
+        stock.pack(fill="x", pady=(12, 0))
+        self.query = tk.StringVar()
+        ttk.Entry(stock, textvariable=self.query, width=24).pack(side="left")
+        ttk.Label(stock, text="종목명 또는 코드 — 위 기준일 사용").pack(side="left", padx=8)
+        self.diagnose_button = ttk.Button(stock, text="종목 분석", command=self.diagnose, width=12)
+        self.diagnose_button.pack(side="right")
 
         self.status = tk.StringVar(value="준비됨")
-        ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(0, 8))
+        ttk.Label(body, textvariable=self.status).pack(anchor="w", pady=(14, 4))
         self.bar = ttk.Progressbar(body, mode="determinate")
-        self.bar.pack(fill="x", pady=(0, 10))
-        self.run_button = ttk.Button(body, text="분석 실행", command=self.run)
-        self.run_button.pack(fill="x")
+        self.bar.pack(fill="x")
+        data = ttk.Frame(body)
+        data.pack(fill="x", pady=(12, 0))
+        self.data_line = tk.StringVar(value="자료 확인 중...")
+        ttk.Label(data, textvariable=self.data_line, wraplength=560).pack(side="left")
+        self.backfill_button = ttk.Button(data, text="과거 자료 채우기", command=self.backfill)
+        self.backfill_button.pack(side="right")
+        self.buttons = (self.recommend_button, self.validate_button, self.diagnose_button, self.backfill_button)
+        threading.Thread(target=self._data_status, daemon=True).start()
         root.after(100, self.poll)
+
+    # ---- small helpers -------------------------------------------------------------------------
+    def _busy(self, busy: bool) -> None:
+        for button in self.buttons:
+            button.configure(state="disabled" if busy else "normal")
+
+    def _day(self):
+        """The 기준일 box: None for today, a past date, or False after showing an error."""
+        text = self.as_of.get().strip()
+        if not text:
+            return None
+        day = parse_day(text)
+        if day is None or day >= datetime.now().date():
+            messagebox.showerror("기준일", "기준일은 20260825처럼 8자리 과거 날짜로 넣거나 비워 두세요.")
+            return False
+        return day
+
+    def _keys_ready(self) -> bool:
+        try:
+            dart_key, (kis_key, _) = load_api_key(DART_KEY_PATH), kis.load_keys()
+        except RuntimeError:
+            dart_key = kis_key = ""
+        if dart_key and kis_key:
+            return True
+        messagebox.showinfo("설정", "OpenDART 인증키와 한국투자 키를 먼저 설정에 넣어 주세요.")
+        self.open_settings()
+        return False
+
+    def _rules(self):
+        """Rules for the chosen strategy: the frozen ones, or the edited ones for 사용자 조건."""
+        if self.strategy.get() != "사용자 조건 (D-V2 변형)":
+            return FROZEN_RULES
+        if not self.rule_vars:
+            self.show_strategy()
+            raise ValueError("사용자 조건 창에서 조건을 고른 뒤 다시 누르세요.")
+        rules = self.read_rules()
+        if rules == FROZEN_RULES:
+            raise ValueError("사용자 조건이 기본값(D-V2)과 같습니다 — 조건을 바꾸거나 D-V2 전략을 고르세요.")
+        return rules
+
+    def _data_status(self) -> None:
+        try:
+            first, last = kis.coverage()
+            reports = len(list(STATEMENT_CACHE.glob("*.json.gz")))
+            line = f"자료: 한국투자 일별 {first or '-'}~{last or '-'} · 재무 보고서 {reports:,}개 저장됨"
+        except Exception as exc:
+            line = f"자료 확인 실패: {exc}"
+        self.events.put(("data_line", line))
+
+    # ---- settings and strategy ------------------------------------------------------------------
+    def open_settings(self) -> None:
+        window = tk.Toplevel(self.root)
+        window.title("설정 — API 키")
+        window.resizable(False, False)
+        frame = ttk.Frame(window, padding=16)
+        frame.pack()
+
+        def load(loader, default=("", "")):
+            try:
+                return loader()
+            except RuntimeError:
+                return default
+
+        dart = tk.StringVar(value=load(lambda: load_api_key(DART_KEY_PATH), ""))
+        kis_key, kis_secret = (tk.StringVar(value=v) for v in load(kis.load_keys))
+        nh_key, nh_secret = (tk.StringVar(value=v) for v in load(nh.load_keys))
+        rows = [
+            ("OpenDART 인증키", dart, "재무제표 (opendart.fss.or.kr)"),
+            ("한국투자 App Key", kis_key, "수급·시세 (KIS Developers)"),
+            ("한국투자 App Secret", kis_secret, ""),
+            ("NH App Key", nh_key, "예비 — 아직 분석에 안 씀"),
+            ("NH App Secret", nh_secret, ""),
+        ]
+        for row, (label, var, note) in enumerate(rows):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            ttk.Entry(frame, textvariable=var, show="*", width=44).grid(row=row, column=1, padx=8)
+            ttk.Label(frame, text=note, foreground="gray").grid(row=row, column=2, sticky="w")
+        ttk.Label(frame, text="키는 이 Windows 계정에 암호화해 저장됩니다. 조회만 하고 주문 기능은 없습니다.", wraplength=520).grid(
+            row=len(rows), column=0, columnspan=3, sticky="w", pady=(10, 6))
+
+        def save() -> None:
+            if dart.get().strip():
+                save_api_key(dart.get().strip(), DART_KEY_PATH)
+            kis.save_keys(kis_key.get(), kis_secret.get())
+            nh.save_keys(nh_key.get(), nh_secret.get())
+            window.destroy()
+            self.status.set("설정 저장됨")
+
+        ttk.Button(frame, text="저장", command=save).grid(row=len(rows) + 1, column=2, sticky="e")
+
+    def show_strategy(self) -> None:
+        name = self.strategy.get()
+        if name != "사용자 조건 (D-V2 변형)":
+            messagebox.showinfo(name, STRATEGIES[name][2] + "\n\n(규칙은 동결 — 바꾸려면 '사용자 조건'을 고르세요.)")
+            return
+        if self.custom_window is not None and self.custom_window.winfo_exists():
+            self.custom_window.deiconify()
+            self.custom_window.lift()
+            return
+        self.custom_window = tk.Toplevel(self.root)
+        self.custom_window.title("사용자 조건 (D-V2 변형)")
+        self.custom_window.protocol("WM_DELETE_WINDOW", self.custom_window.withdraw)
+        self._build_rule_panel(self.custom_window)
 
     def _build_rule_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text="필터 조건 — 기본값 = 2026-09-25 동결 규칙", padding=12)
@@ -1470,107 +1626,121 @@ class App:
             raise ValueError("근접 후보 하한은 저평가 여유 기준보다 작아야 합니다.")
         return rules
 
-    def rule_start(self) -> str:
-        """시작일 the chosen month count gives for the typed 기준일, blank when either is missing."""
-        end = parse_day(self.as_of.get())
-        if self.period.get() == CUSTOM_PERIOD or end is None:
-            return ""
-        return f"{_subtract_months(end, int(self.period.get().removesuffix('개월'))):%Y%m%d}"
-
-    def sync_start(self) -> None:
-        if self.period.get() != CUSTOM_PERIOD:
-            self.start.set(self.rule_start())
-
-    def sync_as_of(self) -> None:
-        """Keep the displayed financial report aligned with the selected analysis date."""
-        self.sync_start()
-        raw_date = self.as_of.get().strip()
-        as_of = parse_day(raw_date) if raw_date else None
-        if raw_date and as_of is None:
-            self.dart_basis_note.set("분석 기준일을 8자리 날짜로 입력하세요. 입력을 마치면 재무 기준이 자동으로 맞춰집니다.")
+    # ---- the four actions -----------------------------------------------------------------------
+    def recommend(self) -> None:
+        day = self._day()
+        if day is False or not self._keys_ready():
             return
-
-        reference = datetime.combine(as_of, datetime.min.time()) if as_of else datetime.now()
-        year, report_name = latest_report_default(reference)
-        self.dart_year.set(str(year))
-        self.dart_report_name.set(report_name)
-        historical = as_of is not None
-        self.dart_year_entry.configure(state="disabled" if historical else "normal")
-        self.dart_report_box.configure(state="disabled" if historical else "readonly")
-        if historical:
-            self.dart_basis_note.set(
-                f"과거 기준일 자동 적용: {year}년 {report_name} 보고서 (해당 날짜까지 제출기한 경과)"
-            )
-        else:
-            self.dart_basis_note.set("최신 분석은 사업연도와 보고서를 직접 선택할 수 있습니다.")
-
-    def start_typed(self) -> None:
-        if self.period.get() != CUSTOM_PERIOD and self.start.get().strip() != self.rule_start():
-            self.period.set(CUSTOM_PERIOD)
-
-    def run(self) -> None:
-        api_key = self.dart_key.get().strip()
-        as_of = None
-        if self.as_of.get().strip():
-            as_of = parse_day(self.as_of.get())
-            if as_of is None:
-                messagebox.showerror("기준일 오류", "분석 기준일은 20260825처럼 8자리로 입력하거나 비워두세요.")
-                return
-            if as_of >= datetime.now().date():
-                messagebox.showerror("기준일 오류", "과거 시점 분석은 오늘 이전 날짜만 가능합니다. 최신 분석은 비워두세요.")
-                return
-        start = None
-        if self.period.get() == CUSTOM_PERIOD:
-            start = parse_day(self.start.get())
-            if start is None:
-                messagebox.showerror("시작일 오류", "커스텀 기간은 시작일을 20260124처럼 8자리로 입력하세요.")
-                return
-            if start >= (as_of or datetime.now().date()):
-                messagebox.showerror("시작일 오류", "시작일은 분석 기준일보다 앞선 날짜여야 합니다.")
-                return
-            # A typed day that is exactly N months back is just the N-month rule.
-            months = next((m for m in range(1, 13) if as_of and _subtract_months(as_of, m) == start), None)
-            if months:
-                start = None
-        else:
-            months = int(self.period.get().removesuffix("개월"))
-        year, report_code = 0, ""
-        if api_key and as_of is not None:
-            # A past-date run may only use statements already filed by then, whatever the screen shows.
-            report_year, report_name = latest_report_default(datetime.combine(as_of, datetime.min.time()))
-            year, report_code = report_year, REPORT_CODES[report_name]
-        elif api_key:
-            try:
-                year = int(self.dart_year.get().strip())
-                report_code = REPORT_CODES[self.dart_report_name.get()]
-            except (ValueError, KeyError):
-                messagebox.showerror("OpenDART 입력 오류", "사업연도와 보고서 종류를 확인하세요.")
-                return
-        if not (self.kis_key.get().strip() and self.kis_secret.get().strip()):
-            messagebox.showerror("한국투자 키", "수급을 받으려면 한국투자 App Key와 App Secret을 입력하세요 (KIS Developers에서 발급).")
-            return
-        kis.save_keys(self.kis_key.get(), self.kis_secret.get())  # used by 분석 실행 from now on
-        files = None  # the window takes 수급 from 한국투자 only (2026-09-26); rerun.py can still pass KRX files
-        if self.nh_key.get().strip() and self.nh_secret.get().strip():
-            nh.save_keys(self.nh_key.get(), self.nh_secret.get())
         try:
-            rules = self.read_rules()
+            rules = self._rules()
         except ValueError as exc:
-            messagebox.showerror("필터 조건 오류", str(exc))
+            messagebox.showerror("사용자 조건", str(exc))
             return
-        if rules != FROZEN_RULES and not messagebox.askyesno(
-            "사용자 조건으로 실행",
-            "기본값과 다른 조건으로 돌립니다:\n\n" + "\n".join(f"• {c}" for c in rules.changes())
-            + "\n\n결과 파일에 '_사용자조건'이 붙고 성과는 따로 기록됩니다. 계속할까요?",
-        ):
-            return
-        self.run_button.configure(state="disabled")
-        self.status.set("한국투자 수급 확인 중...")
+        self._busy(True)
+        self.status.set("추천 준비 중...")
+        year, report_name = latest_report_default(datetime.combine(day or datetime.now().date(), datetime.min.time()))
+        self.mode = ("recommend", self.strategy.get())
         threading.Thread(
             target=self.analyze,
-            args=(files, months, api_key, year, report_code, as_of, start, rules),
+            args=(None, 3, load_api_key(DART_KEY_PATH), year, REPORT_CODES[report_name], day, None, rules),
             daemon=True,
         ).start()
+
+    def validate(self) -> None:
+        try:
+            days = month_days(self.from_month.get().strip(), self.to_month.get().strip())
+        except Exception:
+            days = []
+        if not days:
+            messagebox.showerror("검증 기간", "검증 기간을 202501 ~ 202603처럼 연월로 넣어 주세요(오늘 이전).")
+            return
+        if not self._keys_ready():
+            return
+        try:
+            rules = self._rules()
+        except ValueError as exc:
+            messagebox.showerror("사용자 조건", str(exc))
+            return
+        strategy = self.strategy.get()
+        if not messagebox.askyesno(
+            "검증",
+            f"{strategy}\n{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}, 기준일 {len(days)}개.\n\n"
+            "기준일마다 그날 자료로 추천을 다시 만듭니다(이미 만든 날은 재사용). 처음이면 오래 걸리고, "
+            "OpenDART 하루 한도에 걸리면 거기까지 하고 멈춥니다 — 다음 날 다시 누르면 이어서 합니다. 시작할까요?",
+        ):
+            return
+        self._busy(True)
+        threading.Thread(target=self._validate, args=(strategy, days, rules), daemon=True).start()
+
+    def _validate(self, strategy: str, days: list, rules: RuleParams) -> None:
+        try:
+            api_key = load_api_key(DART_KEY_PATH)
+            done = []
+            for number, day in enumerate(days, 1):
+                if rules == FROZEN_RULES and reusable_result(day):
+                    done.append(day)
+                    continue
+                self.events.put(("status", f"검증 {number}/{len(days)} — {day:%Y-%m-%d} 기준 추천 만드는 중..."))
+                year, report_name = latest_report_default(datetime.combine(day, datetime.min.time()))
+                relay = _Relay(self)
+                App.analyze(relay, None, 3, api_key, year, REPORT_CODES[report_name], day, None, rules)
+                result = relay.results[-1] if relay.results else ("error", "결과 없음")
+                if result[0] == "error":
+                    raise RuntimeError(f"{day:%Y-%m-%d}: {result[1]}")
+                if "한도" in str(result[5]):
+                    self.events.put(("status", f"OpenDART 하루 한도 — {day:%Y-%m-%d} 전까지만 검증"))
+                    break
+                done.append(day)
+            if not done:
+                raise RuntimeError("검증할 기준일을 하나도 만들지 못했습니다.")
+            self.events.put(("status", "성과 채점 중(목표 도달)..."))
+            tracked = track_performance(Path("output") / "history" / "추천기록.csv")
+            if tracked is None:
+                raise RuntimeError("성과 기록이 없습니다.")
+            report = validation_report(strategy, done, tracked[1])
+            note = "" if len(done) == len(days) else f"\n(한도 때문에 {len(done)}/{len(days)}개 기준일까지만 — 내일 다시 누르면 이어서)"
+            self.events.put(("file_done", "검증 완료", f"{strategy}\n{done[0]:%Y-%m-%d} ~ {done[-1]:%Y-%m-%d}{note}", report))
+        except Exception as exc:
+            self.events.put(("fail", "검증 오류", str(exc)))
+
+    def diagnose(self) -> None:
+        day = self._day()
+        if day is False or not self.query.get().strip() or not self._keys_ready():
+            if not self.query.get().strip():
+                messagebox.showinfo("종목 분석", "종목명이나 코드를 넣어 주세요.")
+            return
+        self._busy(True)
+        threading.Thread(target=self._diagnose, args=(self.query.get().strip(), day), daemon=True).start()
+
+    def _diagnose(self, query: str, day) -> None:
+        from smartmoney.diagnose import diagnose
+
+        try:
+            out, lines = diagnose(query, day, progress=lambda message: self.events.put(("status", message)))
+            self.events.put(("file_done", "종목 분석", "\n".join(lines), out))
+        except Exception as exc:
+            self.events.put(("fail", "종목 분석 오류", str(exc)))
+
+    def backfill(self) -> None:
+        if not self._keys_ready() or not messagebox.askyesno(
+            "과거 자료 채우기", "한국투자 일별 자료를 아직 없는 가장 최근 1년치만 받습니다(전 종목, 30분~1시간). 시작할까요?"
+        ):
+            return
+        self._busy(True)
+        threading.Thread(target=self._backfill, daemon=True).start()
+
+    def _backfill(self) -> None:
+        try:
+            stocks, latest = kis_stocks_and_day()
+            kis.backfill(
+                stocks, datetime.strptime(latest, "%Y%m%d").date(), 1,
+                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
+                log=lambda line: self.events.put(("status", line)),
+            )
+            self._data_status()
+            self.events.put(("idle", "과거 자료 채우기 끝"))
+        except Exception as exc:
+            self.events.put(("fail", "과거 자료 채우기 오류", str(exc)))
 
     def analyze(
         self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
@@ -1674,6 +1844,7 @@ class App:
             checked = [e for e in errors if e.get("분류") != "OpenDART" or e.get("종목명") in candidates]
             warnings = missing_data_warnings(scores, valuation, checked, requested, rules)
             metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
+            metadata["규칙 버전"] = RULE_TAG
 
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, output_dir,
@@ -1703,43 +1874,83 @@ class App:
         try:
             while True:
                 event = self.events.get_nowait()
-                if event[0] == "status":
+                kind = event[0]
+                if kind == "status":
                     self.status.set(event[1])
-                elif event[0] == "progress":
+                elif kind in ("progress", "dart_progress", "kis_progress"):
                     _, current, total, name = event
                     self.bar.configure(maximum=max(total, 1), value=current)
-                    self.status.set(f"가격 조회 {current:,}/{total:,} — {name}")
-                elif event[0] == "dart_progress":
-                    _, current, total, name = event
-                    self.bar.configure(maximum=max(total, 1), value=current)
-                    self.status.set(f"OpenDART {current:,}/{total:,} 종목 — {name}")
-                elif event[0] == "done":
+                    what = {"progress": "가격", "dart_progress": "재무", "kis_progress": "수급"}[kind]
+                    self.status.set(f"{what} {current:,}/{total:,} — {name}")
+                elif kind == "data_line":
+                    self.data_line.set(event[1])
+                elif kind == "done":  # 추천
                     _, output, scored, per_count, errors, skipped, warnings = event
-                    self.run_button.configure(state="normal")
-                    summary = f"수급 점수 {scored:,}개"
-                    if per_count is not None:
-                        summary += f", PER 산출 {per_count:,}개"
-                    summary += f", 조회 오류 {errors:,}건"
-                    self.status.set(f"완료: {summary}")
-                    message = f"{summary}\n" + (f"\n{skipped}\n" if skipped else "") + f"\nExcel 저장 위치:\n{output}"
-                    if warnings:
-                        message = "⚠️ 데이터 누락 경고\n\n" + "\n\n".join(f"• {w}" for w in warnings) + "\n\n" + message
-                        messagebox.showwarning("분석 완료 (데이터 누락 확인 필요)", message)
-                    elif skipped and per_count is None and self.dart_key.get().strip():
-                        messagebox.showwarning("분석 완료 (가치평가 실패)", message)
-                    else:
-                        messagebox.showinfo("분석 완료", message)
-                elif event[0] == "kis_progress":
-                    _, current, total, name = event
-                    self.bar.configure(maximum=max(total, 1), value=current)
-                    self.status.set(f"한국투자 수급 {current:,}/{total:,} — {name}")
-                elif event[0] == "error":
-                    self.run_button.configure(state="normal")
-                    self.status.set("처리 중 오류가 발생했습니다.")
-                    messagebox.showerror("분석 오류", event[1])
+                    self._busy(False)
+                    self.status.set("추천 완료")
+                    self._show_picks(Path(output), skipped, warnings)
+                    threading.Thread(target=self._data_status, daemon=True).start()
+                elif kind == "file_done":
+                    _, title, message, path = event
+                    self._busy(False)
+                    self.status.set(f"{title} 완료")
+                    messagebox.showinfo(title, f"{message}\n\n{path}")
+                    _open(path)
+                    threading.Thread(target=self._data_status, daemon=True).start()
+                elif kind == "idle":
+                    self._busy(False)
+                    self.status.set(event[1])
+                elif kind in ("fail", "error"):
+                    self._busy(False)
+                    title, message = (event[1], event[2]) if kind == "fail" else ("추천 오류", event[1])
+                    self.status.set(title)
+                    messagebox.showerror(title, message)
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+    def _show_picks(self, output: Path, skipped: str, warnings: list[str]) -> None:
+        """The chosen strategy's picks from the result workbook, then open it."""
+        strategy = getattr(self, "mode", ("recommend", DEFAULT_STRATEGY))[1]
+        sheet = STRATEGIES[strategy][1]
+        lines = []
+        if sheet:
+            try:
+                frame = pd.read_excel(output, sheet, header=None)
+                header = next(i for i, row in frame.iterrows() if "종목명" in set(row.astype(str)))
+                frame = pd.read_excel(output, sheet, header=header)
+                names = frame["종목명"].dropna().astype(str).tolist()[:10]
+                lines = [f"{i}. {name}" for i, name in enumerate(names, 1)]
+            except (StopIteration, ValueError, KeyError):
+                lines = ["오늘은 조건을 만족하는 종목이 없습니다 — 사지 않고 기다립니다."]
+        else:
+            # No sheet of its own (v2, 수급만 상위 10): the picks as recorded for that 기준일.
+            try:
+                day = re.search(r"~(\d{8})_", output.name).group(1)
+                record = pd.read_csv(Path("output") / "history" / "추천기록.csv", dtype={"기준일": str}, encoding="utf-8-sig")
+                rows = record.loc[
+                    (record["기준일"] == f"{day[:4]}-{day[4:6]}-{day[6:]}")
+                    & record["그룹"].str.startswith(STRATEGIES[strategy][0] + " (")
+                ].sort_values("순위")
+                lines = [f"{i}. {name}" for i, name in enumerate(rows["종목명"].astype(str).head(10), 1)]
+            except (AttributeError, OSError, KeyError):
+                lines = []
+        message = f"{strategy}\n\n" + ("\n".join(lines) or "이 전략은 결과 파일의 성과 기록에서 확인하세요.")
+        if skipped:
+            message += f"\n\n{skipped}"
+        if warnings:
+            message += "\n\n⚠️ " + "\n⚠️ ".join(warnings)
+        (messagebox.showwarning if warnings else messagebox.showinfo)("추천", message + f"\n\n{output}")
+        _open(output)
+
+
+def _open(path) -> None:
+    try:
+        import os
+
+        os.startfile(str(path))  # opens in Excel on Windows
+    except (AttributeError, OSError):
+        pass
 
 
 def main() -> None:

@@ -358,3 +358,31 @@ def write_krx_files(stocks: list[tuple[str, str]], start: date, end: date, folde
     for category, rows in totals.items():
         pd.DataFrame(rows).to_excel(folder / f"{category}.xlsx", index=False)
     return {"종목수": len(totals["외국인"]), "시작일 못 미친 종목": short, "폴더": str(folder)}
+
+
+FIRST_YEAR = 2018  # the API has days back to at least 2018 (checked 2026-09-26)
+
+
+def backfill(stocks: list[tuple[str, str]], last_day: date, years: int = 1, progress=None, log=print) -> None:
+    """Fill the store a year at a time, newest year first (user request 2026-09-26); a year the store
+    already holds is skipped. Stops at the first error that is not the per-second limit, so an
+    unusual reply is looked at before going on. Today's listed stocks only."""
+    key, secret = load_keys()
+    if not key:
+        raise RuntimeError("한국투자 키가 저장돼 있지 않습니다 — 설정에서 넣어 주세요.")
+    done = 0
+    for year in range(last_day.year, FIRST_YEAR - 1, -1):
+        if done >= years:
+            break
+        start, end = date(year, 1, 1), min(date(year, 12, 31), last_day)
+        if covers(stocks, start, end)[0]:
+            log(f"{year}년: 이미 있음")
+            continue
+        log(f"{year}년 받는 중 ({len(stocks):,}종목)...")
+        errors = collect(stocks, key, secret, start, end, progress)
+        _, line = covers(stocks, start, end)
+        log(f"{year}년: {line}, 실패 {len(errors)}건")
+        odd = [e for e in errors if "초당" not in e["오류"]]
+        if odd:
+            raise RuntimeError(f"{year}년 받는 중 처음 보는 오류가 있어 멈춤: {odd[:3]}")
+        done += 1
