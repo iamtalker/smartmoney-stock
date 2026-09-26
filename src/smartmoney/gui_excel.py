@@ -266,6 +266,10 @@ CATALYSTS = {
 }
 
 
+def catalyst_column(name: str) -> str:
+    return f"{name}({CATALYST_WEIGHTS.get(name, 1)}점)"
+
+
 def frozen_value_margin(frame: pd.DataFrame) -> pd.Series:
     """The weaker of the two frozen appraisers (%), the same numbers as 저평가 여유 under the frozen rules."""
     pbr = pd.to_numeric(frame["PBR(배)"], errors="coerce").where(lambda value: value > 0)
@@ -296,11 +300,12 @@ def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply
         "추세": frame["120일선 위"].astype("boolean").fillna(False).astype(bool),
         "완전 정배열": frame["완전 정배열(10·20·60·120)"].astype("boolean").fillna(False).astype(bool),
     }
+    # Each catalyst's points in its own column beside the total, so the score reads at a glance.
     for name, flag in flags.items():
-        frame[f"촉매: {name}"] = flag
-    frame["촉매 점수"] = sum(flag.astype(int) * CATALYST_WEIGHTS.get(name, 1) for name, flag in flags.items())
+        frame[catalyst_column(name)] = flag.astype(int) * CATALYST_WEIGHTS.get(name, 1)
+    frame["촉매 점수"] = sum(frame[catalyst_column(name)] for name in flags)
     frame["붙은 촉매"] = [
-        ", ".join(name for name in CATALYSTS if row[f"촉매: {name}"]) or "없음"
+        ", ".join(name for name in CATALYSTS if row[catalyst_column(name)]) or "없음"
         for _, row in frame.iterrows()
     ]
     # More catalysts first; among equals the better business (ROE), as in the frozen list.
@@ -987,15 +992,15 @@ def write_analysis_report(
 def _fixed_sheets(fixed: pd.DataFrame, change: str) -> dict[str, tuple[pd.DataFrame, list | None]]:
     """The 고정+촉매 list (top picks) and every stock that passed the fixed point."""
     summary = [
-        "순위", "종목명", "종목코드", "시장", "촉매 점수", "붙은 촉매", "저평가 여유(%)", "ROE(%)",
+        "순위", "종목명", "종목코드", "시장", "촉매 점수", *[catalyst_column(name) for name in CATALYSTS],
+        "붙은 촉매", "저평가 여유(%)", "ROE(%)",
         "현재종가(원)", "영업이익 증가율(%)",
     ]
-    catalyst = [f"촉매: {name}" for name in CATALYSTS]
     chart = ["120일선 위", "완전 정배열(10·20·60·120)", "정배열(20>60일선)", "1년 변동률(%)", "52주 고가 대비(%)", change]
     flow = ["수급 조건", "수급가격점수", "투입률(%)", "스마트머니우위(원)", "시가총액(원)"]
     value = [c for c in VALUE_COLUMNS if c not in ("ROE(%)", "현재종가(원)", "영업이익 증가율(%)", "가치점수", "가치점수 근거")]
-    columns = summary + catalyst + chart + flow + value
-    groups = [("종합", summary), ("촉매", catalyst), ("차트", chart), ("수급", flow), ("가치평가", value)]
+    columns = summary + chart + flow + value
+    groups = [("종합", summary), ("차트", chart), ("수급", flow), ("가치평가", value)]
     picks = fixed.head(FROZEN_RULES.max_picks)
     main = (picks[columns], groups) if len(picks) else (
         pd.DataFrame({"안내": ["오늘은 고정(장기보유 조건 + 두 감정사 모두 +)을 통과한 종목이 없습니다 — 사지 않고 기다립니다."]}),
