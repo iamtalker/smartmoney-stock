@@ -1,8 +1,8 @@
 """Rerun one past-date analysis without the window, exactly as the 분석 실행 button does.
 
-usage (프로젝트 폴더에서): PYTHONIOENCODING=utf-8 .venv/Scripts/python src/smartmoney/rerun.py YYYYMMDD [folder]
-Without a folder, the inputs stored for that 기준일 under krx_data/ are used (and their period's
-months, or its own 시작일 if it was a 커스텀 period); with one, its 외국인/기관/개인.xlsx are read for a 3-month period.
+usage (프로젝트 폴더에서): PYTHONIOENCODING=utf-8 .venv/Scripts/python src/smartmoney/rerun.py YYYYMMDD [개월]
+수급 is taken from the 한국투자 store (missing days are fetched), for 기준일 − 개월(기본 3) ~ 기준일.
+The KRX files once kept under krx_data/ are no longer needed (2026-09-26); they stay in git history.
 """
 import queue
 import sys
@@ -14,16 +14,8 @@ from smartmoney import gui_excel as g
 from smartmoney.analysis.opendart import REPORT_CODES, load_api_key
 
 as_of = datetime.strptime(sys.argv[1], "%Y%m%d").date()
-if len(sys.argv) > 2:
-    folder, months, start = Path(sys.argv[2]), 3, None
-else:
-    folder = g.find_krx_folder(as_of)
-    if folder is None:
-        sys.exit(f"{g.KRX_DATA}에 기준일 {as_of:%Y%m%d}로 끝나는 폴더가 없습니다.")
-    months = g.folder_months(folder)
-    start = None if months else g.folder_start(folder)  # a 커스텀 period keeps its own 시작일
-print(f"입력: {folder} ({g.period_label(months, start)})")
-files = {category: folder / f"{category}.xlsx" for category in g.CATEGORIES}
+months = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+print(f"수급: 한국투자 {g.period_label(months)} (기준일 {as_of:%Y%m%d})")
 api_key = load_api_key(Path("output/opendart/api_key.dpapi"))
 report_year, report_name = g.latest_report_default(datetime.combine(as_of, datetime.min.time()))
 
@@ -33,7 +25,7 @@ class Headless:
 
 
 runner = Headless()
-g.App.analyze(runner, files, months, api_key, report_year, REPORT_CODES[report_name], as_of, start)
+g.App.analyze(runner, None, months, api_key, report_year, REPORT_CODES[report_name], as_of, None)
 while not runner.events.empty():
     event = runner.events.get()
     if event[0] in ("done", "error"):
