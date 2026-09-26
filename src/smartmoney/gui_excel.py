@@ -1278,7 +1278,7 @@ STRATEGIES = {
     "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
 }
 DEFAULT_STRATEGY = "v3 고정+촉매 (주 추천)"
-RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26 — keep the text: results are matched on it  # written into 조회 기준; a result is reused only when it matches
+RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26; written into 조회 기준 and results are reused only when it matches — keep the text
 DART_KEY_PATH = Path("output") / "opendart" / "api_key.dpapi"
 
 
