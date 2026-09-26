@@ -334,6 +334,60 @@ def stages(days: list[str], detail: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def late_filings(v3: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """정정 재무 누수 민감도: v3 추천이 읽은 보고서(최신 분·반기 + 사업보고서 0·2·5·8년 전) 중
+    접수번호 날짜(앞 8자리)가 기준일보다 뒤인 것 — 그날엔 볼 수 없었던 정정·지연 제출본."""
+    import gzip
+    import json
+
+    from smartmoney import gui_excel as g
+    from smartmoney.analysis.opendart import CORP_CODE_PATH, REPORT_CODES, _statement_cache_path, load_api_key, load_corp_codes
+
+    corps = load_corp_codes(load_api_key(g.DART_KEY_PATH), CORP_CODE_PATH)
+    rows = []
+    for day, picks in v3.groupby("기준일"):
+        path = result_file(day)
+        basis = {}
+        if path is not None:
+            value = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str})
+            basis = dict(zip(value["종목코드"].str.zfill(6), value["재무제표 기준"].astype(str)))
+        year, report_name = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
+        code = REPORT_CODES[report_name]
+        annual = year if code == "11011" else year - 1
+        reports = ([(year, code, "최신 분·반기")] if code != "11011" else []) + [
+            (annual - back, "11011", "사업보고서" if back == 0 else f"사업보고서 {back}년 전") for back in (0, 2, 5, 8)]
+        for pick in picks.itertuples():
+            corp = corps.get(pick.종목코드)
+            if not corp:
+                continue
+            divs = ["OFS", "CFS"] if "별도" in basis.get(pick.종목코드, "") else ["CFS", "OFS"]
+            for report_year, report_code, label in reports:
+                for fs in divs:
+                    file = _statement_cache_path(corp["corp_code"], report_year, report_code, fs)
+                    if not file.exists():
+                        continue
+                    data = json.loads(gzip.decompress(file.read_bytes()))
+                    items = data.get("list") or []
+                    if not items:
+                        continue
+                    filed = str(items[0].get("rcept_no", ""))[:8]
+                    rows.append({"기준일": day, "종목명": pick.종목명, "보고서": f"{report_year} {label}",
+                                 "접수일": filed, "기준일 뒤 접수": filed > day.replace("-", "")})
+                    break
+    table = pd.DataFrame(rows)
+    if table.empty:
+        return table, {}
+    late = table[table["기준일 뒤 접수"]]
+    main = late[late["보고서"].str.contains("최신|사업보고서$", regex=True)]
+    return late, {
+        "읽은 보고서": len(table),
+        "기준일 뒤 접수": len(late),
+        "그중 최신 보고서(판정에 가장 큰 영향)": len(main),
+        "영향 받은 추천(기준일·종목)": late[["기준일", "종목명"]].drop_duplicates().shape[0],
+        "v3 추천 수": len(v3),
+    }
+
+
 def after_target(frame: pd.DataFrame, price_cache: dict) -> dict:
     """목표에 도달해 판 종목이 그 뒤 12개월 동안 더 오른 만큼(판 가격 대비) — 목표가 매도의 기회비용."""
     gains = []
@@ -445,6 +499,11 @@ def main() -> None:
     stage_table = stages(days, detail)
     sheets["단계별 후보·업종"] = stage_table
     print(f"\n== 기준일별 단계별 후보 수·업종 쏠림\n{stage_table.to_string(index=False)}")
+    late, late_summary = late_filings(v3)
+    sheets["정정 재무 누수 점검"] = late if not late.empty else pd.DataFrame([{"결과": "기준일 뒤 접수 보고서 없음"}])
+    print(f"\n== 정정 재무 누수 점검: {late_summary}")
+    if not late.empty:
+        print(late.to_string(index=False))
     extra = after_target(v3, cache)
     sheets["목표 도달 후 12개월"] = pd.DataFrame([extra])
     print(f"\n== 목표가에 판 뒤 12개월: {extra}")
