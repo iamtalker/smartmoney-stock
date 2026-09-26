@@ -247,6 +247,65 @@ def long_hold_mask(frame: pd.DataFrame, rules: RuleParams) -> pd.Series:
     return ok.fillna(False)
 
 
+# 혼돈·고정·촉매 (user reframing 2026-09-26): the fixed point is the business and its price —
+# the frozen long-hold check and both frozen appraisers positive — and is required. Supply is no
+# longer a fixed point but one catalyst among several that may speed the move up; a catalyst only
+# adds points among the stocks that already passed, it can never let a stock in.
+FIXED_SHEET = "고정+촉매 추천"
+CATALYSTS = {
+    # name: (group shown to the user, what it means)
+    "수급": ("노력", "외국인·기관합계 순매수 > 0, 개인 순매도 (큰돈이 사는 중)"),
+    "수급 상위": ("노력", f"수급가격점수 상위 {ROE_POOL} (큰돈 유입이 시총 대비 크고 주가는 덜 오름)"),
+    "추세": ("상황", "120일선 위 (반년 하락 추세가 아님)"),
+    "정배열": ("상황", "20일선 ≥ 60일선 (최근 흐름이 위쪽)"),
+    "실적 개선": ("실적", "영업이익(최근 12개월) 증가율 > 0"),
+}
+
+
+def frozen_value_margin(frame: pd.DataFrame) -> pd.Series:
+    """The weaker of the two frozen appraisers (%), the same numbers as 저평가 여유 under the frozen rules."""
+    pbr = pd.to_numeric(frame["PBR(배)"], errors="coerce").where(lambda value: value > 0)
+    roe5 = pd.to_numeric(frame["5년 평균 ROE(%)"], errors="coerce")
+    net_cash = (frame["순현금 반영 상승여력(%)"] - frame["상승여력(%)"]).fillna(0)
+    cash = frame["보수적 상승여력(%)"] + net_cash
+    rate, keep = DISCOUNT_RATE / 100, FROZEN_RULES.rim_persistence
+    earnings = ((1 + (roe5 / 100 - rate) * keep / (1 + rate - keep)) / pbr - 1) * 100
+    return pd.concat([cash, earnings], axis=1).min(axis=1, skipna=False)
+
+
+def fixed_catalyst_frame(universe: pd.DataFrame, valuation: pd.DataFrame, supply_top: set[str]) -> pd.DataFrame:
+    """Every stock above the cap floor that passes the fixed point, with the catalysts attached to it.
+
+    universe: price analysis of every stock in the KRX files (supply condition or not) with a
+    `수급 조건` column; supply_top: codes of the frozen rules' top supply pool.
+    """
+    wide = universe.loc[universe["시가총액(원)"] >= MIN_MARKET_CAP]
+    frame = wide.drop(columns=[c for c in VALUE_COLUMNS if c in wide]).merge(
+        valuation[["종목코드", *VALUE_COLUMNS, "업종코드"]], on="종목코드", how="inner"
+    )
+    fixed = long_hold_mask(frame, FROZEN_RULES)
+    frame["저평가 여유(%)"] = frozen_value_margin(frame)
+    frame = frame.loc[fixed & (frame["저평가 여유(%)"] > 0)].copy()
+    flags = {
+        "수급": frame["수급 조건"].astype("boolean").fillna(False).astype(bool),
+        "수급 상위": frame["종목코드"].isin(supply_top),
+        "추세": frame["120일선 위"].astype("boolean").fillna(False).astype(bool),
+        "정배열": frame["정배열(20>60일선)"].astype("boolean").fillna(False).astype(bool),
+        "실적 개선": pd.to_numeric(frame["영업이익 증가율(%)"], errors="coerce") > 0,
+    }
+    for name, flag in flags.items():
+        frame[f"촉매: {name}"] = flag
+    frame["촉매 점수"] = sum(flag.astype(int) for flag in flags.values())
+    frame["붙은 촉매"] = [
+        ", ".join(name for name in CATALYSTS if row[f"촉매: {name}"]) or "없음"
+        for _, row in frame.iterrows()
+    ]
+    # More catalysts first; among equals the better business (ROE), as in the frozen list.
+    frame = frame.sort_values(["촉매 점수", "ROE(%)"], ascending=[False, False])
+    frame.insert(0, "순위", range(1, len(frame) + 1))
+    return frame
+
+
 # Price errors that are part of the method, not missing data: a split after a past 기준일, or a
 # stock no longer listed (delisted or renamed) — see 과거 시가총액 in 조회 기준.
 EXPECTED_PRICE_ERRORS = ("액면분할", "시가총액 데이터에서 종목을 찾을 수 없습니다")
@@ -419,6 +478,23 @@ def filtered_stocks_with_codes(files: dict[str, Path], rules: RuleParams = FROZE
     ]
 
 
+UNIVERSE_RULES = RuleParams(foreign_buy=False, institution_buy=False, individual_sell=False)
+
+
+def universe_with_codes(files: dict[str, Path]) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
+    """Every stock in the KRX files with its supply sums and a `수급 조건` flag (the frozen filter),
+    the KRX code of each unambiguous name, and the names left out because one name had two codes."""
+    merged = combine_files(files, UNIVERSE_RULES)
+    merged["수급 조건"] = (merged["외국인"] > 0) & (merged["기관"] > 0) & (merged["개인(순매수원금)"] < 0)
+    codes: dict[str, set[str]] = {}
+    for category in CATEGORIES:
+        frame = read_category_file(files[category], category)
+        for code, name in zip(frame["종목코드"], frame["종목명"]):
+            codes.setdefault(name, set()).add(code)
+    ambiguous = sorted(name for name, found in codes.items() if len(found) > 1)
+    return merged, {name: next(iter(found)) for name, found in codes.items() if len(found) == 1}, ambiguous
+
+
 def latest_report_default(today: datetime) -> tuple[int, str]:
     """Most recent periodic report whose statutory filing deadline has passed."""
     md = (today.month, today.day)
@@ -500,11 +576,14 @@ NUMBER_FORMATS = {
     "EPS_TTM(원)": "#,##0",
     "순이익(TTM, 억원)": "#,##0",
     "영업이익(TTM, 억원)": "#,##0",
+    "1년 변동률(%)": "0.0",
+    "52주 고가 대비(%)": "0.0",
 }
 # The 0–100 columns that decide the ranking: a yellow header and white→green shading by value.
 HIGHLIGHT_COLUMNS = ("최종점수", "수급백분위", "가치백분위")
 HIGHLIGHT_HEADER = "FFD966"
-GROUP_COLORS = {"종합": "D9D9D9", "종목": "D9D9D9", "수급": "DDEBF7", "가치평가": "E2EFDA", "조회 정보": "F2F2F2"}
+GROUP_COLORS = {"종합": "D9D9D9", "종목": "D9D9D9", "수급": "DDEBF7", "가치평가": "E2EFDA", "조회 정보": "F2F2F2",
+                "촉매": "FFF2CC", "차트": "FCE4D6"}
 
 
 def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dict[str, str]) -> None:
@@ -557,8 +636,12 @@ def write_analysis_report(
     as_of=None,
     start=None,
     rules: RuleParams = FROZEN_RULES,
+    universe: pd.DataFrame | None = None,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
+
+    With universe (every stock in the KRX files, priced, with a `수급 조건` column) the 고정+촉매
+    list comes first: the fixed point judged over all of them, catalysts as extra points.
 
     With history_path, this run's picks (and a supply-only comparison group) are appended to the
     record and every past record is priced against the market in the 성과 sheets.
@@ -811,7 +894,23 @@ def write_analysis_report(
             main_picks["종목명"].tolist(),
             rules,
         )
+        fixed_frame = None
+        if universe is not None:
+            frozen_top = set(eligible_scores(scores).head(FROZEN_RULES.pool)["종목코드"])
+            fixed_frame = fixed_catalyst_frame(universe, valuation, frozen_top)
+        fixed_sheets = _fixed_sheets(fixed_frame, change) if fixed_frame is not None else {}
+        if fixed_frame is not None:
+            metadata = {
+                **metadata,
+                "고정+촉매 추천 시트": (
+                    "2026-09-26 사용자 인식 전환(혼돈·고정·촉매)으로 추가한 목록. 수급 조건과 상관없이 KRX 파일의 모든 종목 중 "
+                    f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상에서 고정(동결 장기보유 조건 + 두 감정사 모두 +)을 통과한 종목만. "
+                    "촉매는 필수가 아니라 가산점: " + " / ".join(f"{name}({group}) = {desc}" for name, (group, desc) in CATALYSTS.items())
+                    + f". 촉매 점수 높은 순, 같으면 ROE 순으로 최대 {FROZEN_RULES.max_picks}개. 동결 규칙(장기보유+저평가 추천)은 그대로 따로 기록"
+                ),
+            }
         sheets = {
+            **fixed_sheets,
             "장기보유+저평가 추천": main_sheet,
             GUIDE_SHEET: (guide, None),
             "근접 후보(참고)": (
@@ -839,7 +938,7 @@ def write_analysis_report(
                 elif as_of:
                     record_picks(
                         history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
-                        dx_picks, main_picks,
+                        dx_picks, main_picks, fixed_all=fixed_frame,
                     )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
@@ -861,7 +960,8 @@ def write_analysis_report(
         sheets["수급 후보"] = (ranked.drop(columns="수급순위"), None)
     sheets["수급 전체 분석"] = (all_ranked, None)
     if valuation is not None:
-        valuation.insert(2, "시장", valuation["종목코드"].map(dict(zip(scores["종목코드"], scores["시장"]))))
+        markets = universe if universe is not None else scores
+        valuation.insert(2, "시장", valuation["종목코드"].map(dict(zip(markets["종목코드"], markets["시장"]))))
         groups = [("종목", ["종목코드", "종목명", "시장"]), ("가치평가", VALUE_COLUMNS), ("조회 정보", LOOKUP_COLUMNS)]
         sheets["가치평가 전체"] = (valuation, groups)
     sheets["조회 오류"] = (pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"]), None)
@@ -880,6 +980,26 @@ def write_analysis_report(
     return output
 
 
+def _fixed_sheets(fixed: pd.DataFrame, change: str) -> dict[str, tuple[pd.DataFrame, list | None]]:
+    """The 고정+촉매 list (top picks) and every stock that passed the fixed point."""
+    summary = [
+        "순위", "종목명", "종목코드", "시장", "촉매 점수", "붙은 촉매", "저평가 여유(%)", "ROE(%)",
+        "현재종가(원)", "영업이익 증가율(%)",
+    ]
+    catalyst = [f"촉매: {name}" for name in CATALYSTS]
+    chart = ["120일선 위", "정배열(20>60일선)", "1년 변동률(%)", "52주 고가 대비(%)", change]
+    flow = ["수급 조건", "수급가격점수", "투입률(%)", "스마트머니우위(원)", "시가총액(원)"]
+    value = [c for c in VALUE_COLUMNS if c not in ("ROE(%)", "현재종가(원)", "영업이익 증가율(%)", "가치점수", "가치점수 근거")]
+    columns = summary + catalyst + chart + flow + value
+    groups = [("종합", summary), ("촉매", catalyst), ("차트", chart), ("수급", flow), ("가치평가", value)]
+    picks = fixed.head(FROZEN_RULES.max_picks)
+    main = (picks[columns], groups) if len(picks) else (
+        pd.DataFrame({"안내": ["오늘은 고정(장기보유 조건 + 두 감정사 모두 +)을 통과한 종목이 없습니다 — 사지 않고 기다립니다."]}),
+        None,
+    )
+    return {FIXED_SHEET: main, "고정 통과 전체": (fixed[columns], groups)}
+
+
 GUIDE_SHEET = "읽는 법"
 
 
@@ -890,9 +1010,10 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "기간", f"수급(KRX) {period} — 파일 이름의 시작일~기준일"),
         ("", "오늘의 주 추천", ", ".join(picks) if picks else "없음 — 조건을 만족하는 종목이 없어 사지 않고 기다리는 달"),
         ("뼈대", "", ""),
-        ("", "혼돈과 고정점", "주가는 혼돈(예측 불가). 변하지 않는 것(고정점)에 기댄다: 첫째 내재가치(재무), 둘째 스마트머니(큰돈이 실제로 움직였다는 증거)"),
-        ("", "시간 축소", "내재가치는 어디로 가는지, 스마트머니는 언제 가는지를 알려준다. 싸도 제값을 찾는 데 오래 걸리면 수익이 사라지니, 스마트머니가 시간을 줄여 주는 종목을 고른다"),
-        ("", "본질의 사다리", "내재가치(가장 본질) → 수급(움직이는 힘) → 차트(겉으로 보이는 결과). 차트가 아니라 수급을 보는 이유"),
+        ("", "혼돈·고정·촉매", "체에 쌀을 담아 흔들면(혼돈) 돌은 남고 쌀은 빠진다(고정). 더 빨리 흔들면 더 빨리 갈린다(촉매). 흔들림은 늘 있다 — 주가는 늘 움직인다"),
+        ("", "고정 = 필수", "내재가치(재무): 장기보유 조건 + 두 감정사 모두 +. 이것만 통과 여부를 가른다"),
+        ("", "촉매 = 가산점", "제값을 찾는 속도를 높일 수 있는 것. 필수가 아니고, 고정을 통과한 종목 안에서 순서만 바꾼다. 노력(수급: 큰돈이 사는 중) / 상황(차트: 추세가 위쪽) / 실적(영업이익 증가)"),
+        ("", "고친 점(2026-09-26)", "예전에는 수급을 두 번째 고정점으로 보고 첫 관문(필수)으로 썼음. 수급은 바뀔 수 있어 고정이 아니라 촉매 — 동결 규칙은 비교를 위해 그대로 따로 기록"),
         ("적용 조건", "", ""),
         ("", "이번 실행", "기본값(2026-09-25 동결 규칙)" if rules == FROZEN_RULES else "★ 사용자 조건 — 성과는 동결 규칙과 따로 기록"),
         *[("", ("★ " if value != _show(getattr(FROZEN_RULES, name)) else "") + label, value)
@@ -913,7 +1034,9 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         }[rules.value_mode]),
         ("", "⑥ 주 추천", f"{len(picks)}종목 — {rules.sort_by} 순, 최대 {rules.max_picks}개. 모자라도 채우지 않음"),
         ("시트", "", ""),
-        ("", "장기보유+저평가 추천", "주 추천. 위 ①~⑥을 모두 통과한 종목"),
+        ("", "고정+촉매 추천", "전 종목(시총 1,000억 이상) 중 고정을 통과한 종목을 촉매 점수(0~5) 높은 순, 같으면 ROE 순으로 최대 10개. 2026-09-26 등록 — 이후 기준일로 판단"),
+        ("", "고정 통과 전체", "고정을 통과한 모든 종목과 붙은 촉매. 촉매 없는 종목도 있음(느리지만 싼 좋은 회사)"),
+        ("", "장기보유+저평가 추천", "동결 규칙(D-V2). 위 ①~⑥을 모두 통과한 종목 — 수급을 필수로 쓰는 옛 틀, 비교를 위해 계속 기록"),
         ("", "근접 후보(참고)", "④는 통과했지만 조금 비싼 종목(저평가 여유 −20~0%). 가격이 내려오면 주 추천으로 올라옴 — 대기 명단"),
         ("", "수급+ROE (참고)", "③의 30개 중 ROE 상위 10. 예전 주 추천. 수익은 더 났지만 크게 빠지는 종목도 많았음(비교용)"),
         ("", "D-X 참고", "크게 오른·떨어진 종목의 공통점 5가지(흑자, 120일선 위, 주가 감점 없이 투입률 순, 코스피·코스닥 5개씩)를 적용한 공격형 목록(비교용)"),
@@ -922,6 +1045,7 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
         ("", "수급 전체 분석 / 가치평가 전체", "모든 후보의 원자료"),
         ("", "조회 오류 / 조회 기준", "가격·재무를 못 가져온 종목, 계산 기준과 자료 출처(자세한 설명)"),
         ("열", "", ""),
+        ("", "촉매 점수 / 붙은 촉매", "수급(조건 통과)·수급 상위(상위 30)·추세(120일선 위)·정배열(20≥60일선)·실적 개선(영업이익 증가) 중 해당 개수. 수급 상위는 수급 조건 통과가 전제라 수급이 강하면 2점"),
         ("", "버틸 근거", "✅ 장기보유+저평가: 떨어져도 들고 갈 근거 있음 / ⚠️ 장기보유만(비쌈): 좋은 회사지만 비쌈 / ❌ 해당 없음: 장기보유 조건 미달"),
         ("", "수급 백분위(전체)", "그날 후보 전체 중 스마트머니 강도 위치. 100에 가까울수록 강함"),
         ("", "가치 백분위(전체)", "그날 후보 전체 중 싼 정도 위치(저평가 여유 기준). 100에 가까울수록 쌈"),
@@ -1321,14 +1445,23 @@ class App:
             merged = combine_files(files, rules)
             if merged.empty:
                 raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
-            self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중..."))
-            scores, price_errors, metadata = analyze_prices(
-                merged,
+            # The fixed point is judged over every stock, not only the supply candidates (혼돈·고정·촉매,
+            # 2026-09-26), so all of them are priced; the supply sheets still hold the candidates only.
+            universe_merged, universe_codes, ambiguous = universe_with_codes(files)
+            self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중(전 종목)..."))
+            universe, price_errors, metadata = analyze_prices(
+                universe_merged,
                 months,
                 progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
                 as_of=as_of,
                 start=start,
             )
+            universe["수급 조건"] = universe["종목명"].map(dict(zip(universe_merged["종목명"], universe_merged["수급 조건"])))
+            candidates = set(merged["종목명"])
+            scores = universe.loc[universe["종목명"].isin(candidates)].drop(columns="수급 조건").reset_index(drop=True)
+            price_errors = price_errors.loc[price_errors["종목명"].isin(candidates)]
+            if ambiguous:
+                metadata["고정+촉매 제외(종목명 중복)"] = ", ".join(ambiguous)
             if as_of is not None:
                 metadata["분석 기준일"] = (
                     f"{as_of:%Y-%m-%d} 과거 시점 분석 — 가격·시가총액·주가변동률은 그날 종가, 재무는 그날 이미 제출 기한이 지난 "
@@ -1352,7 +1485,14 @@ class App:
                         stock for stock in filtered_stocks_with_codes(files, rules)
                         if str(stock["종목코드"]).zfill(6) in top_codes
                     ]
-                    self.events.put(("status", f"수급 상위 종목 {len(stocks):,}개의 재무를 조회하는 중..."))
+                    # Plus every other stock above the floor, for the fixed point over the whole market.
+                    wide = universe.loc[universe["시가총액(원)"] >= MIN_MARKET_CAP, "종목명"]
+                    known = {stock["종목명"] for stock in stocks}
+                    stocks += [
+                        {"종목명": name, "종목코드": universe_codes[name]}
+                        for name in wide if name not in known and name in universe_codes
+                    ]
+                    self.events.put(("status", f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 {len(stocks):,}개 종목의 재무를 조회하는 중..."))
                     rows, dart_errors, dart_metadata = fetch_per_batch(
                         stocks,
                         api_key,
@@ -1362,7 +1502,7 @@ class App:
                         progress=lambda current, total, name: self.events.put(
                             ("dart_progress", current, total, name)
                         ),
-                        prices=past_prices(scores, as_of) if as_of is not None else None,
+                        prices=past_prices(universe, as_of) if as_of is not None else None,
                     )
                     # OpenDART allows about 20,000 calls a day; once over it every later company comes back empty,
                     # and a list ranked on half the financials would look complete while it is not.
@@ -1377,7 +1517,10 @@ class App:
                     errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
                     metadata.update(dart_metadata)
                     metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
-                    metadata["대상 종목"] = "수급 조건을 통과한 시가총액 1,000억 이상 전 종목 (우선주·신규상장 제외)"
+                    metadata["대상 종목"] = (
+                        "KRX 파일의 시가총액 1,000억 이상 전 종목(수급 조건과 무관 — 고정+촉매 목록용, 2026-09-26부터). "
+                        "수급 시트·동결 규칙 목록은 그중 수급 조건 통과 종목만 씀 (우선주·신규상장 제외)"
+                    )
                 except Exception as exc:
                     skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
             if skipped:
@@ -1392,6 +1535,7 @@ class App:
                 as_of=as_of,
                 start=start,
                 rules=rules,
+                universe=universe,
             )
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).

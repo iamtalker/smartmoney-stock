@@ -94,6 +94,7 @@ def break_days(history: dict) -> list[date]:
 
 
 TREND_DAYS = 120
+YEAR_DAYS = 250  # trading days in a year, for the chart catalysts
 MARKET_NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스"}
 
 
@@ -143,6 +144,12 @@ def _analyze_one(
     # Half-year trend for the D-X reference list; too short a history counts as not falling.
     recent = [float(row[close_index]) for row in rows[-TREND_DAYS:]]
     above_trend = len(recent) < TREND_DAYS or recent[-1] >= sum(recent) / TREND_DAYS
+    # Chart catalysts for the 고정+촉매 list (2026-09-26): short averages lined up (20 above 60),
+    # the one-year move and how far the close sits below its 52-week high. None when too short.
+    closes = [float(row[close_index]) for row in rows[-YEAR_DAYS:]]
+    aligned = sum(closes[-20:]) / 20 >= sum(closes[-60:]) / 60 if len(closes) >= 60 else None
+    year_change = (closes[-1] / closes[0] - 1) * 100 if len(closes) >= YEAR_DAYS and closes[0] > 0 else None
+    from_high = (closes[-1] / max(closes) - 1) * 100 if len(closes) >= YEAR_DAYS else None
     # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
     target_day = start or _subtract_months(latest_day, months)
     old_row = next(
@@ -176,6 +183,9 @@ def _analyze_one(
         change_column(months, start): change,
         "수급가격점수": score,
         "120일선 위": above_trend,
+        "정배열(20>60일선)": aligned,
+        "1년 변동률(%)": year_change,
+        "52주 고가 대비(%)": from_high,
     }
 
 
