@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 import tkinter as tk
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -21,12 +22,21 @@ DATES = [
 REFRESH_MS = 30_000
 
 
+def has_valuation(path):
+    """가치평가까지 끝난 결과인가('가치평가 전체' 시트 유무). 한도로 수급만 저장된 파일은 False."""
+    try:
+        with zipfile.ZipFile(path) as book:
+            return "가치평가 전체" in book.read("xl/workbook.xml").decode("utf-8")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return False
+
+
 def finished_dates():
-    """{기준일: 파일 시각} — 결과 파일 이름의 '~기준일_'로 판단."""
+    """{기준일: 파일 시각} — 결과 파일 이름의 '~기준일_'과 가치평가 시트로 판단."""
     done = {}
     for path in RESULT_DIR.glob("스마트머니_분석_*~*_실행*.xlsx"):
         match = re.search(r"~(\d{8})_실행", path.name)
-        if match and match.group(1) in DATES:
+        if match and match.group(1) in DATES and has_valuation(path):
             done[match.group(1)] = datetime.fromtimestamp(path.stat().st_mtime)
     return done
 

@@ -91,11 +91,11 @@ def main():
         tail = [line for line in output.splitlines() if line.strip() and "Warning" not in line][-2:]
         for line in tail:
             log(f"   {line[:200]}")
-        if "한도" in output:
-            log("⏸ OpenDART 하루 한도 — 여기서 멈춤. 내일 다시 실행하면 이어짐")
-            return
         if day not in finished_dates():
-            log(f"⚠️ {day} 결과 파일이 안 생김 — 이 날짜에서 멈춤(Claude에게 로그 확인 부탁)")
+            # 한도(오류 020)면 rerun이 '수급만' 파일을 남김 — 가치평가 시트가 없어 완료로 안 셈
+            reason = "OpenDART 하루 한도로 보임 — 내일 다시 실행하면 이 날짜부터" if "한도" in output or "020" in output \
+                else "가치평가까지 끝난 결과가 안 생김 — Claude에게 로그 확인 부탁"
+            log(f"⏸ {day}: {reason}. 수급만 저장된 파일이 있으면 휴지통으로")
             return
 
 
@@ -104,4 +104,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         log(f"오류로 멈춤: {error!r}")
-    input("\n엔터를 누르면 창이 닫힙니다.")
+    try:
+        input("\n엔터를 누르면 창이 닫힙니다.")
+    except EOFError:
+        pass
