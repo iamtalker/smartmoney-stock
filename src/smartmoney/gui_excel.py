@@ -1473,11 +1473,11 @@ class App:
             row=0, column=0, columnspan=2, sticky="w")
         ttk.Button(strategy, text="조건 보기·수정", command=self.show_strategy).grid(row=0, column=2)
         ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
-        self.as_of = tk.StringVar()
+        self.as_of = tk.StringVar(value=f"{datetime.now():%Y%m%d}")
         day_row = ttk.Frame(strategy)
         day_row.grid(row=1, column=1, sticky="w", pady=(10, 0))
         ttk.Entry(day_row, textvariable=self.as_of, width=11).pack(side="left")
-        ttk.Label(day_row, text="이 날 기준으로 추천 (비우면 오늘)").pack(side="left", padx=6)
+        ttk.Label(day_row, text="이 날 기준으로 추천 (오늘이면 가장 최근 거래일)").pack(side="left", padx=6)
         self.recommend_button = ttk.Button(strategy, text="추천", command=self.recommend, width=12)
         self.recommend_button.grid(row=1, column=2, pady=(10, 0))
         ttk.Label(strategy, text="검증 기간", width=9).grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -1519,15 +1519,15 @@ class App:
             button.configure(state="disabled" if busy else "normal")
 
     def _day(self):
-        """The 기준일 box: None for today, a past date, or False after showing an error."""
+        """The 기준일 box: None for today (the latest trading day), a past date, or False after an error."""
         text = self.as_of.get().strip()
         if not text:
             return None
         day = parse_day(text)
-        if day is None or day >= datetime.now().date():
-            messagebox.showerror("기준일", "기준일은 20260825처럼 8자리 과거 날짜로 넣거나 비워 두세요.")
+        if day is None or day > datetime.now().date():
+            messagebox.showerror("기준일", "기준일은 20260825처럼 8자리 날짜로 넣어 주세요(오늘 또는 과거).")
             return False
-        return day
+        return None if day == datetime.now().date() else day
 
     def _keys_ready(self) -> bool:
         try:
