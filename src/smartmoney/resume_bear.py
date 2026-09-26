@@ -36,7 +36,7 @@ def python_processes():
     )
     out = subprocess.run(
         ["powershell", "-NoProfile", "-Command", command],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     ).stdout
     mine = {str(os.getpid()), str(os.getppid())}
     rows = []

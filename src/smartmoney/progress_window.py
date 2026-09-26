@@ -41,7 +41,7 @@ def running_date():
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command", command],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
             creationflags=subprocess.CREATE_NO_WINDOW,
         ).stdout
     except Exception:
