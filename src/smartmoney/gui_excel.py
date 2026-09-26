@@ -1300,12 +1300,20 @@ class _Relay:
 # Results made from this run time on already follow the current rules (v3 final), even those made
 # before 규칙 버전 was written into 조회 기준.
 RULES_SINCE = "20260926_183000"
+# Past-date results made for 검증 (and by rerun.py) go here, so output/ itself holds what the user asked for.
+VALIDATION_DIR = Path("output") / "검증용"
+
+
+def result_files() -> list[Path]:
+    """Every 추천 result, in output/ and output/검증용/."""
+    return sorted([*Path("output").glob("스마트머니_분석_*~*_실행*.xlsx"), *VALIDATION_DIR.glob("스마트머니_분석_*~*_실행*.xlsx")],
+                  key=lambda path: path.name)
 
 
 def current_results() -> dict[str, Path]:
     """기준일 (YYYYMMDD) → the newest result made under the current rules (user-rule files aside)."""
     found: dict[str, Path] = {}
-    for path in sorted(Path("output").glob("스마트머니_분석_*~*_실행*.xlsx")):
+    for path in result_files():
         match = re.search(r"~(\d{8})_실행(\d{8}_\d{6})", path.name)
         if not match or "사용자조건" in path.name:
             continue
@@ -1714,7 +1722,7 @@ class App:
                 self.events.put(("status", f"검증 {number}/{len(days)} — {day:%Y-%m-%d} 기준 추천 만드는 중..."))
                 year, report_name = latest_report_default(datetime.combine(day, datetime.min.time()))
                 relay = _Relay(self)
-                App.analyze(relay, None, rules.supply_months, api_key, year, REPORT_CODES[report_name], day, None, rules)
+                App.analyze(relay, None, rules.supply_months, api_key, year, REPORT_CODES[report_name], day, None, rules, VALIDATION_DIR)
                 result = relay.results[-1] if relay.results else ("error", "결과 없음")
                 if result[0] == "error":
                     raise RuntimeError(f"{day:%Y-%m-%d}: {result[1]}")
@@ -1754,7 +1762,7 @@ class App:
 
     def analyze(
         self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
-        as_of=None, start=None, rules: RuleParams = FROZEN_RULES,
+        as_of=None, start=None, rules: RuleParams = FROZEN_RULES, result_dir: Path | None = None,
     ) -> None:
         try:
             output_dir = Path.cwd() / "output"
@@ -1857,7 +1865,7 @@ class App:
             metadata["규칙 버전"] = RULE_TAG
 
             output = write_analysis_report(
-                scores, valuation, errors, metadata, months, output_dir,
+                scores, valuation, errors, metadata, months, result_dir or output_dir,
                 history_path=output_dir / "history" / "추천기록.csv",
                 as_of=as_of,
                 start=start,

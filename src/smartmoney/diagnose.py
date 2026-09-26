@@ -50,7 +50,7 @@ def _supply_top(code: str, end: date) -> bool | None:
     """Whether the stock was in that day's frozen top-30 supply pool, from the 추천기 result of
     that 기준일 if one exists (the rank needs every stock); None when there is none."""
     runs = sorted(
-        path for path in Path("output").glob(f"스마트머니_분석_*~{end:%Y%m%d}_실행*.xlsx") if "사용자조건" not in path.name
+        path for path in g.result_files() if f"~{end:%Y%m%d}_실행" in path.name and "사용자조건" not in path.name
     )
     if not runs:
         return None

@@ -25,7 +25,7 @@ class Headless:
 
 
 runner = Headless()
-g.App.analyze(runner, None, months, api_key, report_year, REPORT_CODES[report_name], as_of, None)
+g.App.analyze(runner, None, months, api_key, report_year, REPORT_CODES[report_name], as_of, None, g.FROZEN_RULES, g.VALIDATION_DIR)
 while not runner.events.empty():
     event = runner.events.get()
     if event[0] in ("done", "error"):
