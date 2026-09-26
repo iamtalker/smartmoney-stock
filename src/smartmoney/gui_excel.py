@@ -1739,6 +1739,134 @@ class App:
         except Exception as exc:
             self.events.put(("fail", "종목 분석 오류", str(exc)))
 
+    def analyze(
+        self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
+        as_of=None, start=None, rules: RuleParams = FROZEN_RULES,
+    ) -> None:
+        try:
+            output_dir = Path.cwd() / "output"
+            self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
+            files, flow_note = kis_flow_files(
+                files, months, start, as_of, required=files is None,
+                progress=lambda current, total, name: self.events.put(("kis_progress", current, total, name)),
+            )
+            merged = combine_files(files, rules)
+            if merged.empty:
+                raise ValueError("기존 EXE의 매수·매도 조건을 만족하는 종목이 없습니다.")
+            # The fixed point is judged over every stock, not only the supply candidates (혼돈·고정·촉매,
+            # 2026-09-26), so all of them are priced; the supply sheets still hold the candidates only.
+            universe_merged, universe_codes, ambiguous = universe_with_codes(files)
+            self.events.put(("status", f"시가총액과 {period_label(months, start)} 가격 이력을 읽는 중(전 종목)..."))
+            universe, price_errors, metadata = analyze_prices(
+                universe_merged,
+                months,
+                progress=lambda current, total, name: self.events.put(("progress", current, total, name)),
+                as_of=as_of,
+                start=start,
+            )
+            universe["수급 조건"] = universe["종목명"].map(dict(zip(universe_merged["종목명"], universe_merged["수급 조건"])))
+            candidates = set(merged["종목명"])
+            scores = universe.loc[universe["종목명"].isin(candidates)].drop(columns="수급 조건").reset_index(drop=True)
+            price_errors = price_errors.loc[price_errors["종목명"].isin(candidates)]
+            if ambiguous:
+                metadata["고정+촉매 제외(종목명 중복)"] = ", ".join(ambiguous)
+            if flow_note:
+                metadata = {"수급 출처": flow_note, **metadata}
+            if as_of is not None:
+                metadata["분석 기준일"] = (
+                    f"{as_of:%Y-%m-%d} 과거 시점 분석 — 가격·시가총액·주가변동률은 그날 종가, 재무는 그날 이미 제출 기한이 지난 "
+                    f"보고서({year}년 {report_code})만 사용. 수급 파일도 그날까지의 기간으로 받아야 함"
+                )
+            errors = [
+                {"종목코드": "", "종목명": error["종목명"], "분류": "가격", "오류": error["오류"]}
+                for error in price_errors.to_dict("records")
+            ]
+
+            valuation = None
+            per_count = None
+            skipped = ""
+            if not api_key:
+                skipped = "OpenDART 인증키가 없어 가치평가를 생략했습니다."
+            else:
+                try:
+                    # Only candidates above the market-cap floor reach the result sheets, so only they need statements.
+                    top_codes = set(eligible_scores(scores, rules)["종목코드"].astype(str).str.zfill(6))
+                    stocks = [
+                        stock for stock in filtered_stocks_with_codes(files, rules)
+                        if str(stock["종목코드"]).zfill(6) in top_codes
+                    ]
+                    # Plus every other stock above the floor, for the fixed point over the whole market.
+                    wide = universe.loc[universe["시가총액(원)"] >= MIN_MARKET_CAP, "종목명"]
+                    known = {stock["종목명"] for stock in stocks}
+                    stocks += [
+                        {"종목명": name, "종목코드": universe_codes[name]}
+                        for name in wide if name not in known and name in universe_codes
+                    ]
+                    self.events.put(("status", f"시총 {MIN_MARKET_CAP / 1e8:,.0f}억 이상 {len(stocks):,}개 종목의 재무를 조회하는 중..."))
+                    rows, dart_errors, dart_metadata = fetch_per_batch(
+                        stocks,
+                        api_key,
+                        year,
+                        report_code,
+                        CORP_CODE_PATH,
+                        progress=lambda current, total, name: self.events.put(
+                            ("dart_progress", current, total, name)
+                        ),
+                        prices=past_prices(universe, as_of) if as_of is not None else None,
+                    )
+                    # OpenDART allows about 20,000 calls a day; once over it every later company comes back empty,
+                    # and a list ranked on half the financials would look complete while it is not.
+                    if any("020" in str(error.get("오류", "")) for error in dart_errors):
+                        raise RuntimeError(
+                            "OpenDART 하루 조회 한도를 넘었습니다(오류 020). 재무가 일부 빠진 추천은 믿을 수 없어 "
+                            "수급 결과만 저장합니다. 한도가 풀리는 내일 다시 실행하세요"
+                        )
+                    save_api_key(api_key, output_dir / "opendart" / "api_key.dpapi")
+                    valuation = pd.DataFrame(rows)
+                    per_count = sum(row.get("PER(배)") is not None for row in rows)
+                    errors += [{**error, "분류": "OpenDART"} for error in dart_errors]
+                    metadata.update(dart_metadata)
+                    metadata["재무 자료 출처"] = "OpenDART 전체 재무제표 API + 한국주식데이터 공개 현재가"
+                    metadata["대상 종목"] = (
+                        "KRX 파일의 시가총액 1,000억 이상 전 종목(수급 조건과 무관 — 고정+촉매 목록용, 2026-09-26부터). "
+                        "수급 시트·동결 규칙 목록은 그중 수급 조건 통과 종목만 씀 (우선주·신규상장 제외)"
+                    )
+                except Exception as exc:
+                    skipped = f"가치평가 실패 — 수급 분석만 저장했습니다: {exc}"
+            if skipped:
+                metadata["가치평가"] = skipped
+            # Judge the failure rate on the supply candidates as before; the wider market adds many
+            # SPACs, REITs and funds without statements, which would set the warning off every time.
+            requested = sum(stock["종목명"] in candidates for stock in stocks) if api_key and not skipped else 0
+            checked = [e for e in errors if e.get("분류") != "OpenDART" or e.get("종목명") in candidates]
+            warnings = missing_data_warnings(scores, valuation, checked, requested, rules)
+            metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
+            metadata["규칙 버전"] = RULE_TAG
+
+            output = write_analysis_report(
+                scores, valuation, errors, metadata, months, output_dir,
+                history_path=output_dir / "history" / "추천기록.csv",
+                as_of=as_of,
+                start=start,
+                rules=rules,
+                universe=universe,
+            )
+            # KRX files carry no dates and get overwritten by the next download; file this run's inputs
+            # under their period so it can be redone (a price-data fix needed exactly that).
+            period = re.search(r"(\d{8})~(\d{8})", output.name)
+            if period:
+                start, end = (datetime.strptime(day, "%Y%m%d").date() for day in period.groups())
+                # Files made from the 한국투자 store can be made again; only KRX downloads are filed.
+                if "kis" not in files["외국인"].parts:
+                    if as_of is None:  # a past-date run was already checked before it started
+                        warning = stale_input_warning(files, start, end, Path.cwd())
+                        if warning:
+                            skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
+                    archive_krx_inputs(files, start, end, Path.cwd())
+            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings))
+        except Exception as exc:
+            self.events.put(("error", str(exc)))
+
     def poll(self) -> None:
         try:
             while True:
