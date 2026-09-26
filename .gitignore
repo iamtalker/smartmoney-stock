@@ -14,5 +14,7 @@ output/*
 !output/history/
 output/history/*
 !output/history/추천기록.csv
-# KRX downloads are original data that cannot be recreated and never change once saved.
-!krx_data/**/*.xlsx
+# Raw data (한국투자 일별, OpenDART 재무, 가격 캐시) can be fetched again (2026-09-26); only the
+# list of stocks gone since 2024-09, taken from the old KRX files, is kept in git.
+자료/*
+!자료/사라진_종목_2024-09이후.csv

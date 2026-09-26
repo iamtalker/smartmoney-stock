@@ -19,7 +19,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from smartmoney import gui_excel as g
 from smartmoney.analysis import kis
 from smartmoney.analysis.opendart import (
-    FS_NAMES, REPORT_CODES, _annual_series, _fetch_statement_rows, _NoStatement, fetch_per_batch,
+    CORP_CODE_PATH, FS_NAMES, REPORT_CODES, _annual_series, _fetch_statement_rows, _NoStatement, fetch_per_batch,
     load_api_key, load_corp_codes,
 )
 from smartmoney.analysis.price import _subtract_months, analyze_prices
@@ -62,7 +62,7 @@ def _supply_top(code: str, end: date) -> bool | None:
 
 def _ten_years(api_key: str, code: str, annual_year: int, fs_label: str) -> pd.DataFrame:
     """Yearly lines from the same four annual reports the v3 view reads (cached, no new calls)."""
-    corps = load_corp_codes(api_key, Path("output") / "opendart" / "corpCode.zip")
+    corps = load_corp_codes(api_key, CORP_CODE_PATH)
     corp = corps.get(code)
     fs_div = next((key for key, label in FS_NAMES.items() if label == fs_label), "CFS")
     years: dict[int, dict] = {}
@@ -155,7 +155,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     year, report_name = g.latest_report_default(datetime.combine(end, datetime.min.time()))
     rows, dart_errors, _ = fetch_per_batch(
         [{"종목명": name, "종목코드": code}], api_key, year, REPORT_CODES[report_name],
-        Path("output") / "opendart" / "corpCode.zip",
+        CORP_CODE_PATH,
         prices=g.past_prices(scores, as_of) if as_of is not None else None,
     )
     value = pd.DataFrame(rows).reindex(columns=["종목코드", *g.VALUE_COLUMNS, *g.LOOKUP_COLUMNS])

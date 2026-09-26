@@ -22,6 +22,7 @@ from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtrac
 from smartmoney.analysis.tracking import GROUP_CUSTOM, record_picks, track_performance
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
 from smartmoney.analysis.opendart import (
+    CORP_CODE_PATH,
     REPORT_CODES,
     fetch_per_batch,
     load_api_key,
@@ -1640,7 +1641,7 @@ class App:
                         api_key,
                         year,
                         report_code,
-                        output_dir / "opendart" / "corpCode.zip",
+                        CORP_CODE_PATH,
                         progress=lambda current, total, name: self.events.put(
                             ("dart_progress", current, total, name)
                         ),

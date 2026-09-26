@@ -50,7 +50,9 @@ KEEP = [
 ROOT = Path("output") / "kis"
 KEY_PATH = ROOT / "app_key.dpapi"
 TOKEN_PATH = ROOT / "token.dpapi"
-DAILY_DIR = ROOT / "일별"
+# Raw data lives under 자료/ (2026-09-26, user request); only the keys and token stay in output/.
+DATA = Path("자료")
+DAILY_DIR = DATA / "한국투자_일별"
 
 
 def save_keys(app_key: str, app_secret: str, path: Path = KEY_PATH) -> None:
@@ -193,7 +195,7 @@ def _day_before(day: str) -> str:
     return (datetime.strptime(day, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
 
 
-FLOORS_PATH = ROOT / "첫거래일.json"  # stock → first day the API has (listed later), so it is not asked again
+FLOORS_PATH = DATA / "한국투자_첫거래일.json"  # stock → first day the API has (listed later), so it is not asked again
 _floors_lock = threading.Lock()
 
 

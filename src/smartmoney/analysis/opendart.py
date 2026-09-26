@@ -683,7 +683,9 @@ def _average_balance(
 # A filed report does not change, so every statement fetched is kept and reused (user request
 # 2026-09-26: re-running past 기준일 hit the ~20,000-call daily limit). Only "no statement" answers
 # for reports whose filing deadline is still recent are fetched again, since a late filing can appear.
-STATEMENT_CACHE = Path("output") / "opendart" / "재무캐시"
+STATEMENT_CACHE = Path("자료") / "OpenDART_재무"
+# Company code list and industry codes (company_industry.json sits beside it).
+CORP_CODE_PATH = Path("자료") / "OpenDART_회사정보" / "corpCode.zip"
 FILING_DEADLINE = {"11013": (5, 15), "11012": (8, 14), "11014": (11, 14)}  # 사업보고서: next March 31
 NO_STATEMENT_SETTLED = timedelta(days=60)
 
