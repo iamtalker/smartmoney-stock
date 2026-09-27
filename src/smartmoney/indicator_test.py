@@ -50,8 +50,10 @@ def signals(frame: pd.DataFrame) -> pd.DataFrame:
     gain = change.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
     loss = (-change.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
     rsi = 100 - 100 / (1 + gain / loss)
+    reversed_ = (ma[10] <= ma[20]) & (ma[20] <= ma[60]) & (ma[60] <= ma[120]) & ma[120].notna()
     return pd.DataFrame({
         "완전 정배열(기준)": aligned,
+        "완전 역배열": reversed_,
         "MACD > 시그널": macd_on,
         "일목 구름대 위": above_cloud,
         "RSI ≤ 30(과매도)": rsi <= 30,
@@ -102,6 +104,23 @@ def main() -> None:
         data[label] = data[label] - data.groupby("기준일")[label].transform("mean")
     print(f"표본: 기준일 {data['기준일'].nunique()}개, 종목-기준일 {len(data):,}개, 종목 {data['종목코드'].nunique():,}개")
 
+    tables = []
+    for regime, part in (("전체", data), ("하락장(2023년 말까지)", data[data["기준일"] <= "20231231"]),
+                         ("강세장(2025년 이후)", data[data["기준일"] >= "20250101"])):
+        if part.empty:
+            continue
+        table = judge(part)
+        table.insert(0, "구간", f"{regime} — 기준일 {part['기준일'].nunique()}개")
+        tables.append(table)
+    table = pd.concat(tables, ignore_index=True)
+    pd.set_option("display.width", 250)
+    print(table.to_string(index=False))
+    out = ROOT / "output" / "검증" / f"보조지표_검증_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    table.to_excel(out, index=False)
+    print(f"저장: {out.relative_to(ROOT)}")
+
+
+def judge(data: pd.DataFrame) -> pd.DataFrame:
     rng = random.Random(20260927)
     by_day = {day: g for day, g in data.groupby("기준일")}
     days = list(by_day)
@@ -129,12 +148,7 @@ def main() -> None:
                 meaningful = (low > 0 and point > 2) or (high < 0 and point < -2)
                 record["판정(6개월)"] = "의미 있음" if meaningful else "의미 없음"
         table.append(record)
-    table = pd.DataFrame(table)
-    pd.set_option("display.width", 250)
-    print(table.to_string(index=False))
-    out = ROOT / "output" / "검증" / f"보조지표_검증_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
-    table.to_excel(out, index=False)
-    print(f"저장: {out.relative_to(ROOT)}")
+    return pd.DataFrame(table)
 
 
 if __name__ == "__main__":
