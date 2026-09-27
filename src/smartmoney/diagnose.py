@@ -310,7 +310,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     out = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"  # one file per stock and day, replaced (user request)
 
     share_text = _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed)
+                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks)
 
     def write(path: Path) -> None:
         _write_workbook(path, summary, statements, chart, fixed_ok, share_text)
@@ -376,7 +376,7 @@ def _charts(book, data, rows: int, finance, years: int) -> None:
 
 
 def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                years_on_file, optional, trading, industry, no_loss) -> list[str]:
+                years_on_file, optional, trading, industry, no_loss, checks) -> list[str]:
     """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v4 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
     from smartmoney.v4 import POLICY, TECH
 
@@ -388,10 +388,23 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     op_margin, net_cash = number("10년 평균 영업이익률(%)"), number("순현금(억원)")
     oe_avg = number("오너어닝(10년 평균, 억원)")
     lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", ""]
+    # 조건마다 사람 말로(2026-09-27 사용자: 통과면 통과한 이유, 탈락이면 탈락한 이유)
+    plain = {
+        "연간 재무 자료": ("재무 자료가 {v} 있어 충분합니다(최소 7년).", "재무 자료가 {v}뿐이라 10년을 판단할 수 없습니다(최소 7년)."),
+        "10년 영업적자 0년": ("10년 동안 영업적자가 한 번도 없었습니다.", "10년 안에 영업적자가 난 해가 있습니다."),
+        "오너어닝 플러스": ("실제로 남긴 현금(오너어닝)이 거의 매년 플러스였습니다 — {v}.", "실제로 남긴 현금(오너어닝)이 마이너스인 해가 많았습니다 — {v}."),
+        "선택 2개 이상": ("수익성·재무 건전성 조건을 채웠습니다 — {v}.", "수익성·재무 건전성 조건이 모자랍니다 — {v}(3개 중 2개 필요)."),
+        "재무 주의 신호 없음": ("재무제표에 주의 신호가 없습니다.", "재무제표에 주의 신호가 있습니다 — {v}."),
+        "거래대금": ("하루 거래대금이 {v} 수준이라 사고팔 만합니다(기준 5억 원).", "하루 거래대금이 {v} 수준이라 너무 적습니다(기준 5억 원)."),
+        "현금 감정사": ("현금 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "현금 기준으로 보면 비쌉니다(적정가 대비 {v})."),
+        "이익 감정사": ("이익 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "이익 기준으로 보면 비쌉니다(적정가 대비 {v})."),
+    }
+    good = [plain[item][0].format(v=value) for _, item, _, value, result in checks if item in plain and result == PASS]
+    bad = [plain[item][1].format(v=value) for _, item, _, value, result in checks if item in plain and result != PASS]
     if fixed_ok:
-        lines.append("[결론] 가치투자 기준을 모두 통과한 종목입니다.")
+        lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
     else:
-        lines.append("[결론] 가치투자 기준을 통과하지 못했습니다 — " + ", ".join(failed[:3]) + ".")
+        lines += ["[결론] 가치투자 기준을 통과하지 못했습니다.", "", "[통과하지 못한 이유]"] + [f"- {x}" for x in bad]
     lines += ["", "[좋은 회사인가]"]
     if years_on_file:
         lines.append(f"- {years_on_file:.0f}년 재무를 봤고, " + ("그동안 영업적자가 한 번도 없었습니다." if no_loss else "그동안 영업적자가 난 해가 있습니다."))
