@@ -40,13 +40,14 @@ def enrich(fixed: pd.DataFrame) -> pd.DataFrame:
         basis = dict(zip(value["종목코드"], value["재무제표 기준"].astype(str)))
         year, report = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
         annual = year if REPORT_CODES[report] == "11011" else year - 1
-        for code, roe, margin in zip(sheet["종목코드"].str.zfill(6), pd.to_numeric(sheet["ROE(%)"], errors="coerce"),
-                                     pd.to_numeric(sheet["저평가 여유(%)"], errors="coerce")):
+        for code, roe, margin, per in zip(sheet["종목코드"].str.zfill(6), pd.to_numeric(sheet["ROE(%)"], errors="coerce"),
+                                          pd.to_numeric(sheet["저평가 여유(%)"], errors="coerce"),
+                                          pd.to_numeric(sheet["PER(배)"], errors="coerce")):
             if (code, annual) not in memo:
                 table = _ten_years(api_key, code, annual, basis.get(code, ""))
                 ops = pd.to_numeric(table["영업이익(억원)"], errors="coerce").dropna() if len(table) else pd.Series(dtype=float)
                 memo[(code, annual)] = ops.std() / ops.mean() if len(ops) >= 3 and ops.mean() > 0 else None
-            extra.append({"기준일": day, "종목코드": code, "roe": roe, "margin": margin, "cv": memo[(code, annual)],
+            extra.append({"기준일": day, "종목코드": code, "roe": roe, "margin": margin, "per": per, "cv": memo[(code, annual)],
                           "기술·게임": str(industry.get(code, ""))[:2] in TECH})
     return fixed.merge(pd.DataFrame(extra), on=["기준일", "종목코드"], how="left")
 
@@ -91,12 +92,17 @@ def main() -> None:
             good = rows.drop(cheap.index).sort_values("roe", ascending=False).head(10 - len(cheap))
             halves.append(pd.concat([cheap, good]))
         halves = pd.concat(halves, ignore_index=True)
+        magic = fixed.dropna(subset=["per", "roe"])
+        magic = magic[magic["per"] > 0].copy()
+        magic["순위합"] = magic.groupby("기준일")["per"].rank() + magic.groupby("기준일")["roe"].rank(ascending=False)
+        magic = magic.sort_values(["기준일", "순위합"]).groupby("기준일").head(10).reset_index(drop=True)
         for label, frame in {"10개 · 가장 싼 순": top(fixed, "margin", False),
                              "10개 · 가장 싼 순 + 기술·게임 감점(안정적이면 예외)": penalized,
                              "10개 · ROE 순": top(fixed, "roe", False),
                              "10개 · 순위 합(싼+ROE)": by_sum,
                              "10개 · 순위 합 + 기술·게임 감점": by_sum_pen,
-                             "10개 · 절반씩(싼 5 + ROE 5)": halves}.items():
+                             "10개 · 절반씩(싼 5 + ROE 5)": halves,
+                             "10개 · 간편판 마법 공식(PER+ROE)": magic}.items():
             for method in ("성장 감정사 가격에 전부 매도", "목표가 매도(v3)"):
                 p = portfolio(frame, indexes, cache, method, None, growth)["포트폴리오"]
                 rows.append({"순서": label, "매도": "성장가" if "성장" in method else "목표가",
