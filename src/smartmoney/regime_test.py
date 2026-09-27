@@ -40,6 +40,16 @@ def market_signals() -> dict[str, pd.Series]:
     indexes = index_series()
     kospi, kosdaq = indexes["코스피"], indexes["코스닥"]
     macd = kospi.ewm(span=12, adjust=False).mean() - kospi.ewm(span=26, adjust=False).mean()
+    change = kospi.diff()
+    gain = change.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-change.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 - 100 / (1 + gain / loss)
+    # 지수는 종가뿐이라 일목의 고가·저가 자리에 종가의 기간 최고·최저를 씀
+    tenkan = (kospi.rolling(9).max() + kospi.rolling(9).min()) / 2
+    kijun = (kospi.rolling(26).max() + kospi.rolling(26).min()) / 2
+    span_a = ((tenkan + kijun) / 2).shift(26)
+    span_b = ((kospi.rolling(52).max() + kospi.rolling(52).min()) / 2).shift(26)
+    cloud_top = pd.concat([span_a, span_b], axis=1).max(axis=1)
     return {
         "코스피 < 60일선": kospi < kospi.rolling(60).mean(),
         "코스피 < 120일선": kospi < kospi.rolling(120).mean(),
@@ -48,6 +58,9 @@ def market_signals() -> dict[str, pd.Series]:
         "코스피 52주 고점 대비 −20% 이하": kospi <= kospi.rolling(250, min_periods=120).max() * 0.8,
         "코스피 MACD < 시그널": macd < macd.ewm(span=9, adjust=False).mean(),
         "코스닥 < 120일선": kosdaq < kosdaq.rolling(120).mean(),
+        "코스피 RSI ≤ 30": rsi <= 30,
+        "코스피 RSI < 50": rsi < 50,
+        "코스피 < 일목 구름대": kospi < cloud_top,
     }
 
 
