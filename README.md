@@ -28,7 +28,7 @@
 - 드롭다운 기본 "v4 가치 (주 추천)"; 결과 엑셀 맨 앞 'v4 가치 추천' 시트; 성과 기록 그룹 'v4 가치 추천 (3개월)'(매도 기준 = 보통 적정가, 과거 83개 기준일 채움 `backfill_v4.py`).
 - 종목 분석: 목표주가 밑에 보통 적정가, 촉매 없음, **공유용 글** 탭(통과/탈락 이유를 규칙으로 자동 작성), 지주회사 참고 NAV(규칙엔 안 씀), 검색 대소문자·띄어쓰기 무시, 코드가 새로우면 같은 날 파일도 다시 만듦.
 - 검증 보고서 맨 앞 '한눈에' 시트. 추천 약 80초(한국투자 CSV 메모리 캐시). 결과 엑셀 성과 상세는 주요 전략 최근 1년, 전체는 `output/성과추적상세.csv`.
-- 점검 `check.py`(골든 테스트 `golden.py` 포함, 정답 `기록/골든/v3_20260831.json` — 계산 변경을 사용자가 승인했을 때만 `--update`). 코드를 고치면 반드시 check.py, 사용자에게 "창을 다시 열어야 적용".
+- 점검 `check.py`(골든 테스트 `golden.py` 포함, 정답 `기록/골든/v3_20260831.json` — 계산 변경을 사용자가 승인했을 때만 `--update`). 코드를 고치면 반드시 check.py, 사용자에게 "창을 다시 열어야 적용". `--full`(추천 실제 실행·검증 보고서, 약 2분)은 2026-09-28 고친 뒤 모두 정상. pandas는 3 미만으로 고정(`requirements.txt`, 3.0에서 to_excel 위치 인자가 깨짐).
 - 검증 도구: `final_test`(6년 반) · `order_test` · `value_test` · `stability_test` · `sell_line_test` · `decay_test` · `regime_test` · `indicator_test` · `flow_test` · `disclosure_test` · `delisted_check` · `bear_score`(기간은 `bear_score.FIRST/LAST`).
 
 ### 다음에 할 일 (선택)
