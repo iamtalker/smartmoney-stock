@@ -9,8 +9,10 @@ run for the latest day and a 검증 report over the last three reusable months.
 from __future__ import annotations
 
 import compileall
+import gc
 import queue
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -50,8 +52,16 @@ def window():
     app.show_strategy()
     root.update()
     rules = app.read_rules()
+    detail = f"전략 {len(g.STRATEGIES)}개, 사용자 조건 항목 {len(app.rule_vars)}개, 기본 수급 {rules.supply_months}개월"
+    # the window's 자료 현황 thread holds the App; if it drops the last reference, tk variables are freed
+    # off the main thread and Tcl aborts the process (killed --full silently, 2026-09-28) → wait, then free here
+    for thread in threading.enumerate():
+        if thread is not threading.main_thread():
+            thread.join(timeout=60)
     root.destroy()
-    return f"전략 {len(g.STRATEGIES)}개, 사용자 조건 항목 {len(app.rule_vars)}개, 기본 수급 {rules.supply_months}개월"
+    del app, root
+    gc.collect()
+    return detail
 
 
 def results():
