@@ -28,7 +28,7 @@ def shares() -> dict[str, float]:
 
 def load():
     frames = {}
-    cols = ["date", "stck_clpr", "acml_tr_pbmn", "frgn_ntby_tr_pbmn", "orgn_ntby_tr_pbmn"]
+    cols = ["date", "stck_clpr", "acml_tr_pbmn", "frgn_ntby_tr_pbmn", "orgn_ntby_tr_pbmn", "prsn_ntby_tr_pbmn"]
     for path in DAILY.glob("*.csv"):
         frame = pd.read_csv(path, usecols=cols, dtype={"date": str}).dropna(subset=["stck_clpr"])
         frame = frame[frame["stck_clpr"] > 0].drop_duplicates("date").set_index("date").sort_index()
@@ -66,8 +66,11 @@ def main() -> None:
             if not trade20.iloc[at] >= MIN_TRADING_VALUE or jumps.iloc[at - LOOKBACK:end + 1].sum():
                 continue
             cap = now * count[code]
+            span = slice(at - LOOKBACK + 1, at + 1)
+            foreign, organ, person = (frame[c].iloc[span].sum() for c in ("frgn_ntby_tr_pbmn", "orgn_ntby_tr_pbmn", "prsn_ntby_tr_pbmn"))
             rows.append({"기준일": day, "종목코드": code, "시총": cap, "과거3개월": now / start_close - 1,
-                         "수급": window.sum() / cap, "앞6개월": (later / now - 1) * 100})
+                         "수급": window.sum() / cap, "앞6개월": (later / now - 1) * 100,
+                         "수급조건": bool(foreign > 0 and organ > 0 and person < 0)})
     data = pd.DataFrame(rows)
     data["앞6개월"] -= data.groupby("기준일")["앞6개월"].transform("mean")
     data["시총칸"] = data.groupby("기준일")["시총"].transform(lambda s: pd.qcut(s.rank(method="first"), 5, labels=False))
@@ -76,13 +79,14 @@ def main() -> None:
     data["수급상위(칸 없이)"] = data.groupby("기준일")["수급"].rank(pct=True) > TOP
     print(f"표본: 기준일 {data['기준일'].nunique()}개, 종목-기준일 {len(data):,}개")
 
-    def per_day(frame: pd.DataFrame, bucketed: bool) -> tuple[float, float]:
+    def per_day(frame: pd.DataFrame, bucketed: bool, flag: str = "수급상위") -> tuple[float, float]:
         if not bucketed:
-            on, off = frame.loc[frame["수급상위(칸 없이)"], "앞6개월"], frame.loc[~frame["수급상위(칸 없이)"], "앞6개월"]
+            flag = "수급상위(칸 없이)" if flag == "수급상위" else flag
+            on, off = frame.loc[frame[flag], "앞6개월"], frame.loc[~frame[flag], "앞6개월"]
             return (on.mean() - off.mean(), 1.0) if len(on) and len(off) else (np.nan, 0.0)
         total = weight = 0.0
         for _, cell in frame.groupby(["시총칸", "추세칸"]):
-            on, off = cell.loc[cell["수급상위"], "앞6개월"], cell.loc[~cell["수급상위"], "앞6개월"]
+            on, off = cell.loc[cell[flag], "앞6개월"], cell.loc[~cell[flag], "앞6개월"]
             if len(on) and len(off):
                 total += (on.mean() - off.mean()) * len(cell)
                 weight += len(cell)
@@ -94,8 +98,9 @@ def main() -> None:
         part = data[(data["기준일"] >= first.replace("-", "")) & (data["기준일"] <= last.replace("-", ""))]
         if part.empty:
             continue
-        for label, bucketed in (("칸 안(규모·추세 같게)", True), ("칸 없이", False)):
-            days = {day: per_day(g, bucketed) for day, g in part.groupby("기준일")}
+        for flag, label, bucketed in (("수급상위", "수급 상위 20% · 칸 안", True), ("수급상위", "수급 상위 20% · 칸 없이", False),
+                                      ("수급조건", "수급 조건(2점) · 칸 안", True), ("수급조건", "수급 조건(2점) · 칸 없이", False)):
+            days = {day: per_day(g, bucketed, flag) for day, g in part.groupby("기준일")}
             days = {d: v for d, v in days.items() if v[0] == v[0]}
             keys = list(days)
 
@@ -107,8 +112,14 @@ def main() -> None:
             boots = sorted(mean([rng.choice(keys) for _ in keys]) for _ in range(DRAWS))
             low, high = boots[int(0.025 * DRAWS)], boots[int(0.975 * DRAWS) - 1]
             verdict = ""
-            if bucketed:
+            if bucketed and flag == "수급상위":
                 verdict = "독립 효과 있음" if point > 3 and low > 0 else "규모·추세의 대리변수"
+            elif bucketed:
+                verdict = "마이너스" if high < 0 else ("0 이상" if point >= 0 else "불분명(음수 쪽)")
+            table.append({"국면": f"{regime} (기준일 {len(keys)}개)", "비교": label, "6개월 차이%p": round(point, 2),
+                          "95% 범위": f"{low:+.2f} ~ {high:+.2f}", "판정": verdict,
+                          "켜진 비율%": round(part[flag if flag != "수급상위" else "수급상위"].mean() * 100, 1)})
+            continue
             table.append({"국면": f"{regime} (기준일 {len(keys)}개)", "비교": label, "6개월 차이%p": round(point, 2),
                           "95% 범위": f"{low:+.2f} ~ {high:+.2f}", "판정": verdict})
     pd.set_option("display.width", 200)
