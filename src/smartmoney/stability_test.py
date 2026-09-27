@@ -1,0 +1,88 @@
+"""사용자 제안 검증(2026-09-27): 기술·게임 감점 / 계절·사이클 안 타는 회사 가점 — README 사전 등록.
+
+① 업종별 성적: 고정 통과 중 기술·게임(KSIC 앞 2자리 26·58·62·63) vs 나머지, 국면별.
+② 이익 안정성 순: 10년 영업이익 변동계수(표준편차 ÷ 평균) 작은 순 10개 vs 가장 싼 순·ROE 순, 포트폴리오.
+usage: PYTHONIOENCODING=utf-8 .venv/Scripts/python -W ignore src/smartmoney/stability_test.py
+읽기만 함(결과 파일 + 재무 캐시).
+"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import smartmoney.bear_score as bs
+from smartmoney.bear_score import GROUPS, growth_prices, index_series, latest_detail, portfolio, result_file, summary
+
+TECH = {"26", "58", "62", "63"}
+PERIODS = {"하락장 기준일": ("2021-12-01", "2023-12-31", "2023-12-31"),
+           "강세장 기준일": ("2024-10-01", "2026-06-30", "2026-09-30")}
+
+
+def enrich(fixed: pd.DataFrame) -> pd.DataFrame:
+    """기준일별 시트에서 업종·ROE·저평가 여유, 재무 캐시에서 10년 영업이익 변동계수."""
+    from smartmoney import gui_excel as g
+    from smartmoney.analysis.opendart import REPORT_CODES, load_api_key
+    from smartmoney.diagnose import _ten_years
+
+    api_key = load_api_key(g.DART_KEY_PATH)
+    memo: dict[tuple[str, int], float | None] = {}
+    extra = []
+    for day in sorted(fixed["기준일"].unique()):
+        path = result_file(day)
+        sheet = pd.read_excel(path, sheet_name="고정 통과 전체", header=1, dtype={"종목코드": str})
+        value = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+        value["종목코드"] = value["종목코드"].str.zfill(6)
+        industry = dict(zip(value["종목코드"], value["업종코드"].fillna("")))
+        basis = dict(zip(value["종목코드"], value["재무제표 기준"].astype(str)))
+        year, report = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
+        annual = year if REPORT_CODES[report] == "11011" else year - 1
+        for code, roe, margin in zip(sheet["종목코드"].str.zfill(6), pd.to_numeric(sheet["ROE(%)"], errors="coerce"),
+                                     pd.to_numeric(sheet["저평가 여유(%)"], errors="coerce")):
+            if (code, annual) not in memo:
+                table = _ten_years(api_key, code, annual, basis.get(code, ""))
+                ops = pd.to_numeric(table["영업이익(억원)"], errors="coerce").dropna() if len(table) else pd.Series(dtype=float)
+                memo[(code, annual)] = ops.std() / ops.mean() if len(ops) >= 3 and ops.mean() > 0 else None
+            extra.append({"기준일": day, "종목코드": code, "roe": roe, "margin": margin, "cv": memo[(code, annual)],
+                          "기술·게임": str(industry.get(code, ""))[:2] in TECH})
+    return fixed.merge(pd.DataFrame(extra), on=["기준일", "종목코드"], how="left")
+
+
+def top(frame: pd.DataFrame, key: str, ascending: bool) -> pd.DataFrame:
+    return frame.dropna(subset=[key]).sort_values(["기준일", key], ascending=[True, ascending]).groupby("기준일").head(10).reset_index(drop=True)
+
+
+def main() -> None:
+    name, full = latest_detail()
+    print(name)
+    indexes, cache = index_series(), {}
+    pd.set_option("display.width", 220)
+    for period, (first, buy_last, keep_to) in PERIODS.items():
+        bs.FIRST, bs.LAST = first, keep_to
+        span_frame = full[(full["기준일"] >= first) & (full["기준일"] <= buy_last)]
+        span = sorted(span_frame["기준일"].unique())
+        fixed = enrich(span_frame[span_frame["그룹"] == GROUPS["고정 통과 전체"]].reset_index(drop=True))
+        tech, rest = fixed[fixed["기술·게임"] == True], fixed[fixed["기술·게임"] != True]  # noqa: E712
+        table = pd.DataFrame({"기술·게임": summary(tech, span), "나머지": summary(rest, span)}).loc[
+            ["추천 수", "종목 수(한 번만)", "12개월 안 목표 도달률%", "도달 일수 중앙", "못 간 종목 결과 평균%",
+             "3개월 −20% 이하%", "6개월 시장 대비 평균%p", "12개월 시장 대비 평균%p"]]
+        print(f"\n== {period} ({len(span)}개) — ① 업종별 성적 (고정 통과 안)")
+        print(table.to_string())
+        growth = growth_prices(span, "고정 통과 전체")
+        rows = []
+        for label, frame in {"10개 · 이익 안정성 순": top(fixed, "cv", True), "10개 · 가장 싼 순": top(fixed, "margin", False),
+                             "10개 · ROE 순": top(fixed, "roe", False)}.items():
+            for method in ("성장 감정사 가격에 전부 매도", "목표가 매도(v3)"):
+                p = portfolio(frame, indexes, cache, method, None, growth)["포트폴리오"]
+                rows.append({"순서": label, "매도": "성장가" if "성장" in method else "목표가",
+                             "구간 최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "지금까지 누적%": p["누적 수익%(지금까지)"],
+                             "지금까지 최대 낙폭%": p["최대 낙폭%(지금까지)"]})
+        print(f"\n== {period} — ② 순서 비교 (포트폴리오)")
+        print(pd.DataFrame(rows).to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
