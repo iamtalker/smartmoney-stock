@@ -173,7 +173,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     stocks, latest = g.kis_stocks_and_day()
     end = as_of or datetime.strptime(latest, "%Y%m%d").date()
     made = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"
-    if made.exists():  # the same stock and day was analysed already: open that, fetch nothing
+    # 같은 종목·같은 날 파일이 있으면 그대로 열되, 그 뒤에 프로그램(분석 코드)이 바뀌었으면 새로 만듦(2026-09-27)
+    code_time = max(Path(__file__).stat().st_mtime, (Path(__file__).parent / "v4.py").stat().st_mtime)
+    if made.exists() and made.stat().st_mtime >= code_time:  # analysed already with this code: open that, fetch nothing
         try:
             verdict = str(pd.read_excel(made, "진단 요약").iloc[0]["값"])
         except Exception:
