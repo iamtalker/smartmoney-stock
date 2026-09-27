@@ -19,16 +19,24 @@ KEYS = ("12개월 안 목표 도달률%", "도달 일수 중앙", "못 간 종�
         "6개월 시장 대비 평균%p", "12개월 시장 대비 평균%p", "추천 수")
 
 
-def ordered(fixed: pd.DataFrame, column: str) -> pd.DataFrame:
+ALIGNED = "완전 정배열(10·20·60·120)"
+
+
+def ordered(fixed: pd.DataFrame, *columns: str) -> pd.DataFrame:
+    """기준일마다 columns 순서대로(모두 큰 값 먼저) 정렬해 최대 10개."""
     picks = []
     for day, rows in fixed.groupby("기준일"):
         path = result_file(day)
         if path is None:
             continue
         sheet = pd.read_excel(path, sheet_name="고정 통과 전체", header=1, dtype={"종목코드": str})
-        key = dict(zip(sheet["종목코드"].str.zfill(6), pd.to_numeric(sheet[column], errors="coerce")))
-        rows = rows.assign(_key=rows["종목코드"].map(key))
-        picks.append(rows.sort_values("_key", ascending=False).head(10).drop(columns="_key"))
+        codes = sheet["종목코드"].str.zfill(6)
+        keys = []
+        for i, column in enumerate(columns):
+            values = sheet[column].map(lambda v: 1.0 if v is True or str(v) == "True" else (0.0 if v is False or str(v) == "False" else v))
+            rows = rows.assign(**{f"_k{i}": rows["종목코드"].map(dict(zip(codes, pd.to_numeric(values, errors="coerce"))))})
+            keys.append(f"_k{i}")
+        picks.append(rows.sort_values(keys, ascending=False).head(10).drop(columns=keys))
     return pd.concat(picks, ignore_index=True)
 
 
@@ -45,6 +53,8 @@ def main() -> None:
             "② 저평가 여유 순": ordered(fixed, "저평가 여유(%)"),
             "③ ROE 순": ordered(fixed, "ROE(%)"),
             "④ 전부": fixed,
+            "⑤ 정배열→ROE": ordered(fixed, ALIGNED, "ROE(%)"),
+            "⑥ 정배열→투입률": ordered(fixed, ALIGNED, "투입률(%)"),
         }
         table = pd.DataFrame({label: summary(frame, span) for label, frame in groups.items()}).loc[list(KEYS)]
         table.columns = pd.MultiIndex.from_product([[f"{period}({len(span)}개)"], table.columns])
