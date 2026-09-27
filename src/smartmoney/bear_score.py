@@ -35,7 +35,12 @@ INDEX_NAME = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
 def latest_detail() -> tuple[str, pd.DataFrame]:
     files = [p for p in RESULT_DIR.glob("스마트머니_분석_*~20*_실행*.xlsx")]
     path = max(files, key=lambda p: p.stat().st_mtime)
-    detail = pd.read_excel(path, sheet_name="성과 추적 상세", dtype={"종목코드": str})
+    full = ROOT / "output" / "성과추적상세.csv"  # 2026-09-27부터 전체 성과는 CSV(엑셀엔 최근 1년·주요 전략만)
+    if full.exists() and full.stat().st_mtime >= path.stat().st_mtime - 600:
+        detail = pd.read_csv(full, dtype={"종목코드": str}, encoding="utf-8-sig")
+        path = full
+    else:
+        detail = pd.read_excel(path, sheet_name="성과 추적 상세", dtype={"종목코드": str})
     detail["기준일"] = detail["기준일"].astype(str).str[:10]
     detail["종목코드"] = detail["종목코드"].str.zfill(6)
     return path.name, detail

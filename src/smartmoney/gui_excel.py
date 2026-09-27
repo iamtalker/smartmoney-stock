@@ -1101,7 +1101,16 @@ def write_analysis_report(
             if tracked is not None:
                 summary_frame, detail_frame = tracked
                 sheets["성과 요약"] = (summary_frame, None)
-                sheets["성과 추적 상세"] = (detail_frame, None)
+                # 기록이 3만 건 가까이 되어 엑셀 쓰기가 느려짐(2026-09-27) → 엑셀엔 주요 전략의 최근 1년만,
+                # 전체는 빠른 CSV로(output/성과추적상세.csv — 검증 도구들이 읽음). 검증 버튼은 기록을 직접 읽어 영향 없음.
+                try:
+                    detail_frame.to_csv(Path("output") / "성과추적상세.csv", index=False, encoding="utf-8-sig")
+                except OSError:
+                    pass
+                main_groups = tuple(STRATEGIES[name][0] for name in (DEFAULT_STRATEGY, "v3 고정+촉매 (이전 주 추천)", "고정 통과 전체 (촉매 무시)"))
+                recent = pd.to_datetime(detail_frame["기준일"].astype(str), errors="coerce") >= pd.Timestamp.now() - pd.DateOffset(months=13)
+                keep = detail_frame["그룹"].astype(str).str.startswith(main_groups) & recent
+                sheets["성과 추적 상세"] = (detail_frame.loc[keep], None)
                 metadata = {
                     **metadata,
                     "성과 추적": (
