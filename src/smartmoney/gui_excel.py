@@ -20,7 +20,7 @@ import pandas as pd
 from smartmoney.analysis import kis, nh
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import (
-    GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE,
+    GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE, GROUP_V4,
     GROUP_SUPPLY_ONLY, record_picks, track_performance,
 )
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
@@ -1030,6 +1030,25 @@ def write_analysis_report(
             fixed_frame = fixed_catalyst_frame(universe, valuation, frozen_top)
             fixed_v2 = fixed_catalyst_frame(universe, valuation, frozen_top, version="v2")
         fixed_sheets = _fixed_sheets(fixed_frame, change) if fixed_frame is not None else {}
+        fixed_v4 = None
+        if fixed_frame is not None and len(fixed_frame):
+            # v4 가치(후보, 2026-09-27): v3 고정 통과에서 순서·사고파는 선만 바꿈 — 실패해도 v3 결과는 그대로 저장
+            try:
+                from smartmoney import v4 as v4rule
+                report = str(valuation["보고서코드"].dropna().iloc[0]) if "보고서코드" in valuation else "11011"
+                fiscal = int(valuation["사업연도"].dropna().iloc[0])
+                annual = fiscal if report == "11011" else fiscal - 1
+                basis = dict(zip(valuation["종목코드"].astype(str).str.zfill(6), valuation["재무제표 기준"].astype(str)))
+                v4_all = v4rule.v4_frame(fixed_frame, load_api_key(DART_KEY_PATH), annual, basis)
+                fixed_v4 = v4_all.head(v4rule.MAX_PICKS) if len(v4_all) else None
+                columns = [c for c in v4rule.SUMMARY if c in v4_all.columns]
+                fixed_sheets[v4rule.SHEET] = (
+                    (v4_all.head(v4rule.MAX_PICKS)[columns], None) if len(v4_all)
+                    else (pd.DataFrame({"안내": ["v4: 고정 통과 중 PER이 양수인 종목이 없습니다."]}), None)
+                )
+                metadata = {**metadata, "v4 가치 추천 시트": v4rule.GUIDE}
+            except Exception as exc:  # v4 is a candidate; never cost the user the v3 report
+                metadata = {**metadata, "v4 가치 추천 시트": f"이번 실행에서는 만들지 못했습니다: {exc}"}
         if fixed_frame is not None:
             metadata = {
                 **metadata,
@@ -1070,7 +1089,7 @@ def write_analysis_report(
                 elif as_of:
                     record_picks(
                         history_path, survivors, dropped, supply_only, as_of, period_label(months, start), roe_picks,
-                        dx_picks, main_picks, fixed_all=fixed_frame, fixed_v2=fixed_v2,
+                        dx_picks, main_picks, fixed_all=fixed_frame, fixed_v2=fixed_v2, fixed_v4=fixed_v4,
                     )
                 tracked = track_performance(history_path)
             except Exception as exc:  # tracking must never cost the user the main report
@@ -1279,6 +1298,9 @@ STRATEGIES = {
     "v3 고정+촉매 (주 추천)": (GROUP_FIXED, FIXED_SHEET,
         "전 종목 중 고정(10년 영업적자 0년·오너어닝·선택 2개·주의 신호 없음·거래대금 5억 원↑ + 두 감정사 모두 +)을 통과한 종목을 "
         "촉매 점수(수급 상위 30 5점·수급 2점·완전 정배열 1점) 순으로 최대 10개. 목표주가에 닿으면 판다."),
+    "v4 가치 (후보)": (GROUP_V4, "v4 가치 추천",
+        "v3 고정을 통과한 종목을 저PER 순위 + 고ROE 순위 합으로 최대 10개(촉매 없음). 기술·게임·정책 업종이면서 이익이 출렁이면 뒤로. "
+        "목표주가 = 추가 매수 중단 선, 보통 적정가(10년 평균 오너어닝 × 약 14.7 + 순현금, 지배주주 몫) = 파는 선."),
     "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
     "고정 통과 전체 (촉매 무시)": (GROUP_FIXED_ALL, "고정 통과 전체", "v3 고정을 통과한 모든 종목 — 촉매 순서가 도움이 되는지 비교하는 기준."),
     "v2 고정+촉매 (5년·업종 제외)": (GROUP_FIXED_V2, None, "v3 직전 규칙: 5년 판정, 경기민감 업종 제외, 영업이익 2년 감소 탈락."),
