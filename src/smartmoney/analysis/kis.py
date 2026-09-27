@@ -166,11 +166,29 @@ def _valid(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.loc[dates.str.fullmatch(r"(19|20)\d{6}")]
 
 
+_read_cache: dict[str, tuple[int, int, pd.DataFrame]] = {}
+_read_lock = threading.Lock()
+
+
 def _read(path: Path) -> pd.DataFrame:
+    """One stock's stored days. Kept in memory by file size and time, so the several checks of one
+    run (missing days, coverage, KRX files) read each file once (2026-09-27: 111 of 254 seconds)."""
     try:
-        return _valid(pd.read_csv(path, dtype={"date": str}))
+        stat = path.stat()
+    except OSError:
+        return pd.DataFrame(columns=["date"])
+    key = str(path)
+    with _read_lock:
+        hit = _read_cache.get(key)
+    if hit and hit[0] == stat.st_mtime_ns and hit[1] == stat.st_size:
+        return hit[2].copy()  # 사본 — 호출한 쪽이 고쳐도 기억해 둔 표는 그대로
+    try:
+        frame = _valid(pd.read_csv(path, dtype={"date": str}))
     except (OSError, ValueError, pd.errors.ParserError):
         return pd.DataFrame(columns=["date"])
+    with _read_lock:
+        _read_cache[key] = (stat.st_mtime_ns, stat.st_size, frame)
+    return frame.copy()
 
 
 def _merge(code: str, days: pd.DataFrame) -> None:

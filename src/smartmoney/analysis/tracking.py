@@ -7,6 +7,7 @@ A supply-only group is recorded beside the gated picks so the value gate can be 
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from functools import lru_cache
@@ -241,10 +242,15 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
         for name, series in index_series.items()
     }
 
+    index_days = {name: [when for when, _ in rows] for name, rows in index_rows.items()}
+
     def index_close(name: str, day: date | None) -> float | None:
+        """The last close on or before day — binary search (2026-09-27: the scan took 31 seconds)."""
         rows = index_rows.get(name) or []
-        found = [close for when, close in rows if day and when <= day]
-        return found[-1] if found else None
+        if not day or not rows:
+            return None
+        at = bisect_right(index_days[name], day)
+        return rows[at - 1][1] if at else None
 
     today = _day(latest_day)
     current, markets = [], []
