@@ -307,17 +307,23 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     )
     out = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"  # one file per stock and day, replaced (user request)
 
-    def write(target: Path) -> None:
-        _write_workbook(target, summary, statements, chart, fixed_ok)
+    share_text = _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
+                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed)
+
+    def write(path: Path) -> None:
+        _write_workbook(path, summary, statements, chart, fixed_ok, share_text)
 
     g.save_replacing(write, out)
     lines = [f"{name}({code}) {end:%Y-%m-%d}", verdict]
     return out, lines
 
 
-def _write_workbook(out: Path, summary: pd.DataFrame, statements: pd.DataFrame, chart: pd.DataFrame, fixed_ok: bool) -> None:
+def _write_workbook(out: Path, summary: pd.DataFrame, statements: pd.DataFrame, chart: pd.DataFrame, fixed_ok: bool,
+                    share_text: list[str]) -> None:
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         summary.to_excel(writer, "진단 요약", index=False)
+        pd.DataFrame({"공유용 글 (규칙에 맞춰 자동 작성, 그대로 복사해 쓰면 됨)": share_text}).to_excel(writer, "공유용 글", index=False)
+        writer.sheets["공유용 글"].column_dimensions["A"].width = 100
         statements.to_excel(writer, "10년 재무", index=False)
         chart.to_excel(writer, "차트 자료", index=False)
         sheet = writer.sheets["진단 요약"]
@@ -365,3 +371,62 @@ def _charts(book, data, rows: int, finance, years: int) -> None:
             profit.add_data(Reference(finance, min_col=head[name], min_row=1, max_row=years + 1), titles_from_data=True)
         profit.set_categories(Reference(finance, min_col=head["사업연도"], min_row=2, max_row=years + 1))
         sheet.add_chart(profit, "A65")
+
+
+def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
+                years_on_file, optional, trading, industry, no_loss) -> list[str]:
+    """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v4 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
+    from smartmoney.v4 import POLICY, TECH
+
+    def won(value):
+        return "-" if value is None else f"{value:,.0f}원"
+
+    roe_now, roe_avg = number("ROE(%)"), number("10년 평균 ROE(%)")
+    per, pbr, debt = number("PER(배)"), number("PBR(배)"), number("부채비율(%)")
+    op_margin, net_cash = number("10년 평균 영업이익률(%)"), number("순현금(억원)")
+    oe_avg = number("오너어닝(10년 평균, 억원)")
+    lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", ""]
+    if fixed_ok:
+        lines.append("[결론] 가치투자 기준을 모두 통과한 종목입니다.")
+    else:
+        lines.append("[결론] 가치투자 기준을 통과하지 못했습니다 — " + ", ".join(failed[:3]) + ".")
+    lines += ["", "[좋은 회사인가]"]
+    if years_on_file:
+        lines.append(f"- {years_on_file:.0f}년 재무를 봤고, " + ("그동안 영업적자가 한 번도 없었습니다." if no_loss else "그동안 영업적자가 난 해가 있습니다."))
+    if roe_now is not None and roe_avg is not None:
+        lines.append(f"- ROE(자기자본이익률)는 최근 {roe_now:.1f}%, 10년 평균 {roe_avg:.1f}%입니다" + (" — 기준 10%를 넘습니다." if roe_avg >= 10 else "."))
+    if op_margin is not None:
+        lines.append(f"- 10년 평균 영업이익률 {op_margin:.1f}%" + (" (기준 7% 이상)." if op_margin >= 7 else "."))
+    if debt is not None:
+        lines.append(f"- 부채비율 {debt:.0f}%" + (" — 빚이 적은 편입니다." if debt < 100 else "."))
+    if oe_avg is not None:
+        lines.append(f"- 실제로 남긴 현금(오너어닝)은 10년 평균 {oe_avg:,.0f}억 원입니다.")
+    if net_cash is not None and net_cash > 0:
+        lines.append(f"- 회사에 순현금 {net_cash:,.0f}억 원이 있습니다.")
+    lines += ["", "[싼가]"]
+    if per is not None:
+        lines.append(f"- PER {per:.1f}배, PBR {pbr:.2f}배입니다." if pbr is not None else f"- PER {per:.1f}배입니다.")
+    if target and close:
+        gap = (close / target - 1) * 100
+        lines.append(f"- 보수적으로 본 적정가(목표주가) {won(target)} — 지금 주가는 이보다 {abs(gap):.0f}% " + ("낮습니다." if gap < 0 else "높습니다."))
+    if normal_price and normal_margin is not None:
+        lines.append(f"- 보통으로 본 적정가 {won(normal_price)} — 지금보다 {normal_margin:+.0f}%입니다.")
+    lines += ["", "[사고파는 기준]", f"- 목표주가 {won(target)} 아래에서만 사고, 넘으면 더 사지 않습니다.",
+              f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다. 주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
+              "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 다시 판단합니다."]
+    risks = []
+    if industry[:2] in TECH:
+        risks.append("기술·게임 업종이라 이익이 경기·흥행에 흔들릴 수 있습니다.")
+    if industry[:2] in POLICY:
+        risks.append("정부 정책(가격·수요 규제)의 영향을 받는 업종입니다.")
+    from smartmoney.v4 import _parent_share
+    share = _parent_share(pd.Series({key: number(key) for key in (
+        "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)")}))
+    if share < 0.9:
+        risks.append(f"자회사 지분이 섞인 회사라 이익과 현금 중 약 {share * 100:.0f}%만 주주 몫으로 셌습니다(적정가에 반영됨).")
+    if trading is not None and trading < 20e8:
+        risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
+    if risks:
+        lines += ["", "[조심할 점]"] + [f"- {r}" for r in risks]
+    lines += ["", "숫자는 금융감독원 전자공시(OpenDART) 재무와 그날 종가로 계산했습니다."]
+    return lines
