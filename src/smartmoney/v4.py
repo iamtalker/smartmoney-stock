@@ -92,3 +92,45 @@ SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)",
 GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
          "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
          "지배주주 몫 반영). 주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)만.")
+
+
+def holding_nav(code: str, api_key: str, annual_year: int) -> dict | None:
+    """지주회사 참고 NAV(2026-09-27, 규칙엔 안 씀): 상장 자회사 시가 × 지분 + 비상장·해외 장부가 + 지주 자체(별도) 순현금.
+    비상장 자회사는 장부가로만 세어 낮게 나오기 쉬움 — 목표가·보통 적정가와 나란히 참고만."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    from smartmoney import gui_excel as g
+    from smartmoney.analysis.opendart import CORP_CODE_PATH, _fetch_statement_rows, _net_cash, load_corp_codes
+
+    corps = load_corp_codes(api_key, CORP_CODE_PATH)
+    corp = corps.get(code, {}).get("corp_code")
+    if not corp:
+        return None
+    query = urllib.parse.urlencode({"crtfc_key": api_key, "corp_code": corp, "bsns_year": str(annual_year), "reprt_code": "11011"})
+    data = json.load(urllib.request.urlopen(f"https://opendart.fss.or.kr/api/otrCprInvstmntSttus.json?{query}", timeout=30))
+    rows = data.get("list") or []
+    if not rows:
+        return None
+    by_name = {str(v.get("corp_name", "")).replace(" ", ""): c for c, v in corps.items()}
+    quotes = g._get_json(f"{g.PRICE_URL}/quotes.json")
+    caps = {str(i.get("종목코드")).zfill(6): i.get("mrktTotAmt") for i in (quotes.get("rows") or quotes.get("data") or quotes.get("items") or [])}
+
+    def num(text) -> float:
+        text = str(text or "").replace(",", "").strip()
+        return float(text) if text not in ("", "-") else 0.0
+
+    listed = unlisted = 0.0
+    for r in rows:
+        name = str(r.get("inv_prm", "")).replace("㈜", "").replace("(주)", "").replace(" ", "")
+        sub = by_name.get(name)
+        if sub and caps.get(sub):
+            listed += caps[sub] * num(r.get("trmend_blce_qota_rt")) / 100
+        else:
+            unlisted += num(r.get("trmend_blce_acntbk_amount"))
+    try:
+        cash = _net_cash(_fetch_statement_rows(api_key, corp, annual_year, "11011", "OFS")) or 0.0
+    except Exception:
+        cash = 0.0
+    return {"상장 자회사 시가": listed, "비상장·해외 장부가": unlisted, "자체 순현금": cash, "NAV": listed + unlisted + cash}

@@ -291,6 +291,21 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)",
         "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap}))
     normal_margin = (normal_price / close - 1) * 100 if normal_price and close else None
+    # 지주회사 참고 NAV(지배주주 몫 90% 미만일 때만, 규칙엔 안 씀)
+    nav_rows = []
+    from smartmoney.v4 import _parent_share, holding_nav
+    holding_share = _parent_share(pd.Series({key: number(key) for key in (
+        "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)")}))
+    if holding_share < 0.9 and cap and close:
+        try:
+            nav = holding_nav(code, api_key, year if REPORT_CODES[report_name] == "11011" else year - 1)
+        except Exception:
+            nav = None
+        if nav:
+            nav_price = close * nav["NAV"] / cap
+            nav_rows.append(("참고", "지주회사 NAV (규칙엔 안 씀)",
+                             "상장 자회사 시가 × 지분 + 비상장·해외 장부가 + 자체 순현금 — 비상장을 장부가로만 세어 낮게 나오기 쉬움",
+                             f"{nav_price:,.0f}원 (지금보다 {(nav_price / close - 1) * 100:+.1f}%) — 상장 {nav['상장 자회사 시가'] / 1e8:,.0f}억, 비상장 {nav['비상장·해외 장부가'] / 1e8:,.0f}억, 현금 {nav['자체 순현금'] / 1e8:,.0f}억", ""))
 
     growth_rows = [
         ("참고", "과거 10년 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
@@ -305,6 +320,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", f"{target:,.0f}원" if target else "-", ""),
          ("기준", "v4 보통 적정가 = 파는 선", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
           "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
+         *nav_rows,
          *checks,
          *growth_rows],
         columns=["구분", "항목", "기준", "값", "판정"],
