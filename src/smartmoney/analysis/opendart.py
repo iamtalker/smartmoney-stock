@@ -478,8 +478,10 @@ INTANGIBLE_PURCHASE = (
 )
 DEPRECIATION = (
     {"ifrs-full_AdjustmentsForDepreciationExpense", "ifrs-full_AdjustmentsForDepreciationAndAmortisationExpense",
-     "dart_AdjustmentsForDepreciationExpense"},
-    {"감가상각비", "유형자산감가상각비", "감가상각비및무형자산상각비", "감가상각비와무형자산상각비"},
+     "dart_AdjustmentsForDepreciationExpense", "ifrs-full_DepreciationExpense"},
+    # 2026-09-27: names seen in the cache besides the first four (조사: 2025 사업보고서 1,588개 중 감가상각 줄 323개)
+    {"감가상각비", "유형자산감가상각비", "감가상각비및무형자산상각비", "감가상각비와무형자산상각비",
+     "감가상각비에대한조정", "감가상각비와상각비의조정", "감가상각비및상각비", "감가상각비(유형자산)"},
 )
 AMORTISATION = (
     {"ifrs-full_AdjustmentsForAmortisationExpense", "dart_AdjustmentsForAmortisationExpense"},
