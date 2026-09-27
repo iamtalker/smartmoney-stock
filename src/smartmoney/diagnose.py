@@ -418,14 +418,23 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         lines.append(f"- 실제로 남긴 현금(오너어닝)은 10년 평균 {oe_avg:,.0f}억 원입니다.")
     if net_cash is not None and net_cash > 0:
         lines.append(f"- 회사에 순현금 {net_cash:,.0f}억 원이 있습니다.")
-    lines += ["", "[싼가]"]
+    lines += ["", "[싼가]", f"- 지금 주가는 {won(close)}입니다."]
     if per is not None:
         lines.append(f"- PER {per:.1f}배, PBR {pbr:.2f}배입니다." if pbr is not None else f"- PER {per:.1f}배입니다.")
+    def versus(fair):  # 지금 주가가 적정가보다 얼마나 싸거나 비싼가
+        ratio = close / fair
+        if ratio >= 2:
+            return f"지금 주가가 이것의 약 {ratio:.1f}배라 매우 비쌉니다."
+        return f"지금 주가는 이보다 {abs(ratio - 1) * 100:.0f}% " + ("낮습니다." if ratio < 1 else "높습니다.")
+
     if target and close:
-        gap = (close / target - 1) * 100
-        lines.append(f"- 보수적으로 본 적정가(목표주가) {won(target)} — 지금 주가는 이보다 {abs(gap):.0f}% " + ("낮습니다." if gap < 0 else "높습니다."))
-    if normal_price and normal_margin is not None:
-        lines.append(f"- 보통으로 본 적정가 {won(normal_price)} — 지금보다 {normal_margin:+.0f}%입니다.")
+        lines.append(f"- 보수적으로 본 적정가(목표주가) {won(target)} — {versus(target)}")
+    if normal_price and close:
+        lines.append(f"- 보통으로 본 적정가 {won(normal_price)} — {versus(normal_price)}")
+    oe_recent = number("오너어닝(최근 1년, 억원)")
+    if oe_avg and oe_recent and oe_avg > 0 and oe_recent >= oe_avg * 2:
+        lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
+                     "PER이 낮아 보여도 평균 이익으로 보면 비쌉니다. 호황이 계속되면 싸고, 평균으로 돌아가면 비싼 가격입니다.")
     lines += ["", "[사고파는 기준]", f"- 목표주가 {won(target)} 아래에서만 사고, 넘으면 더 사지 않습니다.",
               f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다. 주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
               "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 다시 판단합니다."]
