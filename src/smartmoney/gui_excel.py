@@ -1459,7 +1459,7 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
                 out[f"{months}개월 −20% 이하 비율(%)"] = (rows[column] <= -20).mean() * 100 if rows[column].notna().any() else None
         return out
 
-    compare = [strategy] + [name for name in (DEFAULT_STRATEGY, "고정 통과 전체 (촉매 무시)") if name != strategy]
+    compare = [strategy] + [name for name in (DEFAULT_STRATEGY, "v3 고정+촉매 (이전 주 추천)", "고정 통과 전체 (촉매 무시)") if name != strategy]
     table = pd.DataFrame(
         [{"전략": name, **summary(detail.loc[detail["전략"] == STRATEGIES[name][0]])} for name in compare]
     )
