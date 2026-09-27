@@ -312,7 +312,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     out = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"  # one file per stock and day, replaced (user request)
 
     share_text = _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks)
+                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks, statements)
 
     def write(path: Path) -> None:
         _write_workbook(path, summary, statements, chart, fixed_ok, share_text)
@@ -378,7 +378,7 @@ def _charts(book, data, rows: int, finance, years: int) -> None:
 
 
 def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                years_on_file, optional, trading, industry, no_loss, checks) -> list[str]:
+                years_on_file, optional, trading, industry, no_loss, checks, table=None) -> list[str]:
     """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v4 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
     from smartmoney.v4 import POLICY, TECH
 
@@ -401,6 +401,19 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         "현금 감정사": ("현금 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "현금 기준으로 보면 비쌉니다(적정가 대비 {v})."),
         "이익 감정사": ("이익 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "이익 기준으로 보면 비쌉니다(적정가 대비 {v})."),
     }
+    # 숫자 없이 '많았다' 같은 단정을 하지 않도록 몇 년 중 몇 년·어느 해인지 붙임(2026-09-27 외부 AI 지적)
+    if table is not None and len(table) and "사업연도" in table:
+        years = table["사업연도"].astype(int)
+        ops = pd.to_numeric(table.get("영업이익(억원)"), errors="coerce")
+        oes = pd.to_numeric(table.get("오너어닝(억원)"), errors="coerce")
+        loss = years[ops <= 0].tolist()
+        minus = years[oes <= 0].tolist()
+        n = int(oes.notna().sum())
+        plain["10년 영업적자 0년"] = (plain["10년 영업적자 0년"][0],
+            f"{len(years)}년 중 영업적자가 난 해가 {len(loss)}년 있습니다({', '.join(map(str, loss))}).")
+        plain["오너어닝 플러스"] = (
+            f"실제로 남긴 현금(오너어닝)이 {n}년 중 {n - len(minus)}년 플러스였습니다(기준 80% 이상) — {{v}}.",
+            f"실제로 남긴 현금(오너어닝)이 {n}년 중 {len(minus)}년 마이너스였습니다({', '.join(map(str, minus))}; 기준은 80% 이상 플러스) — {{v}}.")
     good = [plain[item][0].format(v=value) for _, item, _, value, result in checks if item in plain and result == PASS]
     bad = [plain[item][1].format(v=value) for _, item, _, value, result in checks if item in plain and result != PASS]
     if fixed_ok:
