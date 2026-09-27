@@ -1045,10 +1045,11 @@ def write_analysis_report(
                 fixed_v4 = (v4_all.head(v4rule.MAX_PICKS).assign(**{"목표주가(원)": v4_all.head(v4rule.MAX_PICKS)["보통 적정가(원)"]})
                             if len(v4_all) else None)
                 columns = [c for c in v4rule.SUMMARY if c in v4_all.columns]
-                fixed_sheets[v4rule.SHEET] = (
+                # v4가 주 추천(2026-09-27) → 결과 엑셀 맨 앞 시트
+                fixed_sheets = {v4rule.SHEET: (
                     (v4_all.head(v4rule.MAX_PICKS)[columns], None) if len(v4_all)
                     else (pd.DataFrame({"안내": ["v4: 고정 통과 중 PER이 양수인 종목이 없습니다."]}), None)
-                )
+                ), **fixed_sheets}
                 metadata = {**metadata, "v4 가치 추천 시트": v4rule.GUIDE}
             except Exception as exc:  # v4 is a candidate; never cost the user the v3 report
                 metadata = {**metadata, "v4 가치 추천 시트": f"이번 실행에서는 만들지 못했습니다: {exc}"}
