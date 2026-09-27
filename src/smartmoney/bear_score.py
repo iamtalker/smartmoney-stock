@@ -227,10 +227,14 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             rows.append((row, pd.Series({pd.Timestamp(d): c for d, c in closes}).sort_index()))
         if not rows:
             continue  # 0종목 달: 그달 돈은 현금으로 남음(시장 쪽도 같은 날 사지 않음 — 같은 금액 비교)
-        share = 1 / len(rows)
+        # 비중: 'weight' 열이 있으면 그 비율로(비교군 '싼 만큼 더 많이'), 없으면 같은 금액
+        weights = [getattr(row, "weight", 1.0) for row, _ in rows]
+        weights = [w if w == w and w > 0 else 0.0 for w in weights]
+        total = sum(weights) or len(rows)
         first_day = calendar[calendar >= start][0]
         flows.loc[first_day] += 1
-        for row, closes in rows:
+        for (row, closes), weight in zip(rows, weights):
+            share = (weight / total) if sum(weights) else 1 / len(rows)
             path = closes.reindex(calendar, method="ffill").loc[first_day:] / row.base
             target = row.target / row.base if pd.notna(row.target) else None
             out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
