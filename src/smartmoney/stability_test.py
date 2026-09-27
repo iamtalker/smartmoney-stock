@@ -73,7 +73,14 @@ def main() -> None:
         print(table.to_string())
         growth = growth_prices(span, "고정 통과 전체")
         rows = []
+        # ③ 기술·게임이면서 이익이 그날 고정 통과 중앙값보다 출렁이면 뒤로(감점), 안정적이면 예외(감점 없음)
+        median_cv = fixed.groupby("기준일")["cv"].transform("median")
+        fixed["감점"] = (fixed["기술·게임"] == True) & (fixed["cv"] > median_cv)  # noqa: E712
+        penalized = (fixed.dropna(subset=["margin"]).sort_values(["기준일", "감점", "margin"], ascending=[True, True, False])
+                     .groupby("기준일").head(10).reset_index(drop=True))
+        print(f"(③ 감점 대상: 고정 통과 {len(fixed)}건 중 {int(fixed['감점'].sum())}건, 기술·게임 {int((fixed['기술·게임'] == True).sum())}건)")  # noqa: E712
         for label, frame in {"10개 · 이익 안정성 순": top(fixed, "cv", True), "10개 · 가장 싼 순": top(fixed, "margin", False),
+                             "10개 · 가장 싼 순 + 기술·게임 감점(안정적이면 예외)": penalized,
                              "10개 · ROE 순": top(fixed, "roe", False)}.items():
             for method in ("성장 감정사 가격에 전부 매도", "목표가 매도(v3)"):
                 p = portfolio(frame, indexes, cache, method, None, growth)["포트폴리오"]
