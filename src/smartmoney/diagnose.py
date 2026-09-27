@@ -451,12 +451,21 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
                      + ("PER이 낮아 보여도 " if per is not None and per < 15 else "")
                      + "평균 이익으로 보면 비쌉니다. 호황이 계속되면 싸고, 평균으로 돌아가면 비싼 가격입니다.")
-    lines += ["", "[사고파는 기준]", f"- 목표주가 {won(target)} 아래에서만 사고, 넘으면 더 사지 않습니다.",
-              f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다. 주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
-              "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 다시 판단합니다."]
+    lines += ["", "[사고파는 기준]"]
+    if not fixed_ok:  # 탈락 종목엔 사고파는 선이 의미 없음(2026-09-27)
+        lines.append("- 가치투자 기준을 통과하지 못해 사지 않습니다. 위의 '통과하지 못한 이유'가 풀리면 다시 봅니다.")
+    elif close and normal_price and close >= normal_price:
+        lines.append(f"- 지금 주가가 이미 파는 선(보통 적정가 {won(normal_price)})을 넘었습니다 — 새로 살 가격이 아닙니다.")
+    elif close and target and close >= target:
+        lines += [f"- 목표주가 {won(target)}를 넘어 더 사지 않는 구간입니다.",
+                  f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다."]
+    else:
+        lines += [f"- 목표주가 {won(target)} 아래에서만 사고, 넘으면 더 사지 않습니다.",
+                  f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다. 주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
+                  "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 다시 판단합니다."]
     risks = []
     if industry[:2] in TECH:
-        risks.append("기술·게임 업종이라 이익이 경기·흥행에 흔들릴 수 있습니다.")
+        risks.append("이익이 경기·업황(게임은 흥행)에 크게 흔들릴 수 있는 기술·게임 업종입니다.")
     if industry[:2] in POLICY:
         risks.append("정부 정책(가격·수요 규제)의 영향을 받는 업종입니다.")
     from smartmoney.v4 import _parent_share
