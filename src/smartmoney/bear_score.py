@@ -388,6 +388,46 @@ def late_filings(v3: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     }
 
 
+def low_volatility_group(v3: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """비교군 '영업이익 변동성 필터'(2026-09-27, 결과 보기 전에 정함): 기준일마다 장기 조건 통과 전 종목의
+    10년 영업이익 변동계수(표준편차 ÷ 평균) 상위 25%를 v3 추천에서 뺌. 재무는 캐시만(종목 분석과 같은 10년 표)."""
+    from smartmoney import gui_excel as g
+    from smartmoney.analysis.opendart import REPORT_CODES, load_api_key
+    from smartmoney.diagnose import _ten_years
+
+    api_key = load_api_key(g.DART_KEY_PATH)
+    memo: dict[tuple[str, int], float | None] = {}
+
+    def variation(code: str, annual_year: int, basis: str) -> float | None:
+        if (code, annual_year) not in memo:
+            table = _ten_years(api_key, code, annual_year, basis)
+            values = pd.to_numeric(table["영업이익(억원)"], errors="coerce").dropna() if len(table) else pd.Series(dtype=float)
+            memo[(code, annual_year)] = values.std() / values.mean() if len(values) >= 3 and values.mean() > 0 else None
+        return memo[(code, annual_year)]
+
+    kept, dropped = [], []
+    for day, picks in v3.groupby("기준일"):
+        path = result_file(day)
+        if path is None:
+            continue
+        value = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str})
+        value["종목코드"] = value["종목코드"].str.zfill(6)
+        passed = value[value["장기 통과"].astype(str).isin(["True", "true", "1"])]
+        year, report = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
+        annual = year if REPORT_CODES[report] == "11011" else year - 1
+        cvs = {row.종목코드: variation(row.종목코드, annual, str(row.재무제표_기준))
+               for row in passed.rename(columns={"재무제표 기준": "재무제표_기준"}).itertuples()}
+        known = pd.Series({k: v for k, v in cvs.items() if v is not None})
+        cut = known.quantile(0.75) if len(known) >= 4 else None
+        for _, row in picks.iterrows():
+            cv = cvs.get(row["종목코드"])
+            if cut is not None and cv is not None and cv > cut:
+                dropped.append(f"{day} {row['종목명']}({cv:.2f}>{cut:.2f})")
+            else:
+                kept.append(row)
+    return pd.DataFrame(kept), dropped
+
+
 def after_target(frame: pd.DataFrame, price_cache: dict) -> dict:
     """목표에 도달해 판 종목이 그 뒤 12개월 동안 더 오른 만큼(판 가격 대비) — 목표가 매도의 기회비용."""
     gains = []
@@ -496,6 +536,15 @@ def main() -> None:
                 half_table.loc[f"포트폴리오 {key}", "v3"] = value
         sheets["순현금 50% 비교"] = half_table
         print(f"\n== 비교군: 순현금 50% 인정 (빠진 추천 {len(dropped)}건: {', '.join(dropped[:8])}{' …' if len(dropped) > 8 else ''})\n{half_table.to_string()}")
+    steady, noisy = low_volatility_group(v3)
+    if not steady.empty:
+        steady_table = pd.DataFrame({"v3": summary(v3, days), "영업이익 변동성 상위 25% 제외": summary(steady, days)})
+        for label_, frame_ in (("v3", v3), ("영업이익 변동성 상위 25% 제외", steady.reset_index(drop=True))):
+            for key, value in portfolio(frame_, indexes, cache)["포트폴리오"].items():
+                if key not in ("고점일", "바닥일"):
+                    steady_table.loc[f"포트폴리오 {key}", label_] = value
+        sheets["영업이익 변동성 비교"] = steady_table
+        print(f"\n== 비교군: 영업이익 변동성 상위 25% 제외 (빠진 추천 {len(noisy)}건: {', '.join(noisy[:8])}{' …' if len(noisy) > 8 else ''})\n{steady_table.to_string()}")
     stage_table = stages(days, detail)
     sheets["단계별 후보·업종"] = stage_table
     print(f"\n== 기준일별 단계별 후보 수·업종 쏠림\n{stage_table.to_string(index=False)}")
@@ -511,7 +560,7 @@ def main() -> None:
     out = ROOT / "output" / "검증" / f"하락장_채점_{days[0][:7]}~{days[-1][:7]}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out) as writer:
         for sheet, table in sheets.items():
-            table.to_excel(writer, sheet_name=sheet, index=sheet.startswith("지표") or sheet == "순현금 50% 비교")
+            table.to_excel(writer, sheet_name=sheet, index=sheet.startswith("지표") or sheet in ("순현금 50% 비교", "영업이익 변동성 비교"))
     print(f"\n저장: {out.relative_to(ROOT)}")
 
 
