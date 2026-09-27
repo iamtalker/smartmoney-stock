@@ -116,6 +116,14 @@ step("모든 파일 문법", compiles)
 step("창과 기능", window)
 step("결과 파일 찾기·기준일·검증 재사용", results)
 step("종목 분석 같은 날 재사용", diagnose_reuse)
+
+
+def golden():
+    from smartmoney import golden as gold
+    return gold.check()
+
+
+step("골든 테스트(v3 계산 그대로인지)", golden)
 if "--full" in sys.argv:
     step("추천 실제 실행", recommend)
     step("검증 보고서 만들기", validation)
