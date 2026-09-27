@@ -289,9 +289,6 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     normal_margin = (normal_price / close - 1) * 100 if normal_price and close else None
 
     growth_rows = [
-        ("v4", "보통 적정가 (파는 선)", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영. 목표주가 = 추가 매수 중단 선",
-         "-" if normal_margin is None else f"{normal_margin:+.1f}% (적정주가 {normal_price:,.0f}원)",
-         "" if normal_margin is None else ("아직 쌈" if normal_margin > 0 else "팔 선 넘음")),
         ("참고", "과거 10년 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
          pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), ""),
         ("참고", "지금 가격이 요구하는 성장", "지금 가격에 사서 연 10%를 벌려면 앞으로 10년 필요한 연 성장률",
@@ -301,7 +298,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         [("결론", "", "", verdict, ""),
          ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
          ("기준", "현재가", "", f"{close:,.0f}원" if close else "-", ""),
-         ("기준", "목표주가(두 감정사 중 낮은 쪽)", "", f"{target:,.0f}원" if target else "-", ""),
+         ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", f"{target:,.0f}원" if target else "-", ""),
+         ("기준", "v4 보통 적정가 = 파는 선", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
+          "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
          *checks,
          *[("촉매", item, f"{points}점", detail, "") for item, points, detail in catalysts],
          ("촉매", "촉매 점수 합계", "0~8", f"{score}점", ""),

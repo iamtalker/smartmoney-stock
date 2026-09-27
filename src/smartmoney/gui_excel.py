@@ -1041,7 +1041,9 @@ def write_analysis_report(
                 annual = fiscal if report == "11011" else fiscal - 1
                 basis = dict(zip(valuation["종목코드"].astype(str).str.zfill(6), valuation["재무제표 기준"].astype(str)))
                 v4_all = v4rule.v4_frame(fixed_frame, load_api_key(DART_KEY_PATH), annual, basis)
-                fixed_v4 = v4_all.head(v4rule.MAX_PICKS) if len(v4_all) else None
+                # 성과 기록의 매도 기준은 v4의 파는 선(보통 적정가) — 목표주가는 추가 매수 중단 선일 뿐
+                fixed_v4 = (v4_all.head(v4rule.MAX_PICKS).assign(**{"목표주가(원)": v4_all.head(v4rule.MAX_PICKS)["보통 적정가(원)"]})
+                            if len(v4_all) else None)
                 columns = [c for c in v4rule.SUMMARY if c in v4_all.columns]
                 fixed_sheets[v4rule.SHEET] = (
                     (v4_all.head(v4rule.MAX_PICKS)[columns], None) if len(v4_all)
@@ -1299,10 +1301,10 @@ def _append_excluded(sheet, excluded: pd.DataFrame, small_caps: int) -> None:
 # Data is fetched by whichever button needs it; keys live in the 설정 window.
 STRATEGIES = {
     # shown name: (performance-record group, result sheet or None, what it is)
-    "v3 고정+촉매 (주 추천)": (GROUP_FIXED, FIXED_SHEET,
+    "v3 고정+촉매 (이전 주 추천)": (GROUP_FIXED, FIXED_SHEET,
         "전 종목 중 고정(10년 영업적자 0년·오너어닝·선택 2개·주의 신호 없음·거래대금 5억 원↑ + 두 감정사 모두 +)을 통과한 종목을 "
         "촉매 점수(수급 상위 30 5점·수급 2점·완전 정배열 1점) 순으로 최대 10개. 목표주가에 닿으면 판다."),
-    "v4 가치 (후보)": (GROUP_V4, "v4 가치 추천",
+    "v4 가치 (주 추천)": (GROUP_V4, "v4 가치 추천",
         "v3 고정을 통과한 종목을 저PER 순위 + 고ROE 순위 합으로 최대 10개(촉매 없음). 기술·게임·정책 업종이면서 이익이 출렁이면 뒤로. "
         "목표주가 = 추가 매수 중단 선, 보통 적정가(10년 평균 오너어닝 × 약 14.7 + 순현금, 지배주주 몫) = 파는 선."),
     "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
@@ -1314,7 +1316,7 @@ STRATEGIES = {
     "E 본질 통과 (수급 후보 중 버핏식 우량·저평가, 수급·가치 균형 순)": (GROUP_PICKS, "본질 통과", "수급 후보 중 버핏 게이트 + 상승여력 > 0, 최종점수 순."),
     "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
 }
-DEFAULT_STRATEGY = "v3 고정+촉매 (주 추천)"
+DEFAULT_STRATEGY = "v4 가치 (주 추천)"  # 2026-09-27 사용자 "4로 바꿔" — 6년 반 판정 통과
 RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26; written into 조회 기준 and results are reused only when it matches — keep the text
 DART_KEY_PATH = Path("설정") / "opendart" / "api_key.dpapi"  # keys under 설정/ (2026-09-26)
 # The performance record — the one thing that cannot be rebuilt — under 기록/ (2026-09-26).
