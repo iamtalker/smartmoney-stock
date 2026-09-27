@@ -702,6 +702,7 @@ NUMBER_FORMATS = {
     "10년 평균 영업이익률(%)": "0.0",
     "현금 감정사 v3(%)": "0.0",
     "목표주가(원)": "#,##0",
+    "보통 적정가(원)": "#,##0",
     "52주 고가 대비(%)": "0.0",
 }
 # The 0–100 columns that decide the ranking: a yellow header and white→green shading by value.
@@ -1142,9 +1143,12 @@ def _fixed_sheets(fixed: pd.DataFrame, change: str) -> dict[str, tuple[pd.DataFr
     """The 고정+촉매 list (top picks) and every stock that passed the fixed point."""
     summary = [
         "순위", "종목명", "종목코드", "시장", "촉매 점수", *[catalyst_column(name) for name in CATALYSTS],
-        "붙은 촉매", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "현금 감정사(%)", "이익 감정사(%)",
+        "붙은 촉매", "현재종가(원)", "목표주가(원)", "보통 적정가(원)", "저평가 여유(%)", "현금 감정사(%)", "이익 감정사(%)",
         "현금 적정주가(원)", "이익 적정주가(원)", "ROE(%)", "영업이익 증가율(%)",
     ]
+    # v4의 파는 선(2026-09-27 사용자 요청: 추천에 우리 적정주가도) — 표시만, v3 판정·순서는 그대로
+    from smartmoney.v4 import normal_fair_price
+    fixed = fixed.assign(**{"보통 적정가(원)": fixed.apply(normal_fair_price, axis=1) if len(fixed) else []})
     chart = ["20일 평균 거래대금(원)", "120일선 위", "완전 정배열(10·20·60·120)", "정배열(20>60일선)", "1년 변동률(%)", "52주 고가 대비(%)", change]
     flow = ["수급 조건", "수급가격점수", "투입률(%)", "스마트머니우위(원)", "시가총액(원)"]
     value = [c for c in VALUE_COLUMNS if c not in ("ROE(%)", "현재종가(원)", "영업이익 증가율(%)", "가치점수", "가치점수 근거")]
