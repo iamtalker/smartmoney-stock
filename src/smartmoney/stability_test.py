@@ -79,9 +79,24 @@ def main() -> None:
         penalized = (fixed.dropna(subset=["margin"]).sort_values(["기준일", "감점", "margin"], ascending=[True, True, False])
                      .groupby("기준일").head(10).reset_index(drop=True))
         print(f"(③ 감점 대상: 고정 통과 {len(fixed)}건 중 {int(fixed['감점'].sum())}건, 기술·게임 {int((fixed['기술·게임'] == True).sum())}건)")  # noqa: E712
-        for label, frame in {"10개 · 이익 안정성 순": top(fixed, "cv", True), "10개 · 가장 싼 순": top(fixed, "margin", False),
+        # ④ 결합: 순위 합(그린블라트 방식) / 절반씩
+        ranked = fixed.dropna(subset=["margin", "roe"]).copy()
+        ranked["순위합"] = (ranked.groupby("기준일")["margin"].rank(ascending=False)
+                          + ranked.groupby("기준일")["roe"].rank(ascending=False))
+        by_sum = ranked.sort_values(["기준일", "순위합"]).groupby("기준일").head(10).reset_index(drop=True)
+        by_sum_pen = ranked.sort_values(["기준일", "감점", "순위합"]).groupby("기준일").head(10).reset_index(drop=True)
+        halves = []
+        for day, rows in ranked.groupby("기준일"):
+            cheap = rows.sort_values("margin", ascending=False).head(5)
+            good = rows.drop(cheap.index).sort_values("roe", ascending=False).head(10 - len(cheap))
+            halves.append(pd.concat([cheap, good]))
+        halves = pd.concat(halves, ignore_index=True)
+        for label, frame in {"10개 · 가장 싼 순": top(fixed, "margin", False),
                              "10개 · 가장 싼 순 + 기술·게임 감점(안정적이면 예외)": penalized,
-                             "10개 · ROE 순": top(fixed, "roe", False)}.items():
+                             "10개 · ROE 순": top(fixed, "roe", False),
+                             "10개 · 순위 합(싼+ROE)": by_sum,
+                             "10개 · 순위 합 + 기술·게임 감점": by_sum_pen,
+                             "10개 · 절반씩(싼 5 + ROE 5)": halves}.items():
             for method in ("성장 감정사 가격에 전부 매도", "목표가 매도(v3)"):
                 p = portfolio(frame, indexes, cache, method, None, growth)["포트폴리오"]
                 rows.append({"순서": label, "매도": "성장가" if "성장" in method else "목표가",
