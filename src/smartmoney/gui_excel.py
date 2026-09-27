@@ -1475,6 +1475,26 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     out = REPORT_DIR / f"전략검증_{strategy.split(' ')[0]}_{min(days):%Y%m}~{max(days):%Y%m}_실행{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        # 한눈에(2026-09-27 사용자: 20개 넘는 열에서 수익률·못 간 종목을 찾기 어려움) — 핵심 5개만, 맨 앞 시트
+        easy = pd.DataFrame({
+            "전략": table["전략"],
+            "결과 수익률 평균(%)": table.get("결과 수익률 평균(%)"),
+            "목표에 못 간 종목 평균(%)": table.get("못 간 종목 평균(%)"),
+            "목표 도달률(%)": table.get("목표 도달률(%)"),
+            "도달까지 걸린 날(중앙값)": table.get("도달까지 일수 중앙값"),
+            "3개월 −20% 이하 비율(%)": table.get("3개월 −20% 이하 비율(%)"),
+            "추천 건수": table.get("추천 건수"),
+            "기준일 수": table.get("기준일 수"),
+        })
+        easy.round(1).to_excel(writer, "한눈에", index=False)
+        pd.DataFrame({"읽는 법": [
+            "결과 수익률 = 목표(파는 선)에 닿은 종목은 판 가격, 못 간 종목은 지금 가격으로 계산한 수익률의 평균.",
+            "목표에 못 간 종목 평균 = 아직 파는 선에 못 간 종목들의 지금 수익률 평균(마이너스면 물려 있는 것).",
+            "목표 도달률 = 파는 선에 닿은 비율. v4는 파는 선이 멀어(보통 적정가) 낮게 나오는 게 정상.",
+            "3개월 −20% 이하 비율 = 산 뒤 3개월 안에 20% 넘게 빠진 추천의 비율(크게 깨진 정도).",
+            "기준일이 적거나(예: 3개) 산 지 몇 달 안 됐으면 판단하지 말 것 — 주가는 짧게 보면 혼돈.",
+        ]}).to_excel(writer, "한눈에", index=False, startrow=len(easy) + 3)
+        writer.sheets["한눈에"].column_dimensions["A"].width = 34
         table.round(2).to_excel(writer, "요약", index=False)
         guide.to_excel(writer, "요약", index=False, startrow=len(table) + 3)
         by_day.round(2).to_excel(writer, "기준일별", index=False)
