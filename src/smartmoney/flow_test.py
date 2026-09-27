@@ -70,13 +70,18 @@ def main() -> None:
             foreign, organ, person = (frame[c].iloc[span].sum() for c in ("frgn_ntby_tr_pbmn", "orgn_ntby_tr_pbmn", "prsn_ntby_tr_pbmn"))
             rows.append({"기준일": day, "종목코드": code, "시총": cap, "과거3개월": now / start_close - 1,
                          "수급": window.sum() / cap, "앞6개월": (later / now - 1) * 100,
-                         "수급조건": bool(foreign > 0 and organ > 0 and person < 0)})
+                         "수급조건": bool(foreign > 0 and organ > 0 and person < 0),
+                         # v3 수급가격점수(근사: 스마트머니우위 = 외국인 + 기관합계 순매수)
+                         "수급가격점수": window.sum() / cap * 100 * max(100 - (now / start_close - 1) * 100, 0) ** 2 / 100})
     data = pd.DataFrame(rows)
     data["앞6개월"] -= data.groupby("기준일")["앞6개월"].transform("mean")
     data["시총칸"] = data.groupby("기준일")["시총"].transform(lambda s: pd.qcut(s.rank(method="first"), 5, labels=False))
     data["추세칸"] = data.groupby("기준일")["과거3개월"].transform(lambda s: pd.qcut(s.rank(method="first"), 5, labels=False))
     data["수급상위"] = data.groupby(["기준일", "시총칸", "추세칸"])["수급"].rank(pct=True) > TOP
     data["수급상위(칸 없이)"] = data.groupby("기준일")["수급"].rank(pct=True) > TOP
+    pool = data[data["수급조건"] & (data["시총"] >= 1e11)]
+    top30 = pool.sort_values("수급가격점수", ascending=False).groupby("기준일").head(30)
+    data["수급상위30(v3)"] = data.index.isin(top30.index)
     print(f"표본: 기준일 {data['기준일'].nunique()}개, 종목-기준일 {len(data):,}개")
 
     def per_day(frame: pd.DataFrame, bucketed: bool, flag: str = "수급상위") -> tuple[float, float]:
@@ -99,7 +104,9 @@ def main() -> None:
         if part.empty:
             continue
         for flag, label, bucketed in (("수급상위", "수급 상위 20% · 칸 안", True), ("수급상위", "수급 상위 20% · 칸 없이", False),
-                                      ("수급조건", "수급 조건(2점) · 칸 안", True), ("수급조건", "수급 조건(2점) · 칸 없이", False)):
+                                      ("수급조건", "수급 조건(2점) · 칸 안", True), ("수급조건", "수급 조건(2점) · 칸 없이", False),
+                                      ("수급상위30(v3)", "수급 상위 30(v3, 5점) · 칸 안", True),
+                                      ("수급상위30(v3)", "수급 상위 30(v3, 5점) · 칸 없이", False)):
             days = {day: per_day(g, bucketed, flag) for day, g in part.groupby("기준일")}
             days = {d: v for d, v in days.items() if v[0] == v[0]}
             keys = list(days)
