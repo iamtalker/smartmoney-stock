@@ -70,9 +70,12 @@ def diagnose_reuse():
     from smartmoney.diagnose import diagnose
     from smartmoney import gui_excel as g
 
-    made = sorted(g.DIAGNOSE_DIR.glob("*기준.xlsx"), key=lambda p: p.stat().st_mtime)
+    import smartmoney.diagnose as d
+    code_time = max(Path(d.__file__).stat().st_mtime, (Path(d.__file__).parent / "v4.py").stat().st_mtime)
+    # 분석 코드보다 오래된 파일은 다시 만들어지므로(2026-09-27) 재사용 확인에는 코드보다 새 파일만 씀
+    made = sorted((p for p in g.DIAGNOSE_DIR.glob("*기준.xlsx") if p.stat().st_mtime >= code_time), key=lambda p: p.stat().st_mtime)
     if not made:
-        return "종목분석 파일이 없어 건너뜀"
+        return "코드를 고친 뒤 만든 종목분석 파일이 없어 건너뜀"
     name = made[-1].name.rsplit("_", 1)[0]
     started = time.time()
     out, lines = diagnose(name, datetime.strptime(made[-1].name.rsplit("_", 1)[1][:10], "%Y-%m-%d").date())
