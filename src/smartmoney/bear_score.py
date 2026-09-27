@@ -110,6 +110,12 @@ SELL_METHODS = (
     "6개월 미도달이면 매도",
     "고정 깨질 때까지 보유(근사)",
     "목표가 절반 + 성장 감정사 가격 나머지",
+    "성장 감정사 가격에 전부 매도",
+    "절반 목표가 + 성장가 뒤 고점 −5%",
+    "절반 목표가 + 성장가 뒤 고점 −10%",
+    "절반 목표가 + 고점 −10% 또는 60일선 이탈",
+    "절반 목표가 + 고점 −20% 또는 60일선 이탈",
+    "절반 목표가 + 60일선 이탈만",
     "끝까지 보유(참고)",
 )
 
@@ -153,6 +159,37 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
             reached_growth = later[later >= growth].index
             second = reached_growth[0] if len(reached_growth) else None
         return (sell_at(hit) + (sell_at(second) if second is not None else held)) / 2
+    if method.startswith("절반 목표가 + "):
+        if hit is None:
+            return held
+        after = path.loc[hit:]
+        if method.startswith("절반 목표가 + 성장가 뒤"):
+            # 사용자안: 나머지는 성장 감정사 가격에 닿은 뒤부터 고점 대비 −5%/−10% 트레일링
+            drop = 0.05 if "−5%" in method else 0.10
+            line = growth if growth is not None and growth > target else target
+            start = after[after >= line].index
+            if not len(start):
+                return (sell_at(hit) + held) / 2
+            watch = after.loc[start[0]:]
+            out = watch[watch <= watch.cummax() * (1 - drop)].index
+        else:
+            # 메타안: 나머지는 목표가 뒤 추세로만 — 고점 대비 −X% 또는 60일선 하향 이탈(먼저 오는 것)
+            full = path.copy()
+            ma60 = full.rolling(60, min_periods=40).mean().loc[hit:]
+            below = after[(after < ma60) & (after.index > hit)].index
+            if "60일선 이탈만" in method:
+                out = below
+            else:
+                drop = 0.10 if "−10%" in method else 0.20
+                trail = after[after <= after.cummax() * (1 - drop)].index
+                out = sorted(set(below[:1]) | set(trail[:1]))
+        second = out[0] if len(out) else None
+        return (sell_at(hit) + (sell_at(second) if second is not None else held)) / 2
+    if method == "성장 감정사 가격에 전부 매도":
+        # 목표가(비관적 적정가)는 '그만 사는 선', 파는 선은 성장 감정사(낙관적 적정가). 없으면 목표가.
+        line = growth if growth is not None and target is not None and growth > target else target
+        reached_line = path[path >= line].index if line is not None else []
+        return sell_at(reached_line[0]) if len(reached_line) else held
     if method == "고정 깨질 때까지 보유(근사)":
         cut = path.loc[fixed_out:].index if fixed_out is not None else []
         return sell_at(cut[0]) if len(cut) else held
