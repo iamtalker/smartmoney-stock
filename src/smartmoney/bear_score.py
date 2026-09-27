@@ -245,7 +245,7 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             "종목 평균 결과%(지금까지)": round(sum(finals) / len(finals) * 100, 1) if finals else None}
 
 
-def growth_prices(days: list[str]) -> dict[tuple[str, str], float]:
+def growth_prices(days: list[str], sheet_name: str = "고정+촉매 추천") -> dict[tuple[str, str], float]:
     """기준일마다 v3 추천 종목의 성장 감정사 적정주가(diagnose와 같은 공식, 재무는 캐시만).
     작년 오너어닝이 과거 10년 실제 성장률(0~30%)로 10년 더 크고 이후 3%, 할인율 10%, + 순현금.
     지배주주 몫은 결과 파일에 없어 1로 둠(종목 분석 화면과 같음)."""
@@ -260,7 +260,7 @@ def growth_prices(days: list[str]) -> dict[tuple[str, str], float]:
         if not files:
             continue
         path = max(files, key=lambda f: f.stat().st_mtime)
-        picks = pd.read_excel(path, sheet_name="고정+촉매 추천", header=1, dtype={"종목코드": str})
+        picks = pd.read_excel(path, sheet_name=sheet_name, header=1, dtype={"종목코드": str})
         basis = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str})
         basis = dict(zip(basis["종목코드"].str.zfill(6), basis["재무제표 기준"]))
         year, report = g.latest_report_default(datetime.strptime(day, "%Y-%m-%d"))
