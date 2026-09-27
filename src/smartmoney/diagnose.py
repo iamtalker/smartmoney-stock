@@ -280,20 +280,18 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     def pct(value: float | None) -> str:
         return "-" if value is None else f"연 {value * 100:.1f}%"
 
-    # 성장 감정사 as a ± like the other two: if the business keeps growing as fast as it did (0~30%).
-    growth_margin = growth_price = None
-    if past is not None and recent_oe > 0 and cap:
-        used = min(max(past, 0.0), GROWTH_CAP)
-        share = min(max(number("지배주주 몫") or 1.0, 0.0), 1.0) if "지배주주 몫" in row else 1.0
-        worth = growth_value(recent_oe * share, used) + net_cash
-        growth_margin = (worth / cap - 1) * 100
-        growth_price = close * worth / cap if close else None
+    # v4 파는 선(2026-09-27): 성장 감정사는 성장률이 할인율에 가까우면 값이 폭발해(영원무역홀딩스 94만 원) 폐기하고,
+    # 보통 적정가(10년 평균 오너어닝 × 1.03 ÷ 0.07 + 순현금, 지배주주 몫)로 바꿈 — 목표가(사는 선)와 함께 보여 줌.
+    from smartmoney.v4 import normal_fair_price
+    normal_price = normal_fair_price(pd.Series({key: number(key) for key in (
+        "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)",
+        "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap}))
+    normal_margin = (normal_price / close - 1) * 100 if normal_price and close else None
 
     growth_rows = [
-        ("참고", "성장 감정사", "과거 10년만큼 앞으로 10년도 성장한다면 (판정에 안 씀)",
-         "-" if growth_margin is None else
-         f"{growth_margin:+.1f}% (적정주가 {growth_price:,.0f}원) — 작년 오너어닝에서 연 {min(max(past, 0), GROWTH_CAP) * 100:.1f}%씩 10년, 이후 연 3%, 할인율 10%",
-         "" if growth_margin is None else ("싸다" if growth_margin > 0 else "비싸다")),
+        ("v4", "보통 적정가 (파는 선)", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영. 목표주가 = 추가 매수 중단 선",
+         "-" if normal_margin is None else f"{normal_margin:+.1f}% (적정주가 {normal_price:,.0f}원)",
+         "" if normal_margin is None else ("아직 쌈" if normal_margin > 0 else "팔 선 넘음")),
         ("참고", "과거 10년 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
          pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), ""),
         ("참고", "지금 가격이 요구하는 성장", "지금 가격에 사서 연 10%를 벌려면 앞으로 10년 필요한 연 성장률",
