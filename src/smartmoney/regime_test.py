@@ -35,29 +35,45 @@ def switched(detail: pd.DataFrame, below: dict[str, bool]) -> pd.DataFrame:
     return pd.concat(picks, ignore_index=True)
 
 
+def market_signals() -> dict[str, pd.Series]:
+    """시장 국면 신호(그날까지의 지수만 씀). True = '하락 쪽'으로 보고 촉매를 끄는 날."""
+    indexes = index_series()
+    kospi, kosdaq = indexes["코스피"], indexes["코스닥"]
+    macd = kospi.ewm(span=12, adjust=False).mean() - kospi.ewm(span=26, adjust=False).mean()
+    return {
+        "코스피 < 60일선": kospi < kospi.rolling(60).mean(),
+        "코스피 < 120일선": kospi < kospi.rolling(120).mean(),
+        "코스피 < 200일선": kospi < kospi.rolling(200).mean(),
+        "코스피 20일선 < 60일선": kospi.rolling(20).mean() < kospi.rolling(60).mean(),
+        "코스피 52주 고점 대비 −20% 이하": kospi <= kospi.rolling(250, min_periods=120).max() * 0.8,
+        "코스피 MACD < 시그널": macd < macd.ewm(span=9, adjust=False).mean(),
+        "코스닥 < 120일선": kosdaq < kosdaq.rolling(120).mean(),
+    }
+
+
 def main() -> None:
     name, detail = latest_detail()
-    kospi = index_series()["코스피"]
-    ma = kospi.rolling(120).mean()
     days = sorted(detail["기준일"].unique())
-    below = {}
-    for day in days:
-        at = kospi.loc[:day]
-        below[day] = bool(len(at) and at.iloc[-1] < ma.loc[:day].iloc[-1])
     print(f"자료: {name}")
     rows = []
-    for period, (first, last) in PERIODS.items():
-        span = [d for d in days if first <= d <= last]
-        part = detail[detail["기준일"].isin(span)]
-        v3 = part[part["그룹"] == GROUPS["v3 고정+촉매"]]
-        alt = switched(part, below)
-        off = sum(below[d] for d in span)
-        base, other = summary(v3, span), summary(alt, span)
-        for key in KEYS:
-            rows.append({"국면": f"{period} (기준일 {len(span)}개, 120일선 아래 {off}개)", "지표": key,
-                         "v3": base.get(key), "120일선 스위치": other.get(key)})
+    for signal, series in market_signals().items():
+        below = {day: bool(series.loc[:day].iloc[-1]) for day in days}
+        verdict_parts = []
+        for period, (first, last) in PERIODS.items():
+            span = [d for d in days if first <= d <= last]
+            part = detail[detail["기준일"].isin(span)]
+            base = summary(part[part["그룹"] == GROUPS["v3 고정+촉매"]], span)
+            other = summary(switched(part, below), span)
+            gaps = {key: (other.get(key) or 0) - (base.get(key) or 0)
+                    for key in ("6개월 시장 대비 평균%p", "12개월 안 목표 도달률%")}
+            verdict_parts.append(gaps)
+            rows.append({"신호": signal, "국면": period, "켜진 기준일": f"{sum(below[d] for d in span)}/{len(span)}",
+                         "6개월 시장 대비 차이%p": round(gaps["6개월 시장 대비 평균%p"], 1),
+                         "12개월 도달률 차이%p": round(gaps["12개월 안 목표 도달률%"], 1)})
+        worse = any(v < -2 for g in verdict_parts for v in g.values())
+        better = any(v > 2 for g in verdict_parts for v in g.values())
+        rows[-1]["판정"] = rows[-2]["판정"] = "합격" if better and not worse else "불합격"
     table = pd.DataFrame(rows)
-    table["차이"] = pd.to_numeric(table["120일선 스위치"], errors="coerce") - pd.to_numeric(table["v3"], errors="coerce")
     pd.set_option("display.width", 200)
     print(table.to_string(index=False))
 
