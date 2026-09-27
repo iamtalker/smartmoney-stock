@@ -87,9 +87,9 @@ def main() -> None:
         by_sum = ranked.sort_values(["기준일", "순위합"]).groupby("기준일").head(10).reset_index(drop=True)
         by_sum_pen = ranked.sort_values(["기준일", "감점", "순위합"]).groupby("기준일").head(10).reset_index(drop=True)
         halves = []
-        for day, rows in ranked.groupby("기준일"):
-            cheap = rows.sort_values("margin", ascending=False).head(5)
-            good = rows.drop(cheap.index).sort_values("roe", ascending=False).head(10 - len(cheap))
+        for day, day_rows in ranked.groupby("기준일"):
+            cheap = day_rows.sort_values("margin", ascending=False).head(5)
+            good = day_rows.drop(cheap.index).sort_values("roe", ascending=False).head(10 - len(cheap))
             halves.append(pd.concat([cheap, good]))
         halves = pd.concat(halves, ignore_index=True)
         magic = fixed.dropna(subset=["per", "roe"])
@@ -102,7 +102,8 @@ def main() -> None:
                              "10개 · 순위 합(싼+ROE)": by_sum,
                              "10개 · 순위 합 + 기술·게임 감점": by_sum_pen,
                              "10개 · 절반씩(싼 5 + ROE 5)": halves,
-                             "10개 · 간편판 마법 공식(PER+ROE)": magic}.items():
+                             "10개 · 간편판 마법 공식(PER+ROE)": magic,
+                             "3개 · 가장 싼 순 + 기술·게임 감점": penalized.groupby("기준일").head(3).reset_index(drop=True)}.items():
             for method in ("성장 감정사 가격에 전부 매도", "목표가 매도(v3)"):
                 p = portfolio(frame, indexes, cache, method, None, growth)["포트폴리오"]
                 rows.append({"순서": label, "매도": "성장가" if "성장" in method else "목표가",
