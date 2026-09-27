@@ -254,7 +254,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     score = sum(points for _, points, _ in catalysts)
     failed = [f"{item}({value})" for kind, item, _, value, result in checks if result != PASS]
     if fixed_ok:
-        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%), 촉매 {score}점"
+        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%)"  # v4: 촉매 폐기(2026-09-27)
     else:
         verdict = "고정 탈락 — " + ", ".join(failed[:3])
 
@@ -302,8 +302,6 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          ("기준", "v4 보통 적정가 = 파는 선", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
           "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
          *checks,
-         *[("촉매", item, f"{points}점", detail, "") for item, points, detail in catalysts],
-         ("촉매", "촉매 점수 합계", "0~8", f"{score}점", ""),
          *growth_rows],
         columns=["구분", "항목", "기준", "값", "판정"],
     )
