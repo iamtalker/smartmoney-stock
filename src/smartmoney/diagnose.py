@@ -35,10 +35,12 @@ def resolve(query: str) -> tuple[str, str]:
     """(code, name) from a 6-character code or a name (exact, else the one name containing it)."""
     stocks, _ = g.kis_stocks_and_day()
     text = query.strip()
+    # 대소문자·띄어쓰기 무시(2026-09-27: 'sk하이닉스'·'SK 하이닉스'가 안 찾아짐)
+    key = text.replace(" ", "").upper()
     for code, name in stocks:
-        if text.upper() == code or text == name:
+        if key == code or key == name.replace(" ", "").upper():
             return code, name
-    found = [(code, name) for code, name in stocks if text in name]
+    found = [(code, name) for code, name in stocks if key in name.replace(" ", "").upper()]
     if len(found) == 1:
         return found[0]
     if not found:
