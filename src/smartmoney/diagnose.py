@@ -425,13 +425,20 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         loss = years[ops <= 0].tolist()
         minus = years[oes <= 0].tolist()
         n = int(oes.notna().sum())
+        missing = years[oes.isna()].tolist()
         plain["10년 영업적자 0년"] = (plain["10년 영업적자 0년"][0],
             f"{len(years)}년 중 영업적자가 난 해가 {len(loss)}년 있습니다({', '.join(map(str, loss))}).")
         plain["오너어닝 플러스"] = (
             f"실제로 남긴 현금(오너어닝)이 {n}년 중 {n - len(minus)}년 플러스였습니다(기준 80% 이상) — {{v}}.",
             f"실제로 남긴 현금(오너어닝)이 {n}년 중 {len(minus)}년 마이너스였습니다({', '.join(map(str, minus))}; 기준은 80% 이상 플러스) — {{v}}.")
+        if missing:  # 계산 못 한 해가 있으면 규칙상 탈락 — '0년 마이너스, 평균 0억'으로 보이지 않게(2026-09-28 명신산업)
+            plain["오너어닝 플러스"] = (plain["오너어닝 플러스"][0],
+                f"실제로 남긴 현금(오너어닝)을 {len(years)}년 중 {len(missing)}년({', '.join(map(str, missing))}) 공시 자료가 모자라 "
+                f"계산하지 못했습니다(규칙: 모든 해를 계산할 수 있어야 함). 계산된 {n}년은 {n - len(minus)}년 플러스.")
     good = [plain[item][0].format(v=value) for _, item, _, value, result in checks if item in plain and result == PASS]
-    bad = [plain[item][1].format(v=value) for _, item, _, value, result in checks if item in plain and result != PASS]
+    # 판단 불가(값을 못 셈)를 '비쌉니다'처럼 탈락 문구로 쓰지 않음(2026-09-28 명신산업 현금 감정사 '-')
+    bad = [plain[item][1].format(v=value) if result == FAIL else f"{item}: 자료가 모자라 계산하지 못했습니다."
+           for _, item, _, value, result in checks if item in plain and result != PASS]
     if fixed_ok:
         lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
     else:
