@@ -31,6 +31,15 @@ CHART_DAYS = 250  # about a year of trading days on the charts
 PASS, FAIL, NA = "✅ 통과", "❌ 탈락", "— 판단 불가"
 
 
+LETTERS = {**dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
+    "에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트").split())), "&": "앤"}
+
+
+def _spoken(text: str) -> str:
+    """영문 약자를 한글 발음으로: 'SDS'·'에스디에스', 'LG'·'엘지'가 같은 이름이 되게(2026-09-28 '삼성SDS')."""
+    return "".join(LETTERS.get(ch, ch) for ch in text.replace(" ", "").upper())
+
+
 def resolve(query: str) -> tuple[str, str]:
     """(code, name) from a 6-character code or a name (exact, else the one name containing it)."""
     stocks, _ = g.kis_stocks_and_day()
@@ -41,6 +50,10 @@ def resolve(query: str) -> tuple[str, str]:
         if key == code or key == name.replace(" ", "").upper():
             return code, name
     found = [(code, name) for code, name in stocks if key in name.replace(" ", "").upper()]
+    if not found:  # 영문·한글 표기가 다를 때(삼성SDS → 삼성에스디에스, 엘지전자 → LG전자)
+        spoken = _spoken(text)
+        exact = [(code, name) for code, name in stocks if _spoken(name) == spoken]
+        found = exact or [(code, name) for code, name in stocks if spoken in _spoken(name)]
     if len(found) == 1:
         return found[0]
     if not found:
