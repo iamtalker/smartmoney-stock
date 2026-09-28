@@ -5,12 +5,15 @@ usage: 폴더의 `텔레그램 봇.bat` (윈도우 시작 폴더에 바로가기
 - 처음 "/start"를 보낸 텔레그램 대화 하나만 주인으로 저장(설정/telegram/owner.txt), 다른 사람에겐 답하지 않음.
 - "추천" → v4 가치 추천 10개(현재가·사는 선·파는 선), 그 밖의 글 → 그 종목 분석의 '공유용 글'.
 - 규칙·계산은 창과 같은 함수를 부름(gui_excel.App.analyze, diagnose.diagnose). 한 번에 하나씩 처리.
+- 계산은 요청마다 새 프로세스(`--job`)에서 하고 끝나면 닫음 — 봇이 추천 자료를 붙잡고 2.6GB를 쓰던 문제(2026-09-28).
 기록: output/수집/텔레그램봇_로그.txt
 """
 from __future__ import annotations
 
 import json
+import os
 import queue
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -121,10 +124,37 @@ def handle(bot: Bot, chat: int, text: str) -> None:
         return
     if text in ("추천", "/추천", "/recommend"):
         bot.send(chat, "추천 만드는 중... (1~2분)")
-        bot.send(chat, recommend_text())
+        bot.send(chat, run_job("recommend"))
         return
     bot.send(chat, f"{text} 분석 중... (처음이면 1분쯤)")
-    bot.send(chat, diagnose_text(text))
+    bot.send(chat, run_job("diagnose", text))
+
+
+def run_job(*args: str) -> str:
+    """계산을 새 프로세스에서 — 끝나면 메모리를 돌려줌."""
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", __file__, "--job", *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800, cwd=ROOT,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    out = done.stdout.split(JOB_MARK, 1)
+    if len(out) == 2 and out[1].strip():
+        return out[1].strip()
+    lines = [line for line in done.stderr.splitlines() if line.strip() and "tkinter" not in line]
+    raise RuntimeError(lines[-1] if lines else f"계산 실패(종료 코드 {done.returncode})")
+
+
+JOB_MARK = "=====봇 답====="
+
+
+def job(args: list[str]) -> None:
+    try:
+        text = recommend_text() if args[0] == "recommend" else diagnose_text(args[1])
+    except Exception as exc:
+        print(f"{JOB_MARK}\n실패: {exc}", flush=True)
+    else:
+        print(f"{JOB_MARK}\n{text}", flush=True)
+    os._exit(0)  # 남은 스레드·tk 정리 없이 바로 닫음(check.py에서 본 Tcl 종료 오류 피함)
 
 
 def main() -> None:
@@ -165,4 +195,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--job"]:
+        job(sys.argv[2:])
+    else:
+        main()
