@@ -20,7 +20,7 @@ import pandas as pd
 from smartmoney.analysis import kis, nh
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import (
-    GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE, GROUP_V4, GROUP_V5, GROUP_V7,
+    GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE, GROUP_V4, GROUP_V5, GROUP_V7, GROUP_V9,
     GROUP_SUPPLY_ONLY, record_picks, track_performance,
 )
 from smartmoney.analysis.valuation import DISCOUNT_RATE, cyclical_industry
@@ -1042,18 +1042,18 @@ def write_analysis_report(
                 annual = fiscal if report == "11011" else fiscal - 1
                 basis = dict(zip(valuation["종목코드"].astype(str).str.zfill(6), valuation["재무제표 기준"].astype(str)))
                 v4_all = v4rule.v4_frame(fixed_frame, load_api_key(DART_KEY_PATH), annual, basis)
-                # 성과 기록의 매도 기준은 v7의 1차 매도가(보통 적정가) — 목표주가는 추가 매수 중단 선일 뿐
+                # 성과 기록의 매도 기준은 v9의 1차 매도가(보통 적정가) — 목표주가는 추가 매수 중단 선일 뿐
                 fixed_v4 = (v4_all.head(v4rule.MAX_PICKS).assign(**{"목표주가(원)": v4_all.head(v4rule.MAX_PICKS)["1차 매도가(원)"]})
                             if len(v4_all) else None)
                 columns = [c for c in v4rule.SUMMARY if c in v4_all.columns]
-                # v7이 주 추천(v4는 2026-09-27, v5는 2026-10-03 주 추천이었음) → 결과 엑셀 맨 앞 시트
+                # v9이 주 추천(v4는 2026-09-27, v5·v7은 2026-10-03 주 추천이었음) → 결과 엑셀 맨 앞 시트
                 fixed_sheets = {v4rule.SHEET: (
                     (v4_all.head(v4rule.MAX_PICKS)[columns], None) if len(v4_all)
-                    else (pd.DataFrame({"안내": ["v7: 고정 통과 중 PER이 양수이고, 해외 법인·중국 기업이 아니며, 최근 3년 영업이익이 줄지 않은 종목이 없습니다 — 사지 않고 기다립니다."]}), None)
+                    else (pd.DataFrame({"안내": ["v9: 고정 통과 중 PER이 양수이고, 해외 법인·중국 기업이 아니며, 영업이익이 계속 줄어들지 않는 종목이 없습니다 — 사지 않고 기다립니다."]}), None)
                 ), **fixed_sheets}
-                metadata = {**metadata, "v7 가치 추천 시트": v4rule.GUIDE}
-            except Exception as exc:  # v7 is a candidate; never cost the user the v3 report
-                metadata = {**metadata, "v7 가치 추천 시트": f"이번 실행에서는 만들지 못했습니다: {exc}"}
+                metadata = {**metadata, "v9 가치 추천 시트": v4rule.GUIDE}
+            except Exception as exc:  # v9 is a candidate; never cost the user the v3 report
+                metadata = {**metadata, "v9 가치 추천 시트": f"이번 실행에서는 만들지 못했습니다: {exc}"}
         if fixed_frame is not None:
             metadata = {
                 **metadata,
@@ -1109,7 +1109,8 @@ def write_analysis_report(
                     detail_frame.to_csv(Path("output") / "성과추적상세.csv", index=False, encoding="utf-8-sig")
                 except OSError:
                     pass
-                main_groups = tuple(STRATEGIES[name][0] for name in (DEFAULT_STRATEGY, "v5 가치 (이전 주 추천, 반반 매도)",
+                main_groups = tuple(STRATEGIES[name][0] for name in (DEFAULT_STRATEGY, "v7 가치 (이전 주 추천, 3년 전보다 낮으면 제외)",
+                                                                     "v5 가치 (이전 주 추천, 반반 매도)",
                                                                      "v4 가치 (이전 주 추천, 1차에서 전부 매도)",
                                                                      "v3 고정+촉매 (이전 주 추천)", "고정 통과 전체 (촉매 무시)"))
                 recent = pd.to_datetime(detail_frame["기준일"].astype(str), errors="coerce") >= pd.Timestamp.now() - pd.DateOffset(months=13)
@@ -1318,14 +1319,16 @@ STRATEGIES = {
     "v3 고정+촉매 (이전 주 추천)": (GROUP_FIXED, FIXED_SHEET,
         "전 종목 중 고정(10년 영업적자 0년·오너어닝·선택 2개·주의 신호 없음·거래대금 5억 원↑ + 두 감정사 모두 +)을 통과한 종목을 "
         "촉매 점수(수급 상위 30 5점·수급 2점·완전 정배열 1점) 순으로 최대 10개. 목표주가에 닿으면 판다."),
-    "v7 가치 (주 추천)": (GROUP_V7, "v7 가치 추천",
-        "v3 고정을 통과한 종목에서 해외 법인·중국 기업과 최근 3년 영업이익이 줄어든 종목을 빼고, 저PER 순위 + 고ROE 순위 합으로 최대 10개(촉매 없음). "
-        "기술·게임·정책 업종이면서 이익이 출렁이면 뒤로. 사업 태그(기록/종목태그.csv)는 참고 표시만. "
+    "v9 가치 (주 추천)": (GROUP_V9, "v9 가치 추천",
+        "v3 고정을 통과한 종목에서 해외 법인·중국 기업과 영업이익이 계속 줄어드는 종목(3년 전보다 낮고 직전 해보다도 낮음, 회복 중이면 통과)을 빼고, "
+        "저PER 순위 + 고ROE 순위 합으로 최대 10개(촉매 없음). 기술·게임·정책 업종이면서 이익이 출렁이면 뒤로. 사업 태그(기록/종목태그.csv)는 참고 표시만. "
         "목표주가 = 추가 매수 중단 선. 1차 매도가(보통 적정가, 10년 평균 오너어닝 × 약 14.7 + 순현금, 지배주주 몫)에서 절반, "
         "2차 매도가(오너어닝 수익률 4% = 25배 + 순현금)에서 나머지 절반을 판다. 성과 기록의 목표 = 1차 매도가."),
-    "v5 가치 (이전 주 추천, 반반 매도)": (GROUP_V5, "v7 가치 추천",
-        "v7에서 해외 법인·3년 이익 감소 제외만 뺀 규칙(고정·순서·반반 매도 같음). 2026-10-03 전까지 기록만 남아 있음."),
-    "v4 가치 (이전 주 추천, 1차에서 전부 매도)": (GROUP_V4, "v7 가치 추천",
+    "v7 가치 (이전 주 추천, 3년 전보다 낮으면 제외)": (GROUP_V7, "v9 가치 추천",
+        "v9과 같은 규칙인데 이익 추세 제외를 '3년 전보다 낮기만 하면'으로 한 버전(회복 중인 회사도 뺌). 2026-10-03 전까지 기록만 남아 있음."),
+    "v5 가치 (이전 주 추천, 반반 매도)": (GROUP_V5, "v9 가치 추천",
+        "v9에서 해외 법인·이익 추세 제외를 뺀 규칙(고정·순서·반반 매도). 2026-10-03 전까지 기록만 남아 있음."),
+    "v4 가치 (이전 주 추천, 1차에서 전부 매도)": (GROUP_V4, "v9 가치 추천",
         "v5와 같은 추천(순서·고정 같음), 파는 선만 보통 적정가에 전부 매도. 2026-10-03 전까지 기록만 남아 있음."),
     "사용자 조건 (D-V2 변형)": (GROUP_CUSTOM, "장기보유+저평가 추천", "D-V2의 조건을 '조건 보기·수정'에서 바꿔 돌림. 성과는 따로 기록."),
     "고정 통과 전체 (촉매 무시)": (GROUP_FIXED_ALL, "고정 통과 전체", "v3 고정을 통과한 모든 종목 — 촉매 순서가 도움이 되는지 비교하는 기준."),
@@ -1336,7 +1339,7 @@ STRATEGIES = {
     "E 본질 통과 (수급 후보 중 버핏식 우량·저평가, 수급·가치 균형 순)": (GROUP_PICKS, "본질 통과", "수급 후보 중 버핏 게이트 + 상승여력 > 0, 최종점수 순."),
     "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
 }
-DEFAULT_STRATEGY = "v7 가치 (주 추천)"  # 2026-10-03 v5(반반 매도) + 해외 법인·중국 기업 제외 → v7 (v6 태그·3년 추세는 불채택)
+DEFAULT_STRATEGY = "v9 가치 (주 추천)"  # 2026-10-03 v7에서 이익 추세 제외를 '계속 줄어드는 회사만'으로 → v9 (v6 태그는 불채택)
 RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26; written into 조회 기준 and results are reused only when it matches — keep the text
 DART_KEY_PATH = Path("설정") / "opendart" / "api_key.dpapi"  # keys under 설정/ (2026-09-26)
 # The performance record — the one thing that cannot be rebuilt — under 기록/ (2026-09-26).
@@ -1470,7 +1473,8 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
                 out[f"{months}개월 −20% 이하 비율(%)"] = (rows[column] <= -20).mean() * 100 if rows[column].notna().any() else None
         return out
 
-    compare = [strategy] + [name for name in (DEFAULT_STRATEGY, "v5 가치 (이전 주 추천, 반반 매도)",
+    compare = [strategy] + [name for name in (DEFAULT_STRATEGY, "v7 가치 (이전 주 추천, 3년 전보다 낮으면 제외)",
+                                              "v5 가치 (이전 주 추천, 반반 매도)",
                                               "v4 가치 (이전 주 추천, 1차에서 전부 매도)",
                                               "v3 고정+촉매 (이전 주 추천)", "고정 통과 전체 (촉매 무시)") if name != strategy]
     table = pd.DataFrame(
@@ -1502,8 +1506,8 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
         pd.DataFrame({"읽는 법": [
             "결과 수익률 = 목표(파는 선)에 닿은 종목은 판 가격, 못 간 종목은 지금 가격으로 계산한 수익률의 평균.",
             "목표에 못 간 종목 평균 = 아직 파는 선에 못 간 종목들의 지금 수익률 평균(마이너스면 물려 있는 것).",
-            "목표 도달률 = 파는 선에 닿은 비율. v4~v7은 파는 선이 멀어(보통 적정가) 낮게 나오는 게 정상. "
-            "v5·v7은 기록상 목표가 1차 매도가라, 2차 매도가(나머지 절반)는 기록에 안 들어가 v4와 숫자가 같음.",
+            "목표 도달률 = 파는 선에 닿은 비율. v4~v9은 파는 선이 멀어(보통 적정가) 낮게 나오는 게 정상. "
+            "v5·v7·v9은 기록상 목표가 1차 매도가라, 2차 매도가(나머지 절반)는 기록에 안 들어가 v4와 숫자가 같음.",
             "3개월 −20% 이하 비율 = 산 뒤 3개월 안에 20% 넘게 빠진 추천의 비율(크게 깨진 정도).",
             "기준일이 적거나(예: 3개) 산 지 몇 달 안 됐으면 판단하지 말 것 — 주가는 짧게 보면 혼돈.",
         ]}).to_excel(writer, "한눈에", index=False, startrow=len(easy) + 3)
