@@ -79,6 +79,8 @@ def _parent_share(row: pd.Series) -> float:
     net = row.get("순현금(억원)") if pd.notna(row.get("순현금(억원)")) else 0.0
     if pd.isna(avg) or pd.isna(cash_pct) or not cap:
         return 1.0
+    if cash_pct <= -99.9:  # 현금 감정사가 −100%(최근 1년 오너어닝 적자라 계산 불가)이면 몫을 되풀 수 없음 → 100%로 가정(2026-10-03 NC 종목 분석, 추천 후보는 항상 현금 감정사 > 0이라 영향 없음)
+        return 1.0
     base = min(avg, recent) if pd.notna(recent) else avg
     whole = (base * STRESS_MULTIPLE + net) * 1e8
     share = (1 + cash_pct / 100) * cap / whole if whole > 0 else 1.0
