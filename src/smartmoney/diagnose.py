@@ -187,7 +187,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     end = as_of or datetime.strptime(latest, "%Y%m%d").date()
     made = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"
     # 같은 종목·같은 날 파일이 있으면 그대로 열되, 그 뒤에 프로그램(분석 코드)이 바뀌었으면 새로 만듦(2026-09-27)
-    code_time = max(Path(__file__).stat().st_mtime, (Path(__file__).parent / "v4.py").stat().st_mtime)
+    from smartmoney import v4 as v4rule
+    code_time = max(Path(__file__).stat().st_mtime, (Path(__file__).parent / "v4.py").stat().st_mtime,
+                    *([v4rule.TAG_PATH.stat().st_mtime] if v4rule.TAG_PATH.exists() else []))  # 태그 파일을 고쳐도 새로 만듦
     if made.exists() and made.stat().st_mtime >= code_time:  # analysed already with this code: open that, fetch nothing
         try:
             verdict = str(pd.read_excel(made, "진단 요약").iloc[0]["값"])
@@ -257,7 +259,28 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         ("저평가", "현금 감정사", "> 0%", f"{cash:+.1f}%" if cash is not None else "-", mark(None if cash is None else cash > 0)),
         ("저평가", "이익 감정사", "> 0%", f"{earn:+.1f}%" if earn is not None else "-", mark(None if earn is None else earn > 0)),
     ]
+    # v7(2026-10-03): 해외 법인·중국 기업은 가치주에서 제외. 사업 성격 태그(v6로 시험했으나 불채택)는 참고 문구로만 보여 줌
+    tags = v4rule.load_tags()
+    tag_reason = v4rule.exclusion_reason(code, tags)
+    tag_row = tags.get(str(code).zfill(6), {})
+    tag_note = (f"사업 성격 태그 {tag_row['태그']} — {tag_row.get('근거', '')} (참고, 규칙엔 안 씀)"
+                if tag_row.get("태그") not in (None, "", "없음") else "")
+    if tag_reason:
+        checks.append(("사업 성격", "사업 성격", "해외 법인·중국 기업이 아님", tag_reason, FAIL))
+    # v7: 최근 사업연도 영업이익이 3년 전보다 줄었으면 가치주에서 제외(사용자 결정 2026-10-03, 순서 감점이 아니라 제외)
+    trend_year = year - 1 if REPORT_CODES[report_name] != "11011" else year
+    op_now, op_then, op_change = v4rule.operating_trend(api_key, code, trend_year, str(row.get("재무제표 기준") or ""))
+    if op_change is None:
+        trend_value, trend_result = "판단 안 함(3년 전 영업이익이 0 이하이거나 자료가 없음)", PASS
+    else:
+        trend_value = f"{trend_year}년 {op_now:,.0f}억 vs {trend_year - v4rule.TREND_YEARS}년 {op_then:,.0f}억 ({op_change:+.0f}%)"
+        trend_result = PASS if op_change >= 0 else FAIL
+    checks.append(("추세", "3년 이익 추세", f"최근 영업이익이 {v4rule.TREND_YEARS}년 전보다 줄지 않음", trend_value, trend_result))
     fixed_ok = all(result == PASS for *_, result in checks)
+    fixed_only_ok = all(result == PASS for kind, *_, result in checks if kind not in ("사업 성격", "추세"))
+    if not tag_reason and trend_result == FAIL:
+        tag_reason = f"최근 {v4rule.TREND_YEARS}년 영업이익 감소 — {trend_value}"
+    tag_penalty = []
     supply_ok = flows["외국인"] > 0 and flows["기관"] > 0 and flows["개인"] < 0
     top = _supply_top(code, end)
     aligned = bool(row.get("완전 정배열(10·20·60·120)")) if pd.notna(row.get("완전 정배열(10·20·60·120)")) else False
@@ -271,7 +294,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     score = sum(points for _, points, _ in catalysts)
     failed = [f"{item}({value})" for kind, item, _, value, result in checks if result != PASS]
     if fixed_ok:
-        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%)"  # v4: 촉매 폐기(2026-09-27)
+        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%)" + (f" · 감점: {'·'.join(tag_penalty)}" if tag_penalty else "")  # v4: 촉매 폐기(2026-09-27)
+    elif fixed_only_ok:
+        verdict = f"고정 통과, 제외 — {tag_reason}"
     else:
         verdict = "고정 탈락 — " + ", ".join(failed[:3])
 
@@ -334,9 +359,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
          ("기준", "현재가", "", f"{close:,.0f}원" if close else "-", ""),
          ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", f"{target:,.0f}원" if target else "-", ""),
-         ("기준", "v5 1차 매도가(보통 적정가) = 절반 매도", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
+         ("기준", "v7 1차 매도가(보통 적정가) = 절반 매도", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
           "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
-         ("기준", "v5 2차 매도가(버핏 선) = 나머지 절반 매도", "10년 평균 오너어닝 × 25(오너어닝 수익률 4%, 국채 금리대) + 순현금, 지배주주 몫 반영",
+         ("기준", "v7 2차 매도가(버핏 선) = 나머지 절반 매도", "10년 평균 오너어닝 × 25(오너어닝 수익률 4%, 국채 금리대) + 순현금, 지배주주 몫 반영",
           "-" if second_margin is None else f"{second_price:,.0f}원 (지금보다 {second_margin:+.1f}%)", ""),
          *nav_rows,
          *checks,
@@ -347,7 +372,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
 
     share_text = _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
                              years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks, statements,
-                             second_price)
+                             second_price, tag_note)
 
     def write(path: Path) -> None:
         _write_workbook(path, summary, statements, chart, fixed_ok, share_text)
@@ -413,8 +438,8 @@ def _charts(book, data, rows: int, finance, years: int) -> None:
 
 
 def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                years_on_file, optional, trading, industry, no_loss, checks, table=None, second_price=None) -> list[str]:
-    """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v5 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
+                years_on_file, optional, trading, industry, no_loss, checks, table=None, second_price=None, tag_note="") -> list[str]:
+    """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v7 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
     from smartmoney.v4 import POLICY, TECH
 
     def won(value):
@@ -435,6 +460,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         "거래대금": ("하루 거래대금이 {v} 수준이라 사고팔 만합니다(기준 5억 원).", "하루 거래대금이 {v} 수준이라 너무 적습니다(기준 5억 원)."),
         "현금 감정사": ("현금 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "현금 기준으로 보면 비쌉니다(적정가 대비 {v})."),
         "이익 감정사": ("이익 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "이익 기준으로 보면 비쌉니다(적정가 대비 {v})."),
+        "사업 성격": ("사업 성격: {v}.", "{v} — 해외 법인·중국 기업이라 가치주에서 제외합니다."),
+        "3년 이익 추세": ("최근 3년 동안 영업이익이 줄지 않았습니다 — {v}.", "최근 3년 동안 영업이익이 줄었습니다 — {v} — 이익이 줄어드는 회사라 가치주에서 제외합니다."),
     }
     # 숫자 없이 '많았다' 같은 단정을 하지 않도록 몇 년 중 몇 년·어느 해인지 붙임(2026-09-27 외부 AI 지적)
     if table is not None and len(table) and "사업연도" in table:
@@ -528,6 +555,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         risks.append(f"자회사 지분이 섞인 회사라 이익과 현금 중 약 {share * 100:.0f}%만 주주 몫으로 셌습니다(적정가에 반영됨).")
     if trading is not None and trading < 20e8:
         risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
+    if tag_note:
+        risks.append(tag_note)
     if risks:
         lines += ["", "[조심할 점]"] + [f"- {r}" for r in risks]
     lines += ["", "숫자는 금융감독원 전자공시(OpenDART) 재무와 그날 종가로 계산했습니다."]

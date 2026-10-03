@@ -1,7 +1,11 @@
-"""규칙 v5 가치(2026-10-03) = v4(2026-09-27 사용자와 정함)의 순서·고정에 파는 선만 반반으로 바꿈. 파일명은 v4.py 그대로.
-v3 고정 통과 종목에서 순서와 사고파는 선만 바꿈.
+"""규칙 v7 가치(2026-10-03) = v5(파는 선 반반) + 해외 법인·중국 기업 제외 + 최근 3년 영업이익 감소 종목 제외. v4(2026-09-27)에서 이어짐. 파일명은 v4.py 그대로.
+v3 고정 통과 종목에서 후보·순서·사고파는 선을 바꿈.
 
 - 고정: v3 그대로(고정 통과 = gui_excel.fixed_catalyst_frame의 결과).
+- 해외 법인·중국 기업(v7, 사용자 결정 2026-10-03): 종목코드가 9로 시작하는 해외 법인이나 기록/종목태그.csv에 중국기업=Y인 종목은 후보에서 뺌(과거 6년 반 고정 통과 107개 중 해당 0개 — 성적 영향 없음).
+- 이익 추세(v7, 사용자 결정 2026-10-03): 최근 사업연도 영업이익이 3년 전보다 줄었으면 후보에서 뺌(3년 전이 0 이하이거나 자료가 없으면 판단하지 않고 남김). 감점(순서 뒤로)이 아니라 제외.
+  6년 반 비교(trend_test.py '제외')는 v5 대비 누적 A −1.8·B −1.0·C +2.5%p, 낙폭 B −15.8→−14.9 — 사전 기준(개선 구간 2개 이상)엔 못 미쳤으나 원칙으로 채택.
+- 사업 성격 태그(기록/종목태그.csv): v6로 후보 제외·감점을 시험했으나 6년 반 비교에서 v5보다 나빠 불채택(USE_TAG_FILTER = False). 이제 '사업 태그' 열에 참고로만 표시. 기준: 기록/종목태그_기준.md.
 - 촉매(수급·차트): 폐기.
 - 순서: 저PER 순위 + 고ROE 순위의 합이 작은 순(PER ≤ 0 제외). 기술·게임·정책 업종이면서 10년 영업이익
   변동계수가 그날 고정 통과 중앙값보다 크면 뒤로(안정적이면 예외) → 최대 10개.
@@ -14,6 +18,8 @@ v3 고정 통과 종목에서 순서와 사고파는 선만 바꿈.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 
 TECH = {"26", "58", "62", "63"}          # 전자부품·컴퓨터, 출판(게임·소프트웨어), 프로그래밍, 정보서비스
@@ -22,8 +28,48 @@ MAX_PICKS = 10
 NORMAL_RATE, NORMAL_GROWTH = 0.10, 0.03
 SECOND_YIELD = 0.04                       # v5(2026-10-03): 2차 매도 = 오너어닝 수익률 4%(= 25배)
 STRESS_MULTIPLE = 1.02 / (0.11 - 0.02)   # 현금 감정사 v3의 배수(valuation.STRESS_*)
-SHEET = "v5 가치 추천"
-GROUP = "v5 가치 추천"
+USE_TAG_FILTER = False  # v6(태그로 제외·감점)는 6년 반 비교에서 v5보다 나빠 불채택 — True로 바꾸면 v6로 돌아감
+TREND_YEARS = 3                          # v7: 최근 사업연도 영업이익을 이만큼 전과 비교
+SHEET = "v7 가치 추천"
+GROUP = "v7 가치 추천"
+
+
+TAG_PATH = Path(__file__).resolve().parents[2] / "기록" / "종목태그.csv"
+EXCLUDE_TAGS = ("시황형", "계절경기형")  # 사업 성격상 이익을 예측할 수 없어 가치주에서 뺌(기록/종목태그_기준.md)
+PENALTY_TAGS = ("기술게임형", "정책형")  # 순서를 뒤로(감점) — 다른 조건이 같으면 이 태그가 없는 종목이 먼저
+
+
+def load_tags(path: Path = TAG_PATH) -> dict[str, dict[str, str]]:
+    """종목코드 → {태그, 중국기업, 참고, 근거, 확신}. 파일이 없으면 빈 표(아무것도 안 뺌)."""
+    try:
+        table = pd.read_csv(path, dtype=str, encoding="utf-8-sig").fillna("")
+    except (OSError, ValueError):
+        return {}
+    return {str(r["종목코드"]).zfill(6): r for r in table.to_dict("records")}
+
+
+def exclusion_reason(code: str, tags: dict[str, dict[str, str]]) -> str:
+    """후보에서 빼는 이유(없으면 빈 글). 해외 법인(코드 9로 시작, 중국 포함)은 태그 파일에 올려 두지 않았다면 뺌."""
+    code = str(code).zfill(6)
+    row = tags.get(code)
+    if row is None:
+        return "해외 법인(코드 9로 시작) — 중국 기업 등 제외" if code.startswith("9") else ""
+    if row.get("중국기업", "") == "Y":
+        return "중국 기업"
+    if not USE_TAG_FILTER:
+        return ""
+    hit = [tag for tag in EXCLUDE_TAGS if tag in row.get("태그", "")]
+    return f"사업 성격 {'·'.join(hit)} — {row.get('근거', '')}" if hit else ""
+
+
+def penalty_tags(code: str, tags: dict[str, dict[str, str]]) -> list[str]:
+    row = tags.get(str(code).zfill(6))
+    return [tag for tag in PENALTY_TAGS if USE_TAG_FILTER and row and tag in row.get("태그", "")]
+
+
+def tag_label(code: str, tags: dict[str, dict[str, str]]) -> str:
+    row = tags.get(str(code).zfill(6))
+    return "미확인" if row is None else (row.get("태그") or "없음")
 
 
 def _parent_share(row: pd.Series) -> float:
@@ -121,6 +167,22 @@ def _seasonality(codes: list[str], api_key: str, annual_year: int, basis: dict[s
     return out
 
 
+def operating_trend(api_key: str, code: str, annual_year: int, fs_label: str) -> tuple[float | None, float | None, float | None]:
+    """(최근 영업이익, TREND_YEARS년 전 영업이익, 변화율 %) — 억원, 저장된 연간 재무. 3년 전이 0 이하이거나 없으면 변화율은 None(판단 안 함)."""
+    from smartmoney.diagnose import _ten_years
+
+    try:
+        table = _ten_years(api_key, code, annual_year, fs_label)
+        ops = dict(zip(table["사업연도"].astype(int), pd.to_numeric(table["영업이익(억원)"], errors="coerce"))) if len(table) else {}
+    except Exception:
+        return None, None, None
+    now, then = ops.get(annual_year), ops.get(annual_year - TREND_YEARS)
+    now = None if now is None or pd.isna(now) else float(now)
+    then = None if then is None or pd.isna(then) else float(then)
+    change = (now / then - 1) * 100 if now is not None and then is not None and then > 0 else None
+    return now, then, change
+
+
 def _roe_average(codes: list[str], api_key: str, annual_year: int, basis: dict[str, str]) -> dict[str, float | None]:
     """10년 평균 ROE(%) — 옛 결과 파일(v3 이전)엔 컬럼이 없어, 저장된 재무에서 같은 식(순이익 ÷ 자기자본)으로 구함."""
     from smartmoney.diagnose import _ten_years
@@ -145,6 +207,18 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
     per = pd.to_numeric(frame.get("PER(배)"), errors="coerce")
     roe = pd.to_numeric(frame.get("ROE(%)"), errors="coerce")
     frame = frame.loc[per > 0].copy()
+    tags = load_tags()
+    frame["제외 이유"] = frame["종목코드"].map(lambda c: exclusion_reason(c, tags))
+    frame = frame.loc[frame["제외 이유"] == ""].copy()  # 사업 성격 태그(시황형·계절경기형)로 가치주에서 뺌
+    if frame.empty:
+        return pd.DataFrame()
+    trend = {c: operating_trend(api_key, c, annual_year, basis.get(c, ""))[2] for c in frame["종목코드"]}
+    frame["영업이익 3년 변화(%)"] = frame["종목코드"].map(trend)
+    frame = frame.loc[~(frame["영업이익 3년 변화(%)"] < 0)].copy()  # 최근 3년 영업이익이 줄어든 회사는 뺌(NaN은 판단 안 함)
+    if frame.empty:
+        return pd.DataFrame()
+    per, roe = per.loc[frame.index], roe.loc[frame.index]
+    frame["사업 태그"] = frame["종목코드"].map(lambda c: tag_label(c, tags))
     frame["PER 순위"] = per.loc[frame.index].rank()
     frame["ROE 순위"] = roe.loc[frame.index].rank(ascending=False)
     frame["순위 합"] = frame["PER 순위"] + frame["ROE 순위"]
@@ -153,7 +227,9 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
     cv = _variation(frame["종목코드"].tolist(), api_key, annual_year, basis)
     frame["영업이익 변동계수"] = frame["종목코드"].map(cv)
     median = frame["영업이익 변동계수"].median()
-    frame["뒤로 보냄"] = (frame["외부 영향 업종"] != "") & (frame["영업이익 변동계수"] > median)
+    by_industry = (frame["외부 영향 업종"] != "") & (frame["영업이익 변동계수"] > median)
+    by_tag = frame["종목코드"].map(lambda c: bool(penalty_tags(c, tags)))  # 기술게임형·정책형 태그도 감점
+    frame["뒤로 보냄"] = by_industry | by_tag
     frame["1차 매도가(원)"] = frame.apply(normal_fair_price, axis=1)
     frame["1차 매도가까지(%)"] = (frame["1차 매도가(원)"] / frame["현재종가(원)"] - 1) * 100
     frame["2차 매도가(원)"] = frame.apply(second_sell_price, axis=1)
@@ -165,9 +241,9 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
 
 SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "1차 매도가(원)",
            "1차 매도가까지(%)", "2차 매도가(원)", "2차 매도가까지(%)", "PER(배)", "ROE(%)", "PER 순위", "ROE 순위",
-           "순위 합", "외부 영향 업종", "영업이익 변동계수", "뒤로 보냄"]
-GUIDE = ("v5 가치: v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
-         "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선. 1차 매도가(보통 적정가, 10년 평균 오너어닝의 약 14.7배 + 순현금, "
+           "순위 합", "외부 영향 업종", "영업이익 변동계수", "영업이익 3년 변화(%)", "뒤로 보냄", "사업 태그"]
+GUIDE = ("v7 가치: v3 고정 통과 종목에서 해외 법인·중국 기업과 최근 3년 영업이익이 줄어든 종목(3년 전보다 낮음)을 빼고, 남은 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). "
+         "기술·게임·정책 업종이면서 이익이 출렁이면 뒤로. 사업 태그(시황·계절·기술·정책)는 참고로만 표시. 목표주가 = 추가 매수 중단 선. 1차 매도가(보통 적정가, 10년 평균 오너어닝의 약 14.7배 + 순현금, "
          "지배주주 몫 반영)에 닿으면 절반, 2차 매도가(오너어닝 수익률 4% = 25배 + 순현금)에 닿으면 나머지 절반을 판다. "
          "주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)이면 남은 것도 판다.")
 

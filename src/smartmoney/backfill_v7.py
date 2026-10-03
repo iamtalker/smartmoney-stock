@@ -1,9 +1,9 @@
-"""과거 기준일 결과 파일에서 v5 가치 추천을 계산해 성과 기록(기록/추천기록.csv)에 채움(2026-10-03, v5로 바꾸며; 2026-09-27엔 v4로 같은 일을 함).
+"""과거 기준일 결과 파일에서 v7 가치 추천을 계산해 성과 기록(기록/추천기록.csv)에 채움(2026-10-03, v7로 바꾸며; v6·v5·v4 때도 같은 일을 함).
 
-- 기준일마다 가장 최근 결과 파일의 '고정 통과 전체'(v3 고정 통과 = v4·v5의 고정)에 v4·v5 순서를 적용해 10개.
-- 성과 기록의 목표주가(매도 기준)는 v5 1차 매도가 = 보통 적정가(2차 매도가는 기록 열이 없어 안 들어감).
-- 이미 있는 'v5 가치 추천 (3개월)' 행은 같은 기준일이면 바꿈. v4를 포함한 다른 그룹은 건드리지 않음.
-usage: PYTHONIOENCODING=utf-8 .venv/Scripts/python -W ignore src/smartmoney/backfill_v5.py
+- 기준일마다 가장 최근 결과 파일의 '고정 통과 전체'(v3 고정 통과 = v4~v7의 고정)에 v7 후보·순서(해외 법인·중국 기업 제외)를 적용해 최대 10개.
+- 성과 기록의 목표주가(매도 기준)는 v7 1차 매도가 = 보통 적정가(2차 매도가는 기록 열이 없어 안 들어감).
+- 이미 있는 'v7 가치 추천 (3개월)' 행은 같은 기준일이면 바꿈(추천이 0개가 된 날의 옛 행도 지움). v4·v5·v6를 포함한 다른 그룹은 건드리지 않음.
+usage: PYTHONIOENCODING=utf-8 .venv/Scripts/python -W ignore src/smartmoney/backfill_v7.py
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ def main() -> None:
     from smartmoney import gui_excel as g
     from smartmoney import v4 as rule
     from smartmoney.analysis.opendart import load_api_key
-    from smartmoney.analysis.tracking import GROUP_V5, HISTORY_COLUMNS
+    from smartmoney.analysis.tracking import GROUP_V7, HISTORY_COLUMNS
 
     key = load_api_key(g.DART_KEY_PATH)
-    group = f"{GROUP_V5} (3개월)"
+    group = f"{GROUP_V7} (3개월)"
     latest: dict[str, Path] = {}
     for path in (ROOT / "output" / "검증" / "기준일별").glob("스마트머니_분석_*~*_실행*.xlsx"):
         match = re.search(r"(\d{8})~(\d{8})_실행", path.name)
@@ -39,6 +39,7 @@ def main() -> None:
             latest[stamp] = path
     stamp_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     new_rows = []
+    processed: set[str] = set()
     for day, path in sorted(latest.items()):
         try:
             sheets = pd.ExcelFile(path).sheet_names
@@ -56,6 +57,7 @@ def main() -> None:
             annual = fiscal if report == "11011" else fiscal - 1
             basis = dict(zip(value["종목코드"], value["재무제표 기준"].astype(str)))
             frame = rule.v4_frame(fixed, key, annual, basis).head(rule.MAX_PICKS)
+            processed.add(day)
         except Exception as exc:
             print(f"{day}: 건너뜀 — {exc}")
             continue
@@ -69,7 +71,7 @@ def main() -> None:
     new = pd.DataFrame(new_rows, columns=HISTORY_COLUMNS)
     history = ROOT / g.HISTORY_PATH
     old = pd.read_csv(history, dtype={"종목코드": str, "기준일": str}, encoding="utf-8-sig")
-    old = old.loc[~((old["그룹"] == group) & old["기준일"].isin(set(new["기준일"])))]
+    old = old.loc[~((old["그룹"] == group) & old["기준일"].isin(processed))]
     pd.concat([old, new], ignore_index=True).to_csv(history, index=False, encoding="utf-8-sig")
     print(f"기록: {len(new)}행, 기준일 {new['기준일'].nunique()}개 → {history.relative_to(ROOT)}")
 
