@@ -451,6 +451,28 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     op_margin, net_cash = number("10년 평균 영업이익률(%)"), number("순현금(억원)")
     oe_avg = number("오너어닝(10년 평균, 억원)")
     lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", ""]
+
+    def versus(fair):  # 지금 주가가 적정가보다 얼마나 싸거나 비싼가
+        ratio = close / fair
+        if ratio >= 2:
+            return f"지금 주가가 이것의 약 {ratio:.1f}배라 매우 비쌉니다."
+        return f"지금 주가는 이보다 {abs(ratio - 1) * 100:.0f}% " + ("낮습니다." if ratio < 1 else "높습니다.")
+
+    def fair_line(label, fair):  # 적정가가 0 이하면 '주가가 낮다'가 거꾸로 나오므로 따로 씀(2026-10-03 원익홀딩스 −2,599원)
+        if fair <= 0:
+            return f"- {label}: 계산할 수 없습니다 — 보수적으로 본 이익이 0 이하라 어떤 주가도 이 기준으론 비쌉니다."
+        return f"- {label} {won(fair)} — {versus(fair)}"
+
+    # 가격 세 개를 맨 위에(2026-10-03 사용자 요청): 사는 선 · 1차 매도가 · 2차 매도가
+    price_lines = []
+    if target and close:
+        price_lines.append(fair_line("사는 선(목표주가, 보수적으로 본 적정가)", target))
+    if normal_price and close:
+        price_lines.append(fair_line("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price))
+    if second_price and close:
+        price_lines.append(fair_line("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price))
+    if price_lines:
+        lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines + [""]
     # 조건마다 사람 말로(2026-09-27 사용자: 통과면 통과한 이유, 탈락이면 탈락한 이유)
     plain = {
         "연간 재무 자료": ("재무 자료가 {v} 있어 충분합니다(최소 7년).", "재무 자료가 {v}뿐이라 10년을 판단할 수 없습니다(최소 7년)."),
@@ -503,26 +525,11 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         lines.append(f"- 실제로 남긴 현금(오너어닝)은 10년 평균 {oe_avg:,.0f}억 원입니다.")
     if net_cash is not None and net_cash > 0:
         lines.append(f"- 회사에 순현금 {net_cash:,.0f}억 원이 있습니다.")
-    lines += ["", "[싼가]", f"- 지금 주가는 {won(close)}입니다."]
+    lines += ["", "[싼가]"]  # 현재가와 세 가격(사는 선·1차·2차)은 맨 위 [가격]으로 옮김(2026-10-03 사용자 요청)
     if per is not None:
         lines.append(f"- PER {per:.1f}배, PBR {pbr:.2f}배입니다." if pbr is not None else f"- PER {per:.1f}배입니다.")
-    def versus(fair):  # 지금 주가가 적정가보다 얼마나 싸거나 비싼가
-        ratio = close / fair
-        if ratio >= 2:
-            return f"지금 주가가 이것의 약 {ratio:.1f}배라 매우 비쌉니다."
-        return f"지금 주가는 이보다 {abs(ratio - 1) * 100:.0f}% " + ("낮습니다." if ratio < 1 else "높습니다.")
-
-    def fair_line(label, fair):  # 적정가가 0 이하면 '주가가 낮다'가 거꾸로 나오므로 따로 씀(2026-10-03 원익홀딩스 −2,599원)
-        if fair <= 0:
-            return f"- {label}: 계산할 수 없습니다 — 보수적으로 본 이익이 0 이하라 어떤 주가도 이 기준으론 비쌉니다."
-        return f"- {label} {won(fair)} — {versus(fair)}"
-
-    if target and close:
-        lines.append(fair_line("보수적으로 본 적정가(목표주가)", target))
-    if normal_price and close:
-        lines.append(fair_line("보통으로 본 적정가(1차 매도가)", normal_price))
-    if second_price and close:
-        lines.append(fair_line("후하게 본 적정가(2차 매도가, 이익 수익률 4%)", second_price))
+    else:
+        lines.append("- PER·PBR 자료가 없습니다.")
     oe_recent = number("오너어닝(최근 1년, 억원)")
     if oe_avg and oe_recent and oe_avg > 0 and oe_recent >= oe_avg * 2:
         lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
