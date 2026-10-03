@@ -111,7 +111,8 @@ def diagnose_text(query: str) -> str:
 
     out, lines = diagnose(query)
     try:
-        share = g.pd.read_excel(out, "공유용 글").iloc[:, 0].dropna().astype(str).tolist()
+        # 빈 줄을 버리지 않음(2026-10-03 사용자: 섹션 사이 빈 줄이 없어 읽기 어려움) — 엑셀의 빈 칸 = 빈 줄
+        share = g.pd.read_excel(out, "공유용 글").iloc[:, 0].fillna("").astype(str).tolist()
     except Exception:
         share = []
     return "\n".join(share) or "\n".join(str(line) for line in lines if line)
