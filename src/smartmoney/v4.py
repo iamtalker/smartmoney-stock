@@ -100,6 +100,34 @@ def _line_price(row: pd.Series, multiple: float) -> float | None:
     return max(price, target) if pd.notna(target) else price
 
 
+def reference_prices(table: pd.DataFrame, close: float, cap: float, net_cash: float | None, pbr: float | None) -> dict | None:
+    """재무 자료가 7년 미만(신규 상장 등)인 종목의 **참고 가격**(2026-10-03 사용자 요청, 규칙 밖 — 추천·판정에 안 씀).
+    있는 연도(3년 이상)의 평균 오너어닝으로 사는 선·1차·2차 매도가를 같은 식으로 계산, 지배주주 몫은 100%로 가정.
+    사는 선 = 현금 감정사(최근 1년과 평균 중 낮은 이익 × 배수 + 순현금)와 이익 감정사(감쇠 RIM) 중 낮은 쪽."""
+    if table is None or not len(table) or not close or not cap:
+        return None
+    oe = pd.to_numeric(table["오너어닝(억원)"], errors="coerce").dropna()
+    if len(oe) < 3:
+        return None
+    avg, recent, net = float(oe.mean()), float(oe.iloc[-1]), float(net_cash or 0.0)
+    base = min(avg, recent)
+    cash_price = close * ((base * STRESS_MULTIPLE + net) * 1e8) / cap if base > 0 else None
+    roe = pd.to_numeric(table["ROE(%)"], errors="coerce").dropna()
+    earn_price = None
+    if len(roe) and pbr and pbr > 0:
+        roe_use = min(float(roe.iloc[-1]), float(roe.mean()))
+        earn_price = close * (1 + (roe_use / 100 - 0.10) * 0.9 / (1 + 0.10 - 0.9)) / pbr
+    buy = min(cash_price, earn_price) if cash_price is not None and earn_price is not None else None
+    multiple = (1 + NORMAL_GROWTH) / (NORMAL_RATE - NORMAL_GROWTH)
+    first = close * ((avg * multiple + net) * 1e8) / cap if avg > 0 else None
+    second = close * ((avg / SECOND_YIELD + net) * 1e8) / cap if avg > 0 else None
+    if first is not None and buy is not None:
+        first = max(first, buy)
+    if second is not None and first is not None:
+        second = max(second, first)
+    return {"years": int(len(oe)), "avg": avg, "recent": recent, "buy": buy, "first": first, "second": second}
+
+
 def normal_fair_price(row: pd.Series) -> float | None:
     """1차 매도가(= 보통 적정가) — 이 값에 닿으면 절반을 판다."""
     return _line_price(row, (1 + NORMAL_GROWTH) / (NORMAL_RATE - NORMAL_GROWTH))

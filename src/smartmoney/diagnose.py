@@ -463,6 +463,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
 
     # 가격 세 개를 맨 위에(2026-10-03 사용자 요청): 사는 선 · 1차 매도가 · 2차 매도가
     price_lines = []
+    ref = None  # 재무 자료가 7년 미만이면 있는 연도 평균으로 참고 가격을 계산(2026-10-03 사용자 요청, 규칙 밖)
+    if years_on_file is not None and years_on_file < LONG_MIN_YEARS:
+        from smartmoney.v4 import reference_prices
+        ref = reference_prices(table, close, number("시가총액(원)"), number("순현금(억원)"), number("PBR(배)"))
     for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
                         ("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price),
                         ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
@@ -471,7 +475,12 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         # 탈락 종목도 매도가를 보여 줌(2026-10-03 사용자: 이미 갖고 있는 사람에게 최소한 매도가는 알려 줄 수 있어야 함)
         recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
         if (fair is None or fair <= 0) and years_on_file is not None and years_on_file < LONG_MIN_YEARS:
-            # 신규 상장 등 재무 자료가 짧으면 10년 평균을 낼 수 없음(2026-10-03 크래프톤: 5년뿐)
+            # 신규 상장 등 재무 자료가 짧으면 10년 평균을 낼 수 없음(2026-10-03 크래프톤: 5년뿐) → 있는 연도 평균으로 참고 값
+            ref_key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
+            ref_value = (ref or {}).get(ref_key)
+            if ref_value and ref_value > 0:
+                price_lines.append(fair_line(f"{label} [참고: 재무 {ref['years']}년 평균 기준, 규칙 밖]", ref_value))
+                continue
             price_lines.append(f"- {label}: 계산할 수 없습니다 — 재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다.")
             continue
         if label.startswith("사는 선") and (fair is None or fair <= 0):
@@ -588,6 +597,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
     if tag_note:
         risks.append(tag_note)
+    if ref and any(ref.get(k) for k in ("buy", "first", "second")):
+        risks.append(f"재무 자료가 {years_on_file:.0f}년뿐이라 규칙(10년, 최소 7년)으로는 판단하지 않습니다. [가격]의 숫자는 있는 {ref['years']}년 평균 이익으로 계산한 참고 값이고, 지배주주 몫은 100%로 가정했습니다. 상장한 지 얼마 안 돼 이익 흐름을 충분히 못 본 종목이라 크게 틀릴 수 있습니다.")
     if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0:
         risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 사는 선은 계산되지 않습니다. 1차·2차 매도가는 10년 평균 이익으로 계산한 참고 값이며, 지배주주 몫을 구하지 못해 100%로 가정했습니다.")
     if growth_now is not None and growth_now <= -20:  # 규칙은 연간 재무를 쓰므로 올해 꺾인 실적은 늦게 반영됨 — 경고만(규칙 변경 아님)
