@@ -4,6 +4,8 @@
 - 촉매(수급·차트): 폐기.
 - 순서: 저PER 순위 + 고ROE 순위의 합이 작은 순(PER ≤ 0 제외). 기술·게임·정책 업종이면서 10년 영업이익
   변동계수가 그날 고정 통과 중앙값보다 크면 뒤로(안정적이면 예외) → 최대 10개.
+  꾸준함 감점(2026-10-03): 최근 12개월 ROE < 10년 평균 ROE, 분기 영업이익 편차(최근 3년 평균 변동계수)가
+  그날 중앙값보다 크면(계절·테마를 탐) 각각 감점 1. 정렬 = 감점 수 → 순위 합 → PER 순위.
 - 사는 선: 목표주가(두 감정사 중 낮은 쪽) — 넘으면 추가 매수 중단.
 - 파는 선: 보통 적정가 = 10년 평균 오너어닝 × 지배주주 몫 × 1.03 ÷ 0.07 + 순현금 × 지배주주 몫(목표가보다 낮으면 목표가).
 근거·검증: README '★★ v4 현황', 도구 order_test·stability_test·sell_line_test.
@@ -61,6 +63,64 @@ def _variation(codes: list[str], api_key: str, annual_year: int, basis: dict[str
     return out
 
 
+SEASON_YEARS = 3  # 계절 편차를 재는 최근 사업연도 수
+
+
+def _quarterly_operating(api_key: str, corp_code: str, year: int, fs_div: str) -> list[float] | None:
+    """한 해의 분기별 영업이익(1Q, 2Q, 3Q, 4Q) — 누적 금액의 차이로 구함. 하나라도 없으면 None."""
+    from smartmoney.analysis.opendart import _NoStatement, _fetch_statement_rows, _operating_income_items, _sum_field
+
+    cumulative = []
+    for code, field in (("11013", "thstrm_amount"), ("11012", "thstrm_add_amount"), ("11014", "thstrm_add_amount"), ("11011", "thstrm_amount")):
+        try:
+            items = _operating_income_items(_fetch_statement_rows(api_key, corp_code, year, code, fs_div))
+        except _NoStatement:
+            return None
+        value = _sum_field(items, field, "thstrm_amount") if items else None
+        if value is None:
+            return None
+        cumulative.append(value)
+    return [cumulative[0]] + [cumulative[i] - cumulative[i - 1] for i in range(1, 4)]
+
+
+def _seasonality(codes: list[str], api_key: str, annual_year: int, basis: dict[str, str]) -> dict[str, float | None]:
+    """분기 영업이익의 계절 편차 = 같은 해 네 분기의 변동계수(표준편차 ÷ 평균)를 최근 SEASON_YEARS년 평균. 평균이 0 이하인 해는 뺌."""
+    from smartmoney.analysis.opendart import CORP_CODE_PATH, load_corp_codes
+    from smartmoney.analysis.opendart import FS_NAMES
+
+    corps = load_corp_codes(api_key, CORP_CODE_PATH)
+    out = {}
+    for code in codes:
+        corp = corps.get(code)
+        fs_div = next((key for key, label in FS_NAMES.items() if label == basis.get(code, "")), "CFS")
+        values = []
+        for year in range(annual_year, annual_year - SEASON_YEARS, -1):
+            try:
+                quarters = _quarterly_operating(api_key, corp["corp_code"], year, fs_div) if corp else None
+            except Exception:
+                quarters = None
+            series = pd.Series(quarters, dtype=float) if quarters else pd.Series(dtype=float)
+            if len(series) == 4 and series.mean() > 0:
+                values.append(series.std() / series.mean())
+        out[code] = sum(values) / len(values) if len(values) >= 2 else None
+    return out
+
+
+def _roe_average(codes: list[str], api_key: str, annual_year: int, basis: dict[str, str]) -> dict[str, float | None]:
+    """10년 평균 ROE(%) — 옛 결과 파일(v3 이전)엔 컬럼이 없어, 저장된 재무에서 같은 식(순이익 ÷ 자기자본)으로 구함."""
+    from smartmoney.diagnose import _ten_years
+
+    out = {}
+    for code in codes:
+        try:
+            table = _ten_years(api_key, code, annual_year, basis.get(code, ""))
+            roes = pd.to_numeric(table["ROE(%)"], errors="coerce").dropna() if len(table) else pd.Series(dtype=float)
+            out[code] = roes.mean() if len(roes) else None
+        except Exception:
+            out[code] = None
+    return out
+
+
 def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[str, str]) -> pd.DataFrame:
     """고정 통과 전체(fixed_catalyst_frame 결과) → v4 순서·선을 붙인 전체 표(위에서 MAX_PICKS개가 추천)."""
     if fixed is None or fixed.empty:
@@ -79,18 +139,26 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
     frame["영업이익 변동계수"] = frame["종목코드"].map(cv)
     median = frame["영업이익 변동계수"].median()
     frame["뒤로 보냄"] = (frame["외부 영향 업종"] != "") & (frame["영업이익 변동계수"] > median)
+    if "10년 평균 ROE(%)" not in frame:
+        frame["10년 평균 ROE(%)"] = frame["종목코드"].map(_roe_average(frame["종목코드"].tolist(), api_key, annual_year, basis))
+    roe_avg = pd.to_numeric(frame["10년 평균 ROE(%)"], errors="coerce")
+    frame["ROE 평균 밑"] = (roe < roe_avg).loc[frame.index].fillna(False)  # 이익이 꾸준하지 않다는 신호
+    season = _seasonality(frame["종목코드"].tolist(), api_key, annual_year, basis)
+    frame["분기 영업이익 편차"] = frame["종목코드"].map(season)
+    frame["계절 탄다"] = frame["분기 영업이익 편차"] > frame["분기 영업이익 편차"].median()  # 자료 없으면 False
+    frame["감점 수"] = frame["뒤로 보냄"].astype(int) + frame["ROE 평균 밑"].astype(int) + frame["계절 탄다"].astype(int)
     frame["보통 적정가(원)"] = frame.apply(normal_fair_price, axis=1)
     frame["보통 적정가까지(%)"] = (frame["보통 적정가(원)"] / frame["현재종가(원)"] - 1) * 100
-    frame = frame.sort_values(["뒤로 보냄", "순위 합", "PER 순위"]).reset_index(drop=True)
+    frame = frame.sort_values(["감점 수", "순위 합", "PER 순위"]).reset_index(drop=True)
     frame["순위"] = range(1, len(frame) + 1)
     return frame
 
 
 SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "보통 적정가(원)",
            "보통 적정가까지(%)", "PER(배)", "ROE(%)", "PER 순위", "ROE 순위", "순위 합", "외부 영향 업종",
-           "영업이익 변동계수", "뒤로 보냄"]
-GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
-         "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
+           "영업이익 변동계수", "뒤로 보냄", "ROE 평균 밑", "분기 영업이익 편차", "계절 탄다", "감점 수"]
+GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 감점(기술·게임·정책 업종이면서 "
+         "이익이 출렁임 / 최근 ROE가 10년 평균 밑 / 분기 이익이 계절을 탐)이 적은 종목이 먼저. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
          "지배주주 몫 반영). 주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)만.")
 
 
