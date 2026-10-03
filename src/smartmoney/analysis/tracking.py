@@ -29,7 +29,8 @@ GROUP_CUSTOM = "사용자 조건 추천"
 GROUP_FIXED = "고정+촉매 추천"
 GROUP_FIXED_V2 = "비교군: 고정+촉매 v2"  # the five-year rule frozen earlier on 2026-09-26
 GROUP_FIXED_ALL = "비교군: 고정 통과 전체"
-GROUP_V4 = "v4 가치 추천"  # 2026-09-27: 촉매 없는 가치 규칙(v4 후보), v3와 나란히 기록  # 최종점수 = 촉매 점수, to judge each catalyst later
+GROUP_V4 = "v4 가치 추천"  # 2026-09-27~10-03: 촉매 없는 가치 규칙(1차 매도가에 전부 매도). 옛 기록 보관용
+GROUP_V5 = "v5 가치 추천"  # 2026-10-03~: v4와 같은 추천, 파는 선만 반반(1차 매도가 절반 + 2차 매도가 절반). 기록의 목표주가 = 1차 매도가
 FIXED_PICKS = 10
 GROUP_DROPPED = "비교군: 본질 탈락"
 GROUP_SUPPLY_ONLY = "비교군: 수급만 상위 10"
@@ -201,7 +202,7 @@ def record_picks(
            rows(fixed_all.assign(최종점수=fixed_all["촉매 점수"]), GROUP_FIXED_ALL + period, "순위")]
           if fixed_all is not None and len(fixed_all) else []),
         *([rows(fixed_v2.head(FIXED_PICKS), GROUP_FIXED_V2 + period, "순위")] if fixed_v2 is not None and len(fixed_v2) else []),
-        *([rows(fixed_v4.head(FIXED_PICKS), GROUP_V4 + period, "순위")] if fixed_v4 is not None and len(fixed_v4) else []),
+        *([rows(fixed_v4.head(FIXED_PICKS), GROUP_V5 + period, "순위")] if fixed_v4 is not None and len(fixed_v4) else []),
         rows(picks, GROUP_PICKS + period, "최종순위"),
         rows(dropped, GROUP_DROPPED + period, "수급순위"),
         rows(supply_ranked.head(SUPPLY_ONLY_COUNT), GROUP_SUPPLY_ONLY + period, "수급순위"),
@@ -216,7 +217,7 @@ def record_picks(
         replaced |= {GROUP_DX + period} if dx_picks is not None else set()
         replaced |= {GROUP_FIXED + period, GROUP_FIXED_ALL + period} if fixed_all is not None else set()
         replaced |= {GROUP_FIXED_V2 + period} if fixed_v2 is not None else set()
-        replaced |= {GROUP_V4 + period} if fixed_v4 is not None else set()
+        replaced |= {GROUP_V5 + period} if fixed_v4 is not None else set()
         old = old.loc[~((old["기준일"] == as_of) & old["그룹"].isin(replaced))]
         new = pd.concat([old, new], ignore_index=True)
     new.to_csv(history_path, index=False, encoding="utf-8-sig")

@@ -1,9 +1,9 @@
-"""과거 기준일 결과 파일에서 v4 가치 추천을 계산해 성과 기록(기록/추천기록.csv)에 채움(2026-09-27, v4를 기본 전략으로 바꾸며).
+"""과거 기준일 결과 파일에서 v5 가치 추천을 계산해 성과 기록(기록/추천기록.csv)에 채움(2026-10-03, v5로 바꾸며; 2026-09-27엔 v4로 같은 일을 함).
 
-- 기준일마다 가장 최근 결과 파일의 '고정 통과 전체'(v3 고정 통과 = v4의 고정)에 v4 순서를 적용해 10개.
-- 성과 기록의 목표주가(매도 기준)는 v4 파는 선 = 보통 적정가.
-- 이미 있는 'v4 가치 추천 (3개월)' 행은 같은 기준일이면 바꿈. 다른 그룹은 건드리지 않음.
-usage: PYTHONIOENCODING=utf-8 .venv/Scripts/python -W ignore src/smartmoney/backfill_v4.py
+- 기준일마다 가장 최근 결과 파일의 '고정 통과 전체'(v3 고정 통과 = v4·v5의 고정)에 v4·v5 순서를 적용해 10개.
+- 성과 기록의 목표주가(매도 기준)는 v5 1차 매도가 = 보통 적정가(2차 매도가는 기록 열이 없어 안 들어감).
+- 이미 있는 'v5 가치 추천 (3개월)' 행은 같은 기준일이면 바꿈. v4를 포함한 다른 그룹은 건드리지 않음.
+usage: PYTHONIOENCODING=utf-8 .venv/Scripts/python -W ignore src/smartmoney/backfill_v5.py
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ def main() -> None:
     from smartmoney import gui_excel as g
     from smartmoney import v4 as rule
     from smartmoney.analysis.opendart import load_api_key
-    from smartmoney.analysis.tracking import GROUP_V4, HISTORY_COLUMNS
+    from smartmoney.analysis.tracking import GROUP_V5, HISTORY_COLUMNS
 
     key = load_api_key(g.DART_KEY_PATH)
-    group = f"{GROUP_V4} (3개월)"
+    group = f"{GROUP_V5} (3개월)"
     latest: dict[str, Path] = {}
     for path in (ROOT / "output" / "검증" / "기준일별").glob("스마트머니_분석_*~*_실행*.xlsx"):
         match = re.search(r"(\d{8})~(\d{8})_실행", path.name)
@@ -63,7 +63,7 @@ def main() -> None:
             new_rows.append({
                 "기준일": day, "기록시각": stamp_now, "그룹": group, "순위": r["순위"], "종목코드": r["종목코드"],
                 "종목명": r["종목명"], "기준가(원)": r["현재종가(원)"], "수급가격점수": float("nan"), "가치점수": float("nan"),
-                "최종점수": r["순위 합"], "상승여력(%)": r.get("저평가 여유(%)"), "목표주가(원)": r["보통 적정가(원)"],
+                "최종점수": r["순위 합"], "상승여력(%)": r.get("저평가 여유(%)"), "목표주가(원)": r["1차 매도가(원)"],
             })
         print(f"{day}: {len(frame)}개")
     new = pd.DataFrame(new_rows, columns=HISTORY_COLUMNS)

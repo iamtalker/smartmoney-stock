@@ -1,4 +1,5 @@
-"""규칙 v4 가치(후보, 2026-09-27 사용자와 정함) — v3 고정 통과 종목에서 순서와 사고파는 선만 바꿈.
+"""규칙 v5 가치(2026-10-03) = v4(2026-09-27 사용자와 정함)의 순서·고정에 파는 선만 반반으로 바꿈. 파일명은 v4.py 그대로.
+v3 고정 통과 종목에서 순서와 사고파는 선만 바꿈.
 
 - 고정: v3 그대로(고정 통과 = gui_excel.fixed_catalyst_frame의 결과).
 - 촉매(수급·차트): 폐기.
@@ -7,8 +8,9 @@
   (2026-10-03 'ROE 평균 밑'·'분기 영업이익 계절 편차' 감점을 넣었다가 뺌 — 꾸준함은 고정 조건이 이미 보고,
   버핏은 문턱으로 쓰지 순서 감점으로 쓰지 않음. 아래 _roe_average·_seasonality·penalty_test.py만 남김.)
 - 사는 선: 목표주가(두 감정사 중 낮은 쪽) — 넘으면 추가 매수 중단.
-- 파는 선: 보통 적정가 = 10년 평균 오너어닝 × 지배주주 몫 × 1.03 ÷ 0.07 + 순현금 × 지배주주 몫(목표가보다 낮으면 목표가).
-근거·검증: README '★★ v4 현황', 도구 order_test·stability_test·sell_line_test.
+- 파는 선(v5): 1차 매도가 = 보통 적정가 = 10년 평균 오너어닝 × 지배주주 몫 × 1.03 ÷ 0.07 + 순현금 × 지배주주 몫(목표가보다 낮으면 목표가)에서 절반,
+  2차 매도가 = 같은 식의 배수만 1 ÷ 0.04(오너어닝 수익률 4%, 국채 금리대 = 버핏의 주식·채권 비교)에서 나머지 절반. v4는 1차에서 전부 팔았음.
+근거·검증: README '★★ v4 현황', 도구 order_test·stability_test·sell_line_test, 2026-10-03 buffett_line_test(반반).
 """
 from __future__ import annotations
 
@@ -18,9 +20,10 @@ TECH = {"26", "58", "62", "63"}          # 전자부품·컴퓨터, 출판(게�
 POLICY = {"85", "21", "86", "41", "42", "68"}  # 교육, 의약품, 보건, 건설, 부동산 — 정부가 가격·수요를 쥔 업종
 MAX_PICKS = 10
 NORMAL_RATE, NORMAL_GROWTH = 0.10, 0.03
+SECOND_YIELD = 0.04                       # v5(2026-10-03): 2차 매도 = 오너어닝 수익률 4%(= 25배)
 STRESS_MULTIPLE = 1.02 / (0.11 - 0.02)   # 현금 감정사 v3의 배수(valuation.STRESS_*)
-SHEET = "v4 가치 추천"
-GROUP = "v4 가치 추천"
+SHEET = "v5 가치 추천"
+GROUP = "v5 가치 추천"
 
 
 def _parent_share(row: pd.Series) -> float:
@@ -36,16 +39,28 @@ def _parent_share(row: pd.Series) -> float:
     return min(max(share, 0.0), 1.0)
 
 
-def normal_fair_price(row: pd.Series) -> float | None:
+def _line_price(row: pd.Series, multiple: float) -> float | None:
+    """10년 평균 오너어닝 × 배수 + 순현금, 지배주주 몫 반영한 주당 값. 목표주가(사는 선)보다 낮으면 목표주가."""
     avg, cap, close = row.get("오너어닝(10년 평균, 억원)"), row.get("시가총액(원)"), row.get("현재종가(원)")
     if pd.isna(avg) or avg <= 0 or not cap or not close:
         return None
     share = _parent_share(row)
     net = row.get("순현금(억원)") if pd.notna(row.get("순현금(억원)")) else 0.0
-    worth = (avg * (1 + NORMAL_GROWTH) / (NORMAL_RATE - NORMAL_GROWTH) + net) * 1e8 * share
+    worth = (avg * multiple + net) * 1e8 * share
     price = close * worth / cap
     target = row.get("목표주가(원)")
     return max(price, target) if pd.notna(target) else price
+
+
+def normal_fair_price(row: pd.Series) -> float | None:
+    """1차 매도가(= 보통 적정가) — 이 값에 닿으면 절반을 판다."""
+    return _line_price(row, (1 + NORMAL_GROWTH) / (NORMAL_RATE - NORMAL_GROWTH))
+
+
+def second_sell_price(row: pd.Series) -> float | None:
+    """2차 매도가(= 버핏 선) — 오너어닝 수익률이 SECOND_YIELD(4%, 국채 금리대)로 내려오는 가격. 나머지 절반을 판다."""
+    first, price = normal_fair_price(row), _line_price(row, 1 / SECOND_YIELD)
+    return None if price is None or first is None else max(price, first)
 
 
 def _variation(codes: list[str], api_key: str, annual_year: int, basis: dict[str, str]) -> dict[str, float | None]:
@@ -139,19 +154,22 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
     frame["영업이익 변동계수"] = frame["종목코드"].map(cv)
     median = frame["영업이익 변동계수"].median()
     frame["뒤로 보냄"] = (frame["외부 영향 업종"] != "") & (frame["영업이익 변동계수"] > median)
-    frame["보통 적정가(원)"] = frame.apply(normal_fair_price, axis=1)
-    frame["보통 적정가까지(%)"] = (frame["보통 적정가(원)"] / frame["현재종가(원)"] - 1) * 100
+    frame["1차 매도가(원)"] = frame.apply(normal_fair_price, axis=1)
+    frame["1차 매도가까지(%)"] = (frame["1차 매도가(원)"] / frame["현재종가(원)"] - 1) * 100
+    frame["2차 매도가(원)"] = frame.apply(second_sell_price, axis=1)
+    frame["2차 매도가까지(%)"] = (frame["2차 매도가(원)"] / frame["현재종가(원)"] - 1) * 100
     frame = frame.sort_values(["뒤로 보냄", "순위 합", "PER 순위"]).reset_index(drop=True)
     frame["순위"] = range(1, len(frame) + 1)
     return frame
 
 
-SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "보통 적정가(원)",
-           "보통 적정가까지(%)", "PER(배)", "ROE(%)", "PER 순위", "ROE 순위", "순위 합", "외부 영향 업종",
-           "영업이익 변동계수", "뒤로 보냄"]
-GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
-         "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
-         "지배주주 몫 반영). 주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)만.")
+SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "1차 매도가(원)",
+           "1차 매도가까지(%)", "2차 매도가(원)", "2차 매도가까지(%)", "PER(배)", "ROE(%)", "PER 순위", "ROE 순위",
+           "순위 합", "외부 영향 업종", "영업이익 변동계수", "뒤로 보냄"]
+GUIDE = ("v5 가치: v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
+         "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선. 1차 매도가(보통 적정가, 10년 평균 오너어닝의 약 14.7배 + 순현금, "
+         "지배주주 몫 반영)에 닿으면 절반, 2차 매도가(오너어닝 수익률 4% = 25배 + 순현금)에 닿으면 나머지 절반을 판다. "
+         "주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)이면 남은 것도 판다.")
 
 
 def holding_nav(code: str, api_key: str, annual_year: int) -> dict | None:

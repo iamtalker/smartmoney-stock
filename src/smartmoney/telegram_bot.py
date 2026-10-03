@@ -3,7 +3,7 @@
 usage: 폴더의 `텔레그램 봇.bat` (필요할 때 손으로 실행)
 - 처음 실행: 창에 @BotFather에서 받은 봇 토큰을 붙여 넣음 → 설정/telegram/token.dpapi(윈도우 계정 암호화).
 - 처음 "/start"를 보낸 텔레그램 대화 하나만 주인으로 저장(설정/telegram/owner.txt), 다른 사람에겐 답하지 않음.
-- "추천" → v4 가치 추천 10개(현재가·사는 선·파는 선), 그 밖의 글 → 그 종목 분석의 '공유용 글'.
+- "추천" → v5 가치 추천 10개(현재가·사는 선·1차 매도·2차 매도), 그 밖의 글 → 그 종목 분석의 '공유용 글'.
 - 규칙·계산은 창과 같은 함수를 부름(gui_excel.App.analyze, diagnose.diagnose). 한 번에 하나씩 처리.
 - 계산은 요청마다 새 프로세스(`--job`)에서 하고 끝나면 닫음 — 봇이 추천 자료를 붙잡고 2.6GB를 쓰던 문제(2026-09-28).
 기록: output/수집/텔레그램봇_로그.txt
@@ -31,7 +31,7 @@ TOKEN_PATH = SETTINGS / "token.dpapi"
 OWNER_PATH = SETTINGS / "owner.txt"
 LOG = ROOT / "output" / "수집" / "텔레그램봇_로그.txt"
 HELP = ("스마트머니 봇\n"
-        "• 추천 — v4 가치 추천 10개 (1~2분)\n"
+        "• 추천 — v5 가치 추천 10개 (1~2분)\n"
         "• 종목 이름이나 코드 (예: 삼성전자, 005930) — 종목 분석 공유용 글")
 
 
@@ -87,11 +87,11 @@ def recommend_text() -> str:
     if output is None:
         raise RuntimeError("추천 결과 파일이 만들어지지 않았습니다")
     day = g.result_day(output)
-    lines = [f"v4 가치 추천 ({day[:4]}-{day[4:6]}-{day[6:]} 기준)", "현재가 / 사는 선(목표주가) / 파는 선(보통 적정가)", ""]
+    lines = [f"v5 가치 추천 ({day[:4]}-{day[4:6]}-{day[6:]} 기준)", "현재가 / 사는 선(목표주가) / 1차 매도(절반) / 2차 매도(나머지 절반)", ""]
     try:
-        frame = g.pd.read_excel(output, "v4 가치 추천", header=None)
+        frame = g.pd.read_excel(output, "v5 가치 추천", header=None)
         header = next(i for i, row in frame.iterrows() if "종목명" in set(row.astype(str)))
-        frame = g.pd.read_excel(output, "v4 가치 추천", header=header).dropna(subset=["종목명"]).head(10)
+        frame = g.pd.read_excel(output, "v5 가치 추천", header=header).dropna(subset=["종목명"]).head(10)
     except (StopIteration, ValueError, KeyError):
         frame = None
     if frame is None or frame.empty:
@@ -100,7 +100,7 @@ def recommend_text() -> str:
         won = lambda value: "-" if g.pd.isna(value) else f"{value:,.0f}"
         for i, (_, data) in enumerate(frame.iterrows(), 1):
             lines.append(f"{i}. {data['종목명']}  {won(data.get('현재종가(원)'))} / {won(data.get('목표주가(원)'))} / "
-                         f"{won(data.get('보통 적정가(원)'))}")
+                         f"{won(data.get('1차 매도가(원)'))} / {won(data.get('2차 매도가(원)'))}")
     if warnings:
         lines += ["", *[f"⚠️ {w}" for w in warnings]]
     return "\n".join(lines)

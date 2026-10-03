@@ -299,11 +299,14 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
 
     # v4 파는 선(2026-09-27): 성장 감정사는 성장률이 할인율에 가까우면 값이 폭발해(영원무역홀딩스 94만 원) 폐기하고,
     # 보통 적정가(10년 평균 오너어닝 × 1.03 ÷ 0.07 + 순현금, 지배주주 몫)로 바꿈 — 목표가(사는 선)와 함께 보여 줌.
-    from smartmoney.v4 import normal_fair_price
-    normal_price = normal_fair_price(pd.Series({key: number(key) for key in (
+    from smartmoney.v4 import normal_fair_price, second_sell_price
+    price_inputs = pd.Series({key: number(key) for key in (
         "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)",
-        "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap}))
+        "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap})
+    normal_price = normal_fair_price(price_inputs)  # v5 1차 매도가
     normal_margin = (normal_price / close - 1) * 100 if normal_price and close else None
+    second_price = second_sell_price(price_inputs)  # v5 2차 매도가(오너어닝 수익률 4%)
+    second_margin = (second_price / close - 1) * 100 if second_price and close else None
     # 지주회사 참고 NAV(지배주주 몫 90% 미만일 때만, 규칙엔 안 씀)
     nav_rows = []
     from smartmoney.v4 import _parent_share, holding_nav
@@ -331,8 +334,10 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
          ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
          ("기준", "현재가", "", f"{close:,.0f}원" if close else "-", ""),
          ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", f"{target:,.0f}원" if target else "-", ""),
-         ("기준", "v4 보통 적정가 = 파는 선", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
+         ("기준", "v5 1차 매도가(보통 적정가) = 절반 매도", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
           "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
+         ("기준", "v5 2차 매도가(버핏 선) = 나머지 절반 매도", "10년 평균 오너어닝 × 25(오너어닝 수익률 4%, 국채 금리대) + 순현금, 지배주주 몫 반영",
+          "-" if second_margin is None else f"{second_price:,.0f}원 (지금보다 {second_margin:+.1f}%)", ""),
          *nav_rows,
          *checks,
          *growth_rows],
@@ -341,7 +346,8 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     out = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"  # one file per stock and day, replaced (user request)
 
     share_text = _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks, statements)
+                             years_on_file, optional, trading, str(row.get("업종코드") or ""), "영업흑자" in passed, checks, statements,
+                             second_price)
 
     def write(path: Path) -> None:
         _write_workbook(path, summary, statements, chart, fixed_ok, share_text)
@@ -407,8 +413,8 @@ def _charts(book, data, rows: int, finance, years: int) -> None:
 
 
 def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok, failed, number,
-                years_on_file, optional, trading, industry, no_loss, checks, table=None) -> list[str]:
-    """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v4 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
+                years_on_file, optional, trading, industry, no_loss, checks, table=None, second_price=None) -> list[str]:
+    """타인에게 보여 주기 좋은 글(2026-09-27 사용자 요청) — 숫자를 v5 규칙에 맞춰 문장으로. 사람이 쓰지 않고 규칙이 씀."""
     from smartmoney.v4 import POLICY, TECH
 
     def won(value):
@@ -486,7 +492,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     if target and close:
         lines.append(fair_line("보수적으로 본 적정가(목표주가)", target))
     if normal_price and close:
-        lines.append(fair_line("보통으로 본 적정가", normal_price))
+        lines.append(fair_line("보통으로 본 적정가(1차 매도가)", normal_price))
+    if second_price and close:
+        lines.append(fair_line("후하게 본 적정가(2차 매도가, 이익 수익률 4%)", second_price))
     oe_recent = number("오너어닝(최근 1년, 억원)")
     if oe_avg and oe_recent and oe_avg > 0 and oe_recent >= oe_avg * 2:
         lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
@@ -495,15 +503,19 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     lines += ["", "[사고파는 기준]"]
     if not fixed_ok:  # 탈락 종목엔 사고파는 선이 의미 없음(2026-09-27)
         lines.append("- 가치투자 기준을 통과하지 못해 사지 않습니다. 위의 '통과하지 못한 이유'가 풀리면 다시 봅니다.")
+    elif close and normal_price and second_price and close >= second_price:
+        lines.append(f"- 지금 주가가 이미 1차 매도가({won(normal_price)})와 2차 매도가({won(second_price)})를 모두 넘었습니다 — 새로 살 가격이 아닙니다.")
     elif close and normal_price and close >= normal_price:
-        lines.append(f"- 지금 주가가 이미 파는 선(보통 적정가 {won(normal_price)})을 넘었습니다 — 새로 살 가격이 아닙니다.")
+        lines += [f"- 지금 주가가 이미 1차 매도가({won(normal_price)})를 넘었습니다 — 새로 살 가격이 아닙니다.",
+                  f"- 2차 매도가 {won(second_price)}에 닿으면 남은 절반을 팝니다."]
     elif close and target and close >= target:
         lines += [f"- 목표주가 {won(target)}를 넘어 더 사지 않는 구간입니다.",
-                  f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다."]
+                  f"- 1차 매도가 {won(normal_price)}에 닿으면 절반, 2차 매도가 {won(second_price)}에 닿으면 나머지 절반을 팝니다."]
     else:
         lines += [f"- 목표주가 {won(target)} 아래에서만 사고, 넘으면 더 사지 않습니다.",
-                  f"- 보통 적정가 {won(normal_price)}에 닿으면 팝니다. 주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
-                  "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 다시 판단합니다."]
+                  f"- 1차 매도가 {won(normal_price)}에 닿으면 절반, 2차 매도가 {won(second_price)}에 닿으면 나머지 절반을 팝니다. "
+                  "주가가 떨어졌다는 이유만으로는 팔지 않습니다.",
+                  "- 10년 흑자 같은 조건이 깨지면(회사가 나빠지면) 남은 것도 다시 판단합니다."]
     risks = []
     if industry[:2] in TECH:
         risks.append("이익이 경기·업황(게임은 흥행)에 크게 흔들릴 수 있는 기술·게임 업종입니다.")

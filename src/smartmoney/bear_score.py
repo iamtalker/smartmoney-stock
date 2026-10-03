@@ -211,9 +211,11 @@ def fixed_exit(code: str, start: str, fixed_by_day: dict[str, set[str]]) -> pd.T
 
 def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: dict,
               method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None,
-              growth_by_pick: dict[tuple[str, str], float] | None = None) -> dict:
+              growth_by_pick: dict[tuple[str, str], float] | None = None,
+              second_line_by_pick: dict[tuple[str, str], float] | None = None) -> dict:
     """매달 같은 금액(1)을 그달 추천에 나눠 사고, 목표주가 도달 종가에 팔아 현금(0%)으로 둠.
-    시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복."""
+    시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복.
+    second_line_by_pick을 주면(2026-10-03) 종목마다 절반은 growth_by_pick 선에서, 나머지 절반은 이 선에서 파는 것으로 셈."""
     calendar = indexes["코스피"].loc[FIRST:].index
     value = pd.Series(0.0, index=calendar)
     market = pd.Series(0.0, index=calendar)
@@ -245,6 +247,9 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
             growth = (growth_by_pick or {}).get((day, row.종목코드))
             held = sell_path(method, path, target, out, growth / row.base if growth else None)
+            second = (second_line_by_pick or {}).get((day, row.종목코드))
+            if second_line_by_pick is not None and second:
+                held = (held + sell_path(method, path, target, out, second / row.base)) / 2
             value.loc[first_day:] += held * share
             finals.append(held.iloc[-1] - 1)
             index = indexes.get(INDEX_NAME.get(str(row.시장), "코스피"), indexes["코스피"])
