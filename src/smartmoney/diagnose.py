@@ -252,9 +252,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         ("고정", "10년 영업적자 0년", "모든 해 영업이익 > 0", long_text, mark(None if financial or not enough else "영업흑자" in passed)),
         ("고정", "오너어닝 플러스", "80% 연도 이상", f"10년 평균 {number('오너어닝(10년 평균, 억원)') or 0:,.0f}억, 최근 {number('오너어닝(최근 1년, 억원)') or 0:,.0f}억", mark(None if financial or not enough else "현금" in passed)),
         ("고정", "선택 2개 이상", f"ROE {CHECK_ROE:g}%(80% 연도)·부채 {CHECK_MAX_DEBT:g}% 미만·10년 평균 이익률 {CHECK_MARGIN:g}%",
-         f"① ROE {CHECK_ROE:g}%↑(80% 연도) — 10년 평균 {number('10년 평균 ROE(%)') or 0:.1f}% {'충족' if 'ROE' in passed else '미달'} / "
-         f"② 부채비율 {CHECK_MAX_DEBT:g}% 미만 — {number('부채비율(%)') or 0:.0f}% {'충족' if '저부채' in passed else '미달'} / "
-         f"③ 10년 평균 영업이익률 {CHECK_MARGIN:g}%↑ — {number('10년 평균 영업이익률(%)') or 0:.1f}% {'충족' if '마진' in passed else '미달'} → {optional}개",
+         f"{'☑' if 'ROE' in passed else '☐'} ① ROE {CHECK_ROE:g}%↑(80% 연도) — 10년 평균 {number('10년 평균 ROE(%)') or 0:.1f}% / "
+         f"{'☑' if '저부채' in passed else '☐'} ② 부채비율 {CHECK_MAX_DEBT:g}% 미만 — {number('부채비율(%)') or 0:.0f}% / "
+         f"{'☑' if '마진' in passed else '☐'} ③ 10년 평균 영업이익률 {CHECK_MARGIN:g}%↑ — {number('10년 평균 영업이익률(%)') or 0:.1f}% → {optional}개",
          mark(None if financial or not enough else optional >= 2)),
         ("고정", "재무 주의 신호 없음", "판단불가·주의가 아님", f"{label} {row.get('주의 신호') or ''}".strip(), mark(label not in ("판단불가", "주의(일회성 의심)", "주의(데이터 확인)"))),
         ("고정", "거래대금", f"20일 평균 {g.MIN_TRADING_VALUE / 1e8:g}억 원 이상", f"{(trading or 0) / 1e8:.1f}억 원", mark(None if trading is None else trading >= g.MIN_TRADING_VALUE)),
@@ -508,7 +508,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         "연간 재무 자료": ("재무 자료가 {v} 있어 충분합니다(최소 7년).", "재무 자료가 {v}뿐이라 10년을 판단할 수 없습니다(최소 7년)."),
         "10년 영업적자 0년": ("10년 동안 영업적자가 한 번도 없었습니다.", "10년 안에 영업적자가 난 해가 있습니다."),
         "오너어닝 플러스": ("실제로 남긴 현금(오너어닝)이 거의 매년 플러스였습니다 — {v}.", "실제로 남긴 현금(오너어닝)이 마이너스인 해가 많았습니다 — {v}."),
-        "선택 2개 이상": ("수익성·재무 건전성 3개 조건 중 2개 이상을 채웠습니다 — {v}.", "수익성·재무 건전성 3개 조건 중 2개 이상을 채워야 하는데 부족합니다 — {v}."),
+        "선택 2개 이상": ("수익성·재무 건전성 3개 조건 중 2개 이상을 채웠습니다.\n    {v}", "수익성·재무 건전성 3개 조건 중 2개 이상을 채워야 하는데 부족합니다.\n    {v}"),
         "재무 주의 신호 없음": ("재무제표에 주의 신호가 없습니다.", "재무제표에 주의 신호가 있습니다 — {v}."),
         "거래대금": ("하루 거래대금이 {v} 수준이라 사고팔 만합니다(기준 5억 원).", "하루 거래대금이 {v} 수준이라 너무 적습니다(기준 5억 원)."),
         "현금 감정사": ("현금 기준으로 봐도 쌉니다(적정가보다 {v} 여유).", "현금 기준으로 보면 비쌉니다(적정가 대비 {v})."),
@@ -534,9 +534,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
             plain["오너어닝 플러스"] = (plain["오너어닝 플러스"][0],
                 f"실제로 남긴 현금(오너어닝)을 {len(years)}년 중 {len(missing)}년({', '.join(map(str, missing))}) 공시 자료가 모자라 "
                 f"계산하지 못했습니다(규칙: 모든 해를 계산할 수 있어야 함). 계산된 {n}년은 {n - len(minus)}년 플러스.")
-    good = [plain[item][0].format(v=value) for _, item, _, value, result in checks if item in plain and result == PASS]
+    good = [plain[item][0].format(v=value.replace(' / ', '\n    ')) for _, item, _, value, result in checks if item in plain and result == PASS]
     # 판단 불가(값을 못 셈)를 '비쌉니다'처럼 탈락 문구로 쓰지 않음(2026-09-28 명신산업 현금 감정사 '-')
-    bad = [plain[item][1].format(v=value) if result == FAIL else f"{item}: 자료가 모자라 계산하지 못했습니다."
+    bad = [plain[item][1].format(v=value.replace(' / ', '\n    ')) if result == FAIL else f"{item}: 자료가 모자라 계산하지 못했습니다."
            for _, item, _, value, result in checks if item in plain and result != PASS]
     if fixed_ok:
         lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
