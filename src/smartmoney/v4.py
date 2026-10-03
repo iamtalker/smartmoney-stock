@@ -4,8 +4,8 @@
 - 촉매(수급·차트): 폐기.
 - 순서: 저PER 순위 + 고ROE 순위의 합이 작은 순(PER ≤ 0 제외). 기술·게임·정책 업종이면서 10년 영업이익
   변동계수가 그날 고정 통과 중앙값보다 크면 뒤로(안정적이면 예외) → 최대 10개.
-  꾸준함 감점(2026-10-03): 최근 12개월 ROE < 10년 평균 ROE, 분기 영업이익 편차(최근 3년 평균 변동계수)가
-  그날 중앙값보다 크면(계절·테마를 탐) 각각 감점 1. 정렬 = 감점 수 → 순위 합 → PER 순위.
+  (2026-10-03 'ROE 평균 밑'·'분기 영업이익 계절 편차' 감점을 넣었다가 뺌 — 꾸준함은 고정 조건이 이미 보고,
+  버핏은 문턱으로 쓰지 순서 감점으로 쓰지 않음. 아래 _roe_average·_seasonality·penalty_test.py만 남김.)
 - 사는 선: 목표주가(두 감정사 중 낮은 쪽) — 넘으면 추가 매수 중단.
 - 파는 선: 보통 적정가 = 10년 평균 오너어닝 × 지배주주 몫 × 1.03 ÷ 0.07 + 순현금 × 지배주주 몫(목표가보다 낮으면 목표가).
 근거·검증: README '★★ v4 현황', 도구 order_test·stability_test·sell_line_test.
@@ -139,26 +139,18 @@ def v4_frame(fixed: pd.DataFrame, api_key: str, annual_year: int, basis: dict[st
     frame["영업이익 변동계수"] = frame["종목코드"].map(cv)
     median = frame["영업이익 변동계수"].median()
     frame["뒤로 보냄"] = (frame["외부 영향 업종"] != "") & (frame["영업이익 변동계수"] > median)
-    if "10년 평균 ROE(%)" not in frame:
-        frame["10년 평균 ROE(%)"] = frame["종목코드"].map(_roe_average(frame["종목코드"].tolist(), api_key, annual_year, basis))
-    roe_avg = pd.to_numeric(frame["10년 평균 ROE(%)"], errors="coerce")
-    frame["ROE 평균 밑"] = (roe < roe_avg).loc[frame.index].fillna(False)  # 이익이 꾸준하지 않다는 신호
-    season = _seasonality(frame["종목코드"].tolist(), api_key, annual_year, basis)
-    frame["분기 영업이익 편차"] = frame["종목코드"].map(season)
-    frame["계절 탄다"] = frame["분기 영업이익 편차"] > frame["분기 영업이익 편차"].median()  # 자료 없으면 False
-    frame["감점 수"] = frame["뒤로 보냄"].astype(int) + frame["ROE 평균 밑"].astype(int) + frame["계절 탄다"].astype(int)
     frame["보통 적정가(원)"] = frame.apply(normal_fair_price, axis=1)
     frame["보통 적정가까지(%)"] = (frame["보통 적정가(원)"] / frame["현재종가(원)"] - 1) * 100
-    frame = frame.sort_values(["감점 수", "순위 합", "PER 순위"]).reset_index(drop=True)
+    frame = frame.sort_values(["뒤로 보냄", "순위 합", "PER 순위"]).reset_index(drop=True)
     frame["순위"] = range(1, len(frame) + 1)
     return frame
 
 
 SUMMARY = ["순위", "종목명", "종목코드", "시장", "현재종가(원)", "목표주가(원)", "저평가 여유(%)", "보통 적정가(원)",
            "보통 적정가까지(%)", "PER(배)", "ROE(%)", "PER 순위", "ROE 순위", "순위 합", "외부 영향 업종",
-           "영업이익 변동계수", "뒤로 보냄", "ROE 평균 밑", "분기 영업이익 편차", "계절 탄다", "감점 수"]
-GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 감점(기술·게임·정책 업종이면서 "
-         "이익이 출렁임 / 최근 ROE가 10년 평균 밑 / 분기 이익이 계절을 탐)이 적은 종목이 먼저. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
+           "영업이익 변동계수", "뒤로 보냄"]
+GUIDE = ("v4 가치(후보): v3 고정 통과 종목을 저PER 순위 + 고ROE 순위 합으로 줄 세움(촉매 없음). 기술·게임·정책 업종이면서 "
+         "이익이 출렁이면 뒤로. 목표주가 = 추가 매수 중단 선, 보통 적정가 = 파는 선(10년 평균 오너어닝의 약 14.7배 + 순현금, "
          "지배주주 몫 반영). 주가 하락·시장 국면은 파는 이유가 아님 — 장기 조건 탈락(회사가 나빠짐)만.")
 
 

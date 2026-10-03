@@ -478,10 +478,15 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
             return f"지금 주가가 이것의 약 {ratio:.1f}배라 매우 비쌉니다."
         return f"지금 주가는 이보다 {abs(ratio - 1) * 100:.0f}% " + ("낮습니다." if ratio < 1 else "높습니다.")
 
+    def fair_line(label, fair):  # 적정가가 0 이하면 '주가가 낮다'가 거꾸로 나오므로 따로 씀(2026-10-03 원익홀딩스 −2,599원)
+        if fair <= 0:
+            return f"- {label}: 계산할 수 없습니다 — 보수적으로 본 이익이 0 이하라 어떤 주가도 이 기준으론 비쌉니다."
+        return f"- {label} {won(fair)} — {versus(fair)}"
+
     if target and close:
-        lines.append(f"- 보수적으로 본 적정가(목표주가) {won(target)} — {versus(target)}")
+        lines.append(fair_line("보수적으로 본 적정가(목표주가)", target))
     if normal_price and close:
-        lines.append(f"- 보통으로 본 적정가 {won(normal_price)} — {versus(normal_price)}")
+        lines.append(fair_line("보통으로 본 적정가", normal_price))
     oe_recent = number("오너어닝(최근 1년, 억원)")
     if oe_avg and oe_recent and oe_avg > 0 and oe_recent >= oe_avg * 2:
         lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
