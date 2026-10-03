@@ -452,11 +452,13 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     oe_avg = number("오너어닝(10년 평균, 억원)")
     lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", ""]
 
-    def versus(fair):  # 지금 주가가 적정가보다 얼마나 싸거나 비싼가
+    def versus(fair):  # 그 가격에 닿으려면 지금 주가가 얼마나 올라야 하나(2026-10-03 사용자 요청: '27% 낮습니다' 대신 '37% 올라야 합니다')
         ratio = close / fair
         if ratio >= 2:
             return f"지금 주가가 이것의 약 {ratio:.1f}배라 매우 비쌉니다."
-        return f"지금 주가는 이보다 {abs(ratio - 1) * 100:.0f}% " + ("낮습니다." if ratio < 1 else "높습니다.")
+        if ratio < 1:
+            return f"지금 주가가 {(fair / close - 1) * 100:.0f}% 올라야 합니다."
+        return f"지금 주가가 이미 이보다 {(ratio - 1) * 100:.0f}% 높습니다."
 
     def fair_line(label, fair):  # 적정가가 0 이하면 '주가가 낮다'가 거꾸로 나오므로 따로 씀(2026-10-03 원익홀딩스 −2,599원)
         if fair <= 0:
