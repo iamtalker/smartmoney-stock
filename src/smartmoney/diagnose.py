@@ -468,9 +468,19 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
                         ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
         if not close:
             continue
-        if fair is None:  # 값이 0이거나 없어도 줄을 빼지 않고 이유를 보여 줌(2026-10-03 NC: 최근 1년 오너어닝 적자라 가격이 안 나옴)
+        if not label.startswith("사는 선") and not fixed_ok:
+            continue  # 고정 조건에서 탈락한 종목은 살 수 없으니 매도가는 보여 주지 않음(2026-10-03 사용자: 사는 게 무의미한 종목에 매도가는 불필요)
+        recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
+        if label.startswith("사는 선") and (fair is None or fair <= 0):
+            if recent_oe is not None and recent_oe <= 0:  # 왜 계산이 안 되는지 숫자로(2026-10-03 사용자 요청)
+                why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 "
+                       f"가치를 매기지 않습니다(10년 평균 {avg_oe or 0:,.0f}억 원, 순현금 {cash_now or 0:,.0f}억 원은 이 경우 쓰지 않습니다).")
+            else:
+                why = "이익 자료가 모자라거나 보수적으로 본 이익이 0 이하라 가치를 매기지 않습니다."
+            price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}")
+        elif fair is None:
             price_lines.append(f"- {label}: 계산할 수 없습니다 — 이익 자료가 모자라거나 10년 평균 이익이 0 이하입니다.")
-        elif fair <= 0 and not label.startswith("사는 선"):
+        elif fair <= 0:
             price_lines.append(f"- {label}: 계산할 수 없습니다 — 현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다.")
         else:
             price_lines.append(fair_line(label, fair))
@@ -575,7 +585,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
     if tag_note:
         risks.append(tag_note)
-    if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0:
+    if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0 and fixed_ok:  # 탈락 종목은 매도가를 안 보이므로 이 설명도 통과 종목일 때만(사실상 드묾)
         risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 사는 선은 계산되지 않습니다. 1차·2차 매도가는 10년 평균 이익으로 계산한 참고 값이며, 지배주주 몫을 구하지 못해 100%로 가정했습니다.")
     if growth_now is not None and growth_now <= -20:  # 규칙은 연간 재무를 쓰므로 올해 꺾인 실적은 늦게 반영됨 — 경고만(규칙 변경 아님)
         risks.append(f"올해 누적 영업이익이 작년 같은 기간보다 {abs(growth_now):.0f}% 줄었습니다 — 연간 재무에는 아직 다 보이지 않는 최근 하락일 수 있으니 최근 분기 실적과 업황을 확인하세요.")
