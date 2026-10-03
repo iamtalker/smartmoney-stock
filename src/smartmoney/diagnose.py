@@ -470,6 +470,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
             continue
         # 탈락 종목도 매도가를 보여 줌(2026-10-03 사용자: 이미 갖고 있는 사람에게 최소한 매도가는 알려 줄 수 있어야 함)
         recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
+        if (fair is None or fair <= 0) and years_on_file is not None and years_on_file < LONG_MIN_YEARS:
+            # 신규 상장 등 재무 자료가 짧으면 10년 평균을 낼 수 없음(2026-10-03 크래프톤: 5년뿐)
+            price_lines.append(f"- {label}: 계산할 수 없습니다 — 재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다.")
+            continue
         if label.startswith("사는 선") and (fair is None or fair <= 0):
             if recent_oe is not None and recent_oe <= 0:  # 왜 계산이 안 되는지 숫자로(2026-10-03 사용자 요청)
                 why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 "
