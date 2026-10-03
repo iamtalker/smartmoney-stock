@@ -252,9 +252,9 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
         ("고정", "10년 영업적자 0년", "모든 해 영업이익 > 0", long_text, mark(None if financial or not enough else "영업흑자" in passed)),
         ("고정", "오너어닝 플러스", "80% 연도 이상", f"10년 평균 {number('오너어닝(10년 평균, 억원)') or 0:,.0f}억, 최근 {number('오너어닝(최근 1년, 억원)') or 0:,.0f}억", mark(None if financial or not enough else "현금" in passed)),
         ("고정", "선택 2개 이상", f"ROE {CHECK_ROE:g}%(80% 연도)·부채 {CHECK_MAX_DEBT:g}% 미만·10년 평균 이익률 {CHECK_MARGIN:g}%",
-         f"{'☑' if 'ROE' in passed else '☐'} ① ROE: {{ROE연도}}10년 평균 {number('10년 평균 ROE(%)') or 0:.1f}% / "
-         f"{'☑' if '저부채' in passed else '☐'} ② 부채비율: {number('부채비율(%)') or 0:.0f}% (기준 {CHECK_MAX_DEBT:g}% 미만) / "
-         f"{'☑' if '마진' in passed else '☐'} ③ 영업이익률: 10년 평균 {number('10년 평균 영업이익률(%)') or 0:.1f}% (기준 {CHECK_MARGIN:g}% 이상) → {optional}개",
+         f"{'☑' if 'ROE' in passed else '☐'} ① ROE는 {CHECK_ROE:g}% 이상인 해가 전체의 80% 이상이어야 합니다. {{ROE판정}}{'만족합니다' if 'ROE' in passed else '부족합니다'}. / "
+         f"{'☑' if '저부채' in passed else '☐'} ② 부채비율은 {CHECK_MAX_DEBT:g}% 미만이어야 합니다. 지금 {number('부채비율(%)') or 0:.0f}%라서 {'만족합니다' if '저부채' in passed else '부족합니다'}. / "
+         f"{'☑' if '마진' in passed else '☐'} ③ 10년 평균 영업이익률은 {CHECK_MARGIN:g}% 이상이어야 합니다. {number('10년 평균 영업이익률(%)') or 0:.1f}%라서 {'만족합니다' if '마진' in passed else '부족합니다'}.",
          mark(None if financial or not enough else optional >= 2)),
         ("고정", "재무 주의 신호 없음", "판단불가·주의가 아님", f"{label} {row.get('주의 신호') or ''}".strip(), mark(label not in ("판단불가", "주의(일회성 의심)", "주의(데이터 확인)"))),
         ("고정", "거래대금", f"20일 평균 {g.MIN_TRADING_VALUE / 1e8:g}억 원 이상", f"{(trading or 0) / 1e8:.1f}억 원", mark(None if trading is None else trading >= g.MIN_TRADING_VALUE)),
@@ -307,9 +307,12 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
     annual_year = year - 1 if REPORT_CODES[report_name] != "11011" else year
     statements = _ten_years(api_key, code, annual_year, str(row.get("재무제표 기준") or ""))
     roe_series = pd.to_numeric(statements.get("ROE(%)"), errors="coerce").dropna() if len(statements) else pd.Series(dtype=float)
-    roe_text = (f"{CHECK_ROE:g}% 이상인 해 {int((roe_series >= CHECK_ROE).sum())}/{len(roe_series)}년 (기준 80% 이상), "
+    roe_text = (f"{len(roe_series)}년 중 {int((roe_series >= CHECK_ROE).sum())}년({(roe_series >= CHECK_ROE).mean():.0%})만 넘어서 "
                 if len(roe_series) else "")
-    checks = [(*c[:3], c[3].replace("{ROE연도}", roe_text), *c[4:]) for c in checks]
+    roe_text = roe_text.replace("만 넘어서", "이 넘어서") if len(roe_series) and (roe_series >= CHECK_ROE).mean() >= 0.8 else roe_text
+    if not roe_text:
+        roe_text = f"10년 평균이 {number('10년 평균 ROE(%)') or 0:.1f}%라서 "
+    checks = [(*c[:3], c[3].replace("{ROE판정}", roe_text), *c[4:]) for c in checks]
     chart = _chart_table(daily, end)
 
     # 성장 감정사 — reference only (user decision 2026-09-26): what growth today's price assumes, beside
