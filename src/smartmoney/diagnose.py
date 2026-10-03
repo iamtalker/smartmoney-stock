@@ -471,6 +471,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         price_lines.append(fair_line("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price))
     if price_lines:
         lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines + [""]
+    growth_top = number("영업이익 증가율(%)")
+    if growth_top is not None and growth_top <= -20:  # 맨 위 경고(2026-10-03): 연간 재무보다 최신 실적이 꺾이는 중
+        lines += [f"⚠ 올해 누적 영업이익이 작년 같은 기간보다 {abs(growth_top):.0f}% 줄었습니다 — 최근 하락 확인 필요(아래 [조심할 점])", ""]
     # 조건마다 사람 말로(2026-09-27 사용자: 통과면 통과한 이유, 탈락이면 탈락한 이유)
     plain = {
         "연간 재무 자료": ("재무 자료가 {v} 있어 충분합니다(최소 7년).", "재무 자료가 {v}뿐이라 10년을 판단할 수 없습니다(최소 7년)."),
@@ -517,6 +520,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         lines.append(f"- ROE(자기자본이익률)는 최근 {roe_now:.1f}%, 10년 평균 {roe_avg:.1f}%입니다" + (" — 기준 10%를 넘습니다." if roe_avg >= 10 else "."))
     if op_margin is not None:
         lines.append(f"- 10년 평균 영업이익률 {op_margin:.1f}%" + (" (기준 7% 이상)." if op_margin >= 7 else "."))
+    growth_now = number("영업이익 증가율(%)")  # 최근 보고서 누적 영업이익 ÷ 작년 같은 기간 − 1 (연간 재무보다 최신, 2026-10-03 사용자 요청: 최신 실적 경고)
+    if growth_now is not None:
+        lines.append(f"- 올해 누적 영업이익은 작년 같은 기간보다 {growth_now:+.0f}%입니다(최근 보고서 기준).")
     if debt is not None:
         lines.append(f"- 부채비율 {debt:.0f}%" + (" — 빚이 적은 편입니다." if debt < 100 else "."))
     if oe_avg is not None:
@@ -563,6 +569,18 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
     if tag_note:
         risks.append(tag_note)
+    if growth_now is not None and growth_now <= -20:  # 규칙은 연간 재무를 쓰므로 올해 꺾인 실적은 늦게 반영됨 — 경고만(규칙 변경 아님)
+        risks.append(f"올해 누적 영업이익이 작년 같은 기간보다 {abs(growth_now):.0f}% 줄었습니다 — 연간 재무에는 아직 다 보이지 않는 최근 하락일 수 있으니 최근 분기 실적과 업황을 확인하세요.")
+    # 숫자로 못 재는 부분은 사람이 확인하도록 문구를 붙임(경쟁 구도·고객·규제·시세는 자동으로 못 가져옴)
+    to_check = {
+        "기술게임형": "경쟁사와의 점유율·이용자 수·주요 고객과 신제품 주기를 최근 분기 실적 자료로 확인하세요(예: 플랫폼은 경쟁 서비스에 이용자를 뺏기는지).",
+        "정책형": "규제·가격 정책(약가, 교육·건설 정책)이 바뀌고 있는지 확인하세요.",
+        "시황형": "제품 시세(원자재·운임)와 업황 사이클에서 지금이 정점 쪽인지 확인하세요.",
+        "계절경기형": "계절·경기 수요와 최근 분기 흐름이 이어지는지 확인하세요.",
+    }
+    for kind, text in to_check.items():
+        if kind in (tag_note or "") or (kind == "기술게임형" and industry[:2] in TECH) or (kind == "정책형" and industry[:2] in POLICY):
+            risks.append(f"직접 확인할 것({kind}): {text}")
     if risks:
         lines += ["", "[조심할 점]"] + [f"- {r}" for r in risks]
     lines += ["", "숫자는 금융감독원 전자공시(OpenDART) 재무와 그날 종가로 계산했습니다."]

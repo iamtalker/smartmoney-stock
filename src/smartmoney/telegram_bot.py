@@ -100,7 +100,9 @@ def recommend_text() -> str:
         won = lambda value: "-" if g.pd.isna(value) else f"{value:,.0f}"
         for i, (_, data) in enumerate(frame.iterrows(), 1):
             lines.append(f"{i}. {data['종목명']}  {won(data.get('현재종가(원)'))} / {won(data.get('목표주가(원)'))} / "
-                         f"{won(data.get('1차 매도가(원)'))} / {won(data.get('2차 매도가(원)'))}")
+                         f"{won(data.get('1차 매도가(원)'))} / {won(data.get('2차 매도가(원)'))}"
+                         + (f"  ⚠ 올해 영업이익 {data.get('영업이익 증가율(%)'):+.0f}%"
+                            if g.pd.notna(data.get("영업이익 증가율(%)")) and data.get("영업이익 증가율(%)") <= -20 else ""))
     if warnings:
         lines += ["", *[f"⚠️ {w}" for w in warnings]]
     return "\n".join(lines)
