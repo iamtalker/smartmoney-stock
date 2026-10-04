@@ -475,7 +475,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     op_margin, net_cash = number("10년 평균 영업이익률(%)"), number("순현금(억원)")
     oe_avg = number("오너어닝(10년 평균, 억원)")
     # 결론을 종목명 바로 다음 줄에(2026-10-04 사용자 요청)
-    lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})",
+    lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", "",
              "[결론] 가치투자 기준을 모두 통과한 종목입니다." if fixed_ok else "[결론] 가치투자 기준을 통과하지 못했습니다.", ""]
 
     def versus(fair):  # 그 가격에 닿으려면 지금 주가가 얼마나 올라야/내려야 하나(2026-10-03 사용자 요청: 한 가지 양식으로 통일)
