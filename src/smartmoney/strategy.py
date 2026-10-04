@@ -72,6 +72,7 @@ FIELD_HELP = """\
 [기본 숫자] 현재가 PER PBR ROE ROE5 ROE10 ROE최근 영업이익률5 영업이익률10 부채비율 순현금 오너어닝1 오너어닝5 오너어닝10 순이익TTM 영업이익TTM EPS ROA 올해영업이익증가율 재무연수
 [계산 숫자] 시총(억원) 거래대금20(억원, 20일 평균) 현금감정사(%) 이익감정사(%) 저평가여유(%, 둘 중 낮은 쪽) 목표주가(원, 사는 선) 지배주주몫(0~1)
 [예/아니오] 장기통과(10년 고정 조건) 금융업 영업흑자OK 오너어닝OK ROE통과 저부채통과 마진통과 선택충족수(0~3) 주의(재무 주의 신호) 해외법인 중국기업(기록/종목태그.csv) 기술업종 정책업종
+[수급] 수급후보(외국인·기관 순매수 > 0이고 개인 순매도인 종목) 스마트머니우위(억원) 투입률(%) 수급가격점수 수급순위(시총 1,000억 이상 수급 후보들 사이에서 수급가격점수 높은 순, 1위부터)
 [글] 업종코드 업종2(업종코드 앞 두 자리) 시장 종목명 종목코드 사업태그
 [최근 실적 추세] 영업이익최근(억원) 영업이익직전(억원) 영업이익3년전(억원) 영업이익3년변화(%) 영업이익직전변화(%) 영업이익변동계수 계속줄어듦(3년 전보다 낮고 직전 해보다도 낮음)
 [재무표 지표] 매출 영업이익 순이익 영업이익률 ROE연 영업현금흐름 오너어닝연 → 연값(지표,k) 연평균(지표,n) 연비율(지표,기준,n) 연수(지표,기준,n) 연최소(지표,n) 연성장(지표,n) 연변동(지표,n)
@@ -147,13 +148,15 @@ class Context:
     """한 기준일의 전략 계산에 필요한 자료(가치평가 표 + 가격 이력 + 재무 캐시)."""
 
     def __init__(self, valuation: pd.DataFrame, as_of: date | None = None, api_key: str = "", annual_year: int | None = None,
-                 history_loader=None, shares: dict[str, float] | None = None, tags: dict | None = None):
+                 history_loader=None, shares: dict[str, float] | None = None, tags: dict | None = None,
+                 supply: pd.DataFrame | None = None):
         self.as_of = as_of
         self.api_key = api_key
         self.annual_year = annual_year
         self._load_history = history_loader
         self.shares = shares or {}
         self.tags = tags if tags is not None else {}
+        self.supply = supply  # 그날의 '수급 전체 분석' 표(수급 조건을 통과한 종목들) — 없으면 수급 이름은 비어 있음
         self.raw = valuation.copy()
         self.raw["종목코드"] = self.raw["종목코드"].astype(str).str.zfill(6)
         self.raw = self.raw.reset_index(drop=True)
@@ -256,6 +259,20 @@ class Context:
         out["해외법인"] = [c.startswith("9") and c not in tags for c in codes]
         out["중국기업"] = [tags.get(c, {}).get("중국기업", "") == "Y" for c in codes]
         out["사업태그"] = [tags[c].get("태그", "") if c in tags else "" for c in codes]
+        # 수급(그날 '수급 전체 분석' 표: 외국인·기관 순매수 > 0, 개인 순매도 조건을 통과한 종목)
+        out["수급후보"], out["스마트머니우위"], out["투입률"], out["수급가격점수"], out["수급순위"] = False, np.nan, np.nan, np.nan, np.nan
+        if self.supply is not None and len(self.supply):
+            sup = self.supply.copy()
+            sup["종목코드"] = sup["종목코드"].astype(str).str.zfill(6)
+            sup = sup.drop_duplicates("종목코드").set_index("종목코드")
+            score = pd.to_numeric(sup.get("수급가격점수"), errors="coerce")
+            member = out["종목코드"].isin(sup.index)
+            out["수급후보"] = member
+            out["스마트머니우위"] = out["종목코드"].map(pd.to_numeric(sup.get("스마트머니우위(원)"), errors="coerce") / 1e8)
+            out["투입률"] = out["종목코드"].map(pd.to_numeric(sup.get("투입률(%)"), errors="coerce"))
+            out["수급가격점수"] = out["종목코드"].map(score)
+            big = set(out.loc[out["시총"] >= 1000, "종목코드"])  # 동결 규칙의 수급 상위 N도 시총 하한(1,000억)을 넘는 종목들 사이에서 셈
+            out["수급순위"] = out["종목코드"].map(score[score.index.isin(big)].rank(ascending=False, method="first"))
         out["기술업종"] = out["업종2"].isin(TECH_CODES)
         out["정책업종"] = out["업종2"].isin(POLICY_CODES)
         return out
@@ -654,7 +671,8 @@ class _Empty(Context):
         self.raw = pd.DataFrame(columns=["종목코드"])
         cols = list(COLUMN_FIELDS) + ["업종2", "시총", "거래대금20", "장기통과", "금융업", "영업흑자OK", "오너어닝OK", "ROE통과", "저부채통과",
                                        "마진통과", "선택충족수", "주의", "현금감정사", "이익감정사", "저평가여유", "목표주가", "지배주주몫",
-                                       "해외법인", "중국기업", "사업태그", "기술업종", "정책업종"]
+                                       "해외법인", "중국기업", "사업태그", "기술업종", "정책업종", "수급후보", "스마트머니우위", "투입률", "수급가격점수", "수급순위"]
+        self.supply = None
         self.base = pd.DataFrame({c: pd.Series(dtype=object) for c in cols})
         self.by_code = self.base
 
@@ -828,7 +846,8 @@ def listed_shares() -> dict[str, float]:
     return {str(r.get("종목코드")).zfill(6): float(r.get("lstgStCnt") or 0) for r in rows if r.get("종목코드")}
 
 
-def make_context(valuation: pd.DataFrame, as_of: date | None = None, with_statements: bool = True) -> Context:
+def make_context(valuation: pd.DataFrame, as_of: date | None = None, with_statements: bool = True,
+                 supply: pd.DataFrame | None = None) -> Context:
     """가치평가 전체 표(그날의 종목별 재무 계산)로 그날의 계산 환경을 만든다."""
     from smartmoney import gui_excel as g
     from smartmoney import v4
@@ -841,7 +860,7 @@ def make_context(valuation: pd.DataFrame, as_of: date | None = None, with_statem
         when = datetime.combine(as_of, datetime.min.time()) if as_of else datetime.now()
         year, report = g.latest_report_default(when)
         annual_year = year if REPORT_CODES[report] == "11011" else year - 1
-    return Context(valuation, as_of, api_key, annual_year, history_loader(), listed_shares(), v4.load_tags())
+    return Context(valuation, as_of, api_key, annual_year, history_loader(), listed_shares(), v4.load_tags(), supply)
 
 
 # ───────────────────────── 편집 창용: 칸 ↔ 글 ─────────────────────────

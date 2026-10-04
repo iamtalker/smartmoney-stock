@@ -64,7 +64,11 @@ def picks_by_day(strategy: S.Strategy, days: list[str], progress=None, use_cache
         if day in finished:
             continue
         valuation = pd.read_excel(result_file(day), sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
-        ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date())
+        try:
+            supply = pd.read_excel(result_file(day), sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
+        except (ValueError, OSError):
+            supply = None
+        ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date(), supply=supply)
         result = S.run(strategy, ctx)
         result = result.head(strategy.최대) if len(result) else result
         if not len(result):
