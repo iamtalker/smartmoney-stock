@@ -1941,7 +1941,16 @@ class App:
 
     def validate(self) -> None:
         if self.strategy.get() == CUSTOM_STRATEGY:
-            messagebox.showinfo("검증", "커스텀 전략의 과거 성적 검증은 준비 중입니다. 지금은 v9만 검증할 수 있습니다.")
+            name = self.custom_name.get()
+            if not messagebox.askyesno(
+                "커스텀 전략 검증",
+                f"'{name}' 전략을 저장된 기준일별 결과(2020-04~2026-06, 약 75개 기준일)에 돌려 구간별 성적을 v9·시장과 비교합니다.\n"
+                "• 새로 내려받는 자료는 없고 가격 이력과 저장된 재무만 씁니다.\n"
+                "• 처음 한 번은 수십 분 걸릴 수 있고, 같은 내용으로 다시 하면 저장된 결과를 써서 빠릅니다.\n"
+                "• 2024-12~2026-03의 16개 기준일은 옛 형식 파일이라 빠집니다(v9 검증 버튼으로 새로 만들면 포함됨).\n\n시작할까요?"):
+                return
+            self._busy(True)
+            threading.Thread(target=self._validate_custom, args=(name,), daemon=True).start()
             return
         try:
             days, reused = month_days(self.from_month.get().strip(), self.to_month.get().strip())
@@ -1968,6 +1977,28 @@ class App:
             return
         self._busy(True)
         threading.Thread(target=self._validate, args=(strategy, days, rules), daemon=True).start()
+
+    def _validate_custom(self, name: str) -> None:
+        from smartmoney import strategy as engine
+        from smartmoney import strategy_backtest as backtest
+
+        try:
+            strategy = engine.load(name)
+            table, picks, skipped = backtest.backtest(
+                strategy, progress=lambda i, n, day: self.events.put(("status", f"전략 검증 {i}/{n} — {day} 기준 추천 계산 중...")))
+            REPORT_DIR.mkdir(parents=True, exist_ok=True)
+            out = REPORT_DIR / f"전략검증_{name}_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+            with pd.ExcelWriter(out, engine="openpyxl") as writer:
+                table.to_excel(writer, sheet_name="구간별 성적", index=False)
+                picks.to_excel(writer, sheet_name="날짜별 추천", index=False)
+                pd.DataFrame({"전략 내용": engine.describe(strategy).splitlines()}).to_excel(writer, sheet_name="전략 내용", index=False)
+                pd.DataFrame({"옛 형식이라 뺀 기준일": skipped}).to_excel(writer, sheet_name="뺀 기준일", index=False)
+            ours = table[table["전략"] == strategy.이름]
+            lines = [f"{r.구간}: 누적 {r.누적}% · 낙폭 {r.낙폭}%"
+                     for r in ours.rename(columns={"누적%": "누적", "최대 낙폭%": "낙폭"}).itertuples()]
+            self.events.put(("file_done", "전략 검증 완료", f"{name}\n" + "\n".join(lines) + "\n(v9·시장과의 비교는 파일에)", out))
+        except Exception as exc:
+            self.events.put(("fail", "전략 검증 오류", f"{type(exc).__name__}: {exc}"))
 
     def _validate(self, strategy: str, days: list, rules: RuleParams) -> None:
         try:

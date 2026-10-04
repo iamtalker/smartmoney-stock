@@ -778,26 +778,44 @@ def write_catalog(folder: Path = STRATEGY_DIR) -> Path:
 
 
 # ───────────────────────── 자료 연결(가격 이력·주식 수·재무) ─────────────────────────
+_RAW_HISTORY: dict[str, tuple | None] = {}
+
+
 def history_loader():
-    """종목코드, 기준일 → History. 기준일 이후 액면분할·병합이 있으면 None(앱의 과거 시총 계산과 같은 이유)."""
+    """종목코드, 기준일 → History. 기준일 이후 액면분할·병합이 있으면 None(앱의 과거 시총 계산과 같은 이유).
+    내려받은 이력은 프로세스 안에서 한 번만 풀어 두고 기준일마다 잘라 씀(여러 기준일을 이어 돌릴 때 빠르게)."""
     from smartmoney.analysis import price
 
+    def raw(code: str):
+        if code not in _RAW_HISTORY:
+            data = price._get_json(f"{price.BASE_URL}/s/{code}_history.json")
+            columns, rows = data.get("columns", []), data.get("rows", [])
+            if not rows or "date" not in columns or "close" not in columns:
+                _RAW_HISTORY[code] = None
+            else:
+                di, ci = columns.index("date"), columns.index("close")
+                vi = columns.index("volume") if "volume" in columns else None
+                rows = sorted(rows, key=lambda r: price._parse_day(r[di]))
+                days = np.array([price._parse_day(r[di]).toordinal() for r in rows])
+                close = np.array([float(r[ci]) for r in rows])
+                volume = np.array([float(r[vi] or 0) if vi is not None else 0.0 for r in rows])
+                _RAW_HISTORY[code] = (days, close, volume, [d.toordinal() for d in price.break_days(data)])
+        return _RAW_HISTORY[code]
+
     def load_one(code: str, as_of: date | None):
-        data = price._get_json(f"{price.BASE_URL}/s/{code}_history.json")
-        columns, rows = data.get("columns", []), data.get("rows", [])
-        if not rows or "date" not in columns or "close" not in columns:
+        item = raw(code)
+        if item is None:
             return None
-        di, ci = columns.index("date"), columns.index("close")
-        vi = columns.index("volume") if "volume" in columns else None
-        rows = sorted(rows, key=lambda r: price._parse_day(r[di]))
+        days, close, volume, breaks = item
         if as_of is not None:
-            if any(day > as_of for day in price.break_days(data)):
+            limit = as_of.toordinal()
+            if any(b > limit for b in breaks):
                 return None
-            rows = [r for r in rows if price._parse_day(r[di]) <= as_of]
-        if not rows:
+            end = int(np.searchsorted(days, limit, side="right"))
+            days, close, volume = days[:end], close[:end], volume[:end]
+        if not len(days):
             return None
-        return History([str(r[di]) for r in rows], [float(r[ci]) for r in rows],
-                       [float(r[vi] or 0) if vi is not None else 0.0 for r in rows])
+        return History(days, close, volume)
     return load_one
 
 
