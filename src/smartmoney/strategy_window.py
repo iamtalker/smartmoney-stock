@@ -99,27 +99,30 @@ class StrategyManager:
         self.explain = tk.StringVar()
         ttk.Label(pick, textvariable=self.explain, wraplength=350, foreground="gray", justify="left").pack(anchor="w", pady=(6, 0))
 
-        setting = ttk.LabelFrame(tab, text="② 검색조건 설정 — 연결(and/or)은 더블클릭으로 바꿉니다", padding=8)
+        setting = ttk.LabelFrame(tab, text="② 검색조건 설정", padding=8)
         setting.pack(side="left", fill="both", expand=True, padx=(10, 0))
-        columns = ("link", "open", "not", "sym", "text", "close")
-        self.tree = ttk.Treeview(setting, columns=columns, show="headings", height=12, selectmode="extended")
-        for column, title, width, anchor in (("link", "연결", 50, "center"), ("open", "(", 40, "e"), ("not", "NOT", 45, "center"),
-                                              ("sym", "기호", 45, "center"), ("text", "조건", 500, "w"), ("close", ")", 50, "w")):
-            self.tree.heading(column, text=title)
-            self.tree.column(column, width=width, anchor=anchor, stretch=False)
+        self.tree = ttk.Treeview(setting, columns=("sym", "text"), show="headings", height=11, selectmode="extended")
+        self.tree.heading("sym", text="기호")
+        self.tree.heading("text", text="조건")
+        self.tree.column("sym", width=60, anchor="center", stretch=False)
+        self.tree.column("text", width=560, anchor="w", stretch=True)
         self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<Double-1>", self._on_double)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._row_chosen())
         row = ttk.Frame(setting)
         row.pack(fill="x", pady=(6, 0))
-        for text, command in (("NOT", self.toggle_not), ("( ) 묶기", lambda: self.group("(")), ("{ } 묶기", lambda: self.group("{")),
-                              ("X 괄호·NOT 해제", self.clear), ("조건 삭제", self.remove), ("연결 바꾸기", self.toggle_link)):
+        for text, command in (("조건 삭제", self.remove), ("( ) 로 묶기", lambda: self.group("(")), ("{ } 로 묶기", lambda: self.group("{"))):
             ttk.Button(row, text=text, command=command).pack(side="left", padx=2)
-        ttk.Label(setting, text="NOT은 선택한 조건을 뒤집습니다. 묶을 조건들을 위에서 아래로 연속해서 고른 뒤 ( ) 또는 { } 묶기를 누르세요(중첩 가능).",
-                  foreground="gray", wraplength=620, justify="left").pack(anchor="w", pady=(6, 0))
-        self.search_var = tk.StringVar()
-        ttk.Label(setting, text="검색식", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(8, 0))
-        ttk.Label(setting, textvariable=self.search_var, wraplength=620, font=("Consolas", 11), justify="left").pack(anchor="w")
+        ttk.Label(row, text="묶을 조건들을 위에서 아래로 이어서 고른 뒤 누르세요(중첩 가능)", foreground="gray").pack(side="left", padx=8)
+        ttk.Label(setting, text="검색식 — 눌러서 바꾸세요", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(10, 0))
+        self.search_text = tk.Text(setting, height=3, wrap="word", font=("Consolas", 14), state="disabled", cursor="arrow", background="#fbfbfb", relief="solid", borderwidth=1)
+        self.search_text.pack(fill="x", pady=(2, 0))
+        for name, options in (("op", {"foreground": "#0b5cad", "underline": True}), ("sym", {"foreground": "#222222", "font": ("Consolas", 14, "bold")}),
+                              ("not", {"foreground": "#c0392b", "underline": True}), ("br", {"foreground": "#7a7a7a", "font": ("Consolas", 14, "bold")}),
+                              ("err", {"foreground": "#c0392b"})):
+            self.search_text.tag_configure(name, **options)
+        ttk.Label(setting, text="• and / or 를 누르면 서로 바뀝니다.   • 조건 기호(A, B…)를 누르면 not 이 붙었다 빠집니다(빨간 not을 눌러도 빠짐).\n"
+                                "• 괄호를 누르면 그 괄호와 짝이 함께 사라집니다. 괄호를 새로 만들려면 위에서 조건을 골라 [로 묶기].",
+                  foreground="gray", wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
         self._fill_kinds()
 
     # ── 탭 2: 순서·뒤로·매도 ──
@@ -269,16 +272,53 @@ class StrategyManager:
         selected = self._selected_rows()
         self.tree.delete(*self.tree.get_children())
         for i, c in enumerate(self.conditions):
-            self.tree.insert("", "end", iid=str(i), values=(
-                "" if i == 0 else c.get("연결", "and").upper(), C._marks(c.get("열기")), "NOT" if c.get("부정") else "", c["기호"],
-                C.describe(c["종류"], c.get("값", {})), C._marks(c.get("닫기"))))
+            self.tree.insert("", "end", iid=str(i), values=(c["기호"], C.describe(c["종류"], c.get("값", {}))))
         for i in selected:
             if i < len(self.conditions):
                 self.tree.selection_add(str(i))
+        self._render_search()
+
+    def _render_search(self) -> None:
+        """검색식을 눌러 바꿀 수 있는 글로(영웅문 하단 검색식)."""
+        text = self.search_text
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        for n, tag in enumerate(text.tag_names()):
+            if tag.startswith("tok"):
+                text.tag_delete(tag)
         try:
-            self.search_var.set(C.build_search(self.conditions, display=True))
+            C.build_search(self.conditions)
         except ValueError as exc:
-            self.search_var.set(f"(검색식 오류: {exc})")
+            text.insert("end", f"검색식 오류: {exc}", "err")
+            text.configure(state="disabled")
+            return
+        if not self.conditions:
+            text.insert("end", "조건을 추가하면 여기에 검색식이 나타납니다.")
+        for n, tok in enumerate(C.tokens(self.conditions)):
+            kind, name = tok["kind"], f"tok{n}"
+            style = {"op": "op", "sym": "sym", "not": "not"}.get(kind, "br")
+            if n:
+                text.insert("end", "" if kind == "close" or (kind == "sym" and self._after_open(n)) else " ")
+            text.insert("end", tok["text"], (style, name))
+            if kind in ("op", "not", "open", "close", "sym"):
+                text.tag_bind(name, "<Button-1>", lambda _e, t=tok: self._token_clicked(t))
+                text.tag_bind(name, "<Enter>", lambda _e: text.configure(cursor="hand2"))
+                text.tag_bind(name, "<Leave>", lambda _e: text.configure(cursor="arrow"))
+        text.configure(state="disabled")
+
+    def _after_open(self, n: int) -> bool:
+        toks = C.tokens(self.conditions)
+        return n > 0 and toks[n - 1]["kind"] == "open"
+
+    def _token_clicked(self, tok: dict) -> None:
+        kind = tok["kind"]
+        if kind == "op":
+            C.toggle_op(self.conditions, tok["row"])
+        elif kind in ("sym", "not"):
+            C.toggle_not(self.conditions, tok["row"])
+        elif kind in ("open", "close"):
+            C.remove_pair(self.conditions, tok)
+        self.window.after_idle(self._refresh_tree)
 
     def _selected_rows(self) -> list[int]:
         return sorted(int(i) for i in self.tree.selection())
@@ -294,23 +334,6 @@ class StrategyManager:
             self._editing = None
             self.apply_button.configure(state="disabled")
 
-    def _on_double(self, event) -> None:
-        row = self.tree.identify_row(event.y)
-        if row and self.tree.identify_column(event.x) == "#1":
-            self.tree.selection_set(row)
-            self.toggle_link()
-
-    def toggle_link(self) -> None:
-        for i in self._selected_rows():
-            if i > 0:
-                self.conditions[i]["연결"] = "or" if self.conditions[i].get("연결", "and") == "and" else "and"
-        self._refresh_tree()
-
-    def toggle_not(self) -> None:
-        for i in self._selected_rows():
-            self.conditions[i]["부정"] = not self.conditions[i].get("부정")
-        self._refresh_tree()
-
     def group(self, kind: str) -> None:
         rows = self._selected_rows()
         if not rows:
@@ -322,12 +345,6 @@ class StrategyManager:
         except ValueError as exc:
             return messagebox.showerror("묶기", str(exc), parent=self.window)
         self._refresh_tree()
-
-    def clear(self) -> None:
-        rows = self._selected_rows()
-        if rows:
-            C.clear_rows(self.conditions, rows[0], rows[-1])
-            self._refresh_tree()
 
     def remove(self) -> None:
         rows = self._selected_rows()
@@ -597,8 +614,8 @@ class StrategyManager:
         text.pack(fill="both", expand=True)
         text.insert("1.0", "사용법 (영웅문 조건검색과 같은 방식)\n"
                            "1. 왼쪽 ① 에서 분류를 고르고 조건을 눌러 값을 정한 뒤 [추가 →]. 조건에 A, B, C… 기호가 붙습니다.\n"
-                           "2. ② 검색조건 설정에서 조건 사이의 연결(AND/OR)은 더블클릭으로 바꿉니다. 기본은 모두 AND입니다.\n"
-                           "3. NOT: 조건을 고르고 [NOT]. 괄호: 이어진 조건들을 고르고 [( ) 묶기] 또는 [{ } 묶기](중첩 가능). [X 괄호·NOT 해제]로 지움.\n"
+                           "2. 추가한 조건들은 기본으로 모두 and로 연결됩니다.\n"
+                           "3. 아래 '검색식'에서 and/or를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 not이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
                            "4. '순서·매도' 탭에서 추천 순서, 뒤로 보내기, 최대 개수, 매도선을 고릅니다.\n"
                            "5. [검색(시험 실행)]으로 최근 추천 자료에 돌려 보고(결과표의 열 제목을 누르면 정렬), [내 조건식 저장].\n"
                            "6. [이 전략 쓰기]를 누르면 메인 창의 '커스텀'이 이 전략이 됩니다.\n\n"

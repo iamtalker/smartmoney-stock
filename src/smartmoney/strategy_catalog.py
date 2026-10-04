@@ -187,6 +187,50 @@ def next_symbol(conditions: list) -> str:
     raise ValueError("조건은 최대 26개(A~Z)까지 쓸 수 있습니다.")
 
 
+def tokens(conditions: list) -> list[dict]:
+    """검색식을 눌러 바꿀 수 있는 조각들로(영웅문 하단 검색식처럼). 종류: op(and/or) · open · close · not · sym(조건 기호).
+    괄호 조각에는 짝(partner)이 들어 있다(짝이 없으면 없음)."""
+    out, stack = [], []
+    for i, c in enumerate(conditions):
+        if i > 0:
+            out.append({"kind": "op", "text": c.get("연결", "and"), "row": i})
+        for k, ch in enumerate(_marks(c.get("열기"))):
+            tok = {"kind": "open", "text": ch, "row": i, "idx": k}
+            out.append(tok)
+            stack.append(tok)
+        if c.get("부정"):
+            out.append({"kind": "not", "text": "not", "row": i})
+        out.append({"kind": "sym", "text": c["기호"], "row": i})
+        for k, ch in enumerate(_marks(c.get("닫기"))):
+            tok = {"kind": "close", "text": ch, "row": i, "idx": k}
+            if stack:
+                partner = stack.pop()
+                tok["partner"], partner["partner"] = partner, tok
+            out.append(tok)
+    return out
+
+
+def toggle_op(conditions: list, row: int) -> None:
+    conditions[row]["연결"] = "or" if conditions[row].get("연결", "and") == "and" else "and"
+
+
+def toggle_not(conditions: list, row: int) -> None:
+    conditions[row]["부정"] = not conditions[row].get("부정")
+
+
+def remove_pair(conditions: list, token: dict) -> None:
+    """눌린 괄호와 그 짝을 함께 지운다. 짝이 없으면 모든 괄호를 지워 식이 맞게 둔다."""
+    partner = token.get("partner")
+    if partner is None:
+        for c in conditions:
+            c["열기"] = c["닫기"] = ""
+        return
+    for t in sorted((token, partner), key=lambda x: -x["idx"]):
+        key = "열기" if t["kind"] == "open" else "닫기"
+        text = _marks(conditions[t["row"]].get(key))
+        conditions[t["row"]][key] = text[:t["idx"]] + text[t["idx"] + 1:]
+
+
 def group_rows(conditions: list, first: int, last: int, kind: str = "(") -> None:
     """first~last번째 행(포함)을 괄호로 묶는다. kind는 '(' 또는 '{'. 이미 있는 괄호가 있으면 그 바깥을 감싼다(짝이 안 맞게 걸치면 ValueError)."""
     closing = ")" if kind == "(" else "}"
