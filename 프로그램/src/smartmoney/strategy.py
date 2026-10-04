@@ -610,12 +610,15 @@ class Strategy:
     최대: int = 10
     매도: list = field(default_factory=list)
     메모: str = ""
+    청산: dict = field(default_factory=dict)   # 시간·손실로 파는 규칙 {보유일, 손절, 추적손절} — strategy_exit.py
     조건: list = field(default_factory=list)   # 조건 선택 화면용(영웅문 조건검색 방식) — 있으면 정의·거르기는 여기서 만들어짐
     화면: dict = field(default_factory=dict)   # 순서·뒤로·매도의 선택지(화면에서 고른 것)
 
     def to_dict(self) -> dict:
         data = {"이름": self.이름, "설명": self.설명, "정의": self.정의, "거르기": self.거르기, "뒤로": self.뒤로,
                 "순서": self.순서, "최대": self.최대, "매도": self.매도, "메모": self.메모}
+        if self.청산:
+            data["청산"] = self.청산
         if self.조건:
             data["조건"] = self.조건
         if self.화면:
@@ -624,7 +627,7 @@ class Strategy:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Strategy":
-        known = {k: data[k] for k in ("이름", "설명", "정의", "거르기", "뒤로", "순서", "최대", "매도", "메모", "조건", "화면") if k in data}
+        known = {k: data[k] for k in ("이름", "설명", "정의", "거르기", "뒤로", "순서", "최대", "매도", "메모", "청산", "조건", "화면") if k in data}
         if "이름" not in known:
             raise StrategyError("전략에 이름이 없습니다.")
         return cls(**known)
@@ -834,6 +837,8 @@ def describe(strategy: Strategy) -> str:
     for i, o in enumerate(strategy.순서, 1):
         lines.append(f"- 순서 {i}: {o.get('값')} ({o.get('방향', '낮은순')})")
     lines.append(f"- 최대 {strategy.최대}개")
+    if strategy.청산:
+        lines.append("- 청산: " + ", ".join(f"{k} {v}{'일' if k == '보유일' else '%'}" for k, v in strategy.청산.items()))
     for i, m in enumerate(strategy.매도, 1):
         lines.append(f"- 매도{i} {m.get('이름', '')}: {m.get('가격')} (비중 {m.get('비중', '')}%)")
     if strategy.메모:
@@ -988,6 +993,7 @@ def finish(strategy: Strategy) -> Strategy:
     if strategy.화면:
         compiled = catalog.compile_screen(strategy.화면)
         strategy.순서, strategy.뒤로, strategy.매도 = compiled["순서"], compiled["뒤로"], compiled["매도"]
+        strategy.청산 = compiled.get("청산", {})
     return strategy
 
 # ───────────────────────── 활성화(액티브)된 전략: 메인 창 드롭다운(2026-10-04) ─────────────────────────

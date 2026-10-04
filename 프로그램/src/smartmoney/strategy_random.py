@@ -18,17 +18,18 @@ import smartmoney.bear_score as bs
 from smartmoney import strategy as S
 from smartmoney.bear_score import result_file
 from smartmoney.final_test import PERIODS
+from smartmoney.strategy_exit import sale_index
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "output" / "전략검증" / "무작위"
 KEEP = 1 - bs.HALF_COST / 100
 TRIALS = 2000
 SEED = 20261004
-VERSION = "r1"
+VERSION = "r2"  # r2: 청산 규칙(보유일·손절·추적손절) 포함
 
 
 def _sell_signature(strategy: S.Strategy) -> str:
-    raw = VERSION + json.dumps(strategy.매도, ensure_ascii=False, sort_keys=True) + json.dumps(strategy.정의, ensure_ascii=False, sort_keys=True)
+    raw = VERSION + json.dumps(strategy.매도, ensure_ascii=False, sort_keys=True) + json.dumps(strategy.정의, ensure_ascii=False, sort_keys=True) + json.dumps(strategy.청산, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -54,7 +55,7 @@ class Prices:
         return self.cache[code]
 
 
-def pick_return(prices: Prices, code: str, day: str, base: float, lines: list[tuple[float, float]]) -> float:
+def pick_return(prices: Prices, code: str, day: str, base: float, lines: list[tuple[float, float]], rules: dict | None = None) -> float:
     """한 종목을 그날 종가(base)에 사서 매도선(비중, 가격)들에 닿는 날 팔고 못 닿으면 끝까지 보유했을 때의 수익(비용 0.25%×2 반영). 가격 자료가 없으면 NaN."""
     item = prices.get(code)
     if item is None or not base or base != base or base <= 0:
@@ -68,15 +69,12 @@ def pick_return(prices: Prices, code: str, day: str, base: float, lines: list[tu
         return float("nan")
     segment = values[i:]
     final_held = segment[-1] / base * KEEP
-    if not lines:
+    if not lines and not rules:
         return final_held - 1
     total = 0.0
-    for weight, line in lines:
-        if line != line:
-            held = final_held
-        else:
-            hit = np.nonzero(segment >= line)[0]
-            held = segment[hit[0]] / base * KEEP * KEEP if len(hit) else final_held
+    for weight, line in (lines or [(1.0, float("nan"))]):
+        idx = sale_index(segment, base, line, rules)
+        held = segment[idx] / base * KEEP * KEEP if idx is not None else final_held
         total += weight * held
     return total - 1
 
@@ -117,7 +115,7 @@ def universe_outcomes(strategy: S.Strategy, days: list[str], prices: Prices, pro
         lines = _lines_for(strategy, ctx, frame) if strategy.매도 else []
         values = []
         for row_number, (code, price) in enumerate(zip(frame["종목코드"], frame["현재가"])):
-            values.append(pick_return(prices, code, day, float(price), [(w, float(s.iloc[row_number])) for w, s in lines]))
+            values.append(pick_return(prices, code, day, float(price), [(w, float(s.iloc[row_number])) for w, s in lines], strategy.청산 or None))
         arr = np.array(values, dtype=float)
         out[day] = arr[~np.isnan(arr)]
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -131,7 +129,7 @@ def strategy_returns(strategy: S.Strategy, picks: pd.DataFrame, prices: Prices) 
     rows = []
     for r in picks.itertuples():
         lines = [(float(m.get("비중", 0)) / total, float(getattr(r, f"매도{i}"))) for i, m in enumerate(strategy.매도, 1)]
-        rows.append({"기준일": r.기준일, "수익": pick_return(prices, r.종목코드, r.기준일, float(r[5]), lines)})  # r[5] = 기준가(원)
+        rows.append({"기준일": r.기준일, "수익": pick_return(prices, r.종목코드, r.기준일, float(r[5]), lines, strategy.청산 or None)})  # r[5] = 기준가(원)
     return pd.DataFrame(rows).dropna()
 
 
@@ -155,7 +153,7 @@ def random_check(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], pro
     prices = Prices()
     universe = universe_outcomes(strategy, days, prices, progress)
     hold_strategy = S.Strategy(이름="보유", 매도=[], 정의={})
-    hold = universe if not strategy.매도 else universe_outcomes(hold_strategy, days, prices, progress)
+    hold = universe if (not strategy.매도 and not strategy.청산) else universe_outcomes(hold_strategy, days, prices, progress)
     mine = strategy_returns(strategy, picks, prices) if len(picks) else pd.DataFrame(columns=["기준일", "수익"])
     rng = np.random.default_rng(SEED)
     rows = []

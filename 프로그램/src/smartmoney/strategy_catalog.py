@@ -327,11 +327,18 @@ def sell_lines(kind: str, values: dict | None = None) -> list:
             {"이름": f"+{_number(m)}%", "가격": f"현재가 * {_number(1 + m / 100)}", "비중": 50}]
 
 
+def _clean_exit(rules) -> dict:
+    from smartmoney.strategy_exit import clean
+
+    return clean(rules)
+
+
 def compile_screen(screen: dict) -> dict:
     """화면 선택(순서 목록·뒤로·매도 종류) → 엔진 칸들."""
     orders = [{"값": ORDER_PRESETS[name][0], "방향": ORDER_PRESETS[name][1]} for name in screen.get("순서", []) if name in ORDER_PRESETS]
     return {"순서": orders, "뒤로": BEHIND_PRESETS.get(screen.get("뒤로", ""), ""),
-            "매도": sell_lines(screen.get("매도", SELL_KINDS[1]), screen.get("매도값", {}))}
+            "매도": sell_lines(screen.get("매도", SELL_KINDS[1]), screen.get("매도값", {})),
+            "청산": _clean_exit(screen.get("청산"))}
 
 
 # ───────────────────────── 검색식 직접 입력(타이핑) ─────────────────────────

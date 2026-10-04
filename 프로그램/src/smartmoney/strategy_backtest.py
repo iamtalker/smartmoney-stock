@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "output" / "전략검증" / "캐시"
 
 
-ENGINE_VERSION = "e2"  # 엔진 계산 방식(함수 의미 등)이 바뀌면 올려서 저장된 추천·성적을 버림(e2: 큰값·작은값이 없는 값을 무시)
+ENGINE_VERSION = "e3"  # 엔진 계산 방식(함수 의미 등)이 바뀌면 올려서 저장된 추천·성적을 버림(e2: 큰값·작은값이 없는 값을 무시, e3: 청산 규칙 추가)
 
 
 def _signature(strategy: S.Strategy) -> str:
@@ -116,7 +116,7 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
             continue
         lines = [(w / total, {(r.기준일, r.종목코드): getattr(r, f"매도{i}") for r in frame.itertuples() if pd.notna(getattr(r, f"매도{i}"))})
                  for i, w in enumerate(weights, 1)] if strategy.매도 else None
-        result = portfolio(frame.reset_index(drop=True), indexes, cache, LINE_SELL, None, None, None, lines)
+        result = portfolio(frame.reset_index(drop=True), indexes, cache, LINE_SELL, None, None, None, lines, strategy.청산 or None)
         p, m = result["포트폴리오"], result["시장"]
         rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": p["누적 수익%(지금까지)"],
                      "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일당 종목": round(len(frame) / max(len(part_days), 1), 1),

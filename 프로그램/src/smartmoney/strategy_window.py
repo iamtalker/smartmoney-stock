@@ -194,6 +194,19 @@ class StrategyManager:
         self.sell_frame.pack(anchor="w", pady=(6, 0))
         self.sell_vars: dict[str, tk.StringVar] = {}
         ttk.Label(tab, text="매도선은 '파는 가격'입니다. 사는 선(목표주가)은 두 감정사 중 낮은 쪽 가격으로 자동 계산됩니다.", foreground="gray").pack(anchor="w", pady=(10, 0))
+        exits = ttk.LabelFrame(tab, text="청산 규칙 (선택 — 가격선과 같이 쓰면 가장 먼저 걸리는 것으로 판다, 종가 기준)", padding=8)
+        exits.pack(fill="x", pady=(14, 0))
+        self.exit_vars: dict[str, tuple[tk.BooleanVar, tk.StringVar]] = {}
+        for key, text, unit, default in (("보유일", "산 뒤", "거래일이 지나면 판다(N일 보유)", "20"), ("손절", "산 값보다", "% 내려가면 판다(손절)", "8"),
+                                         ("추적손절", "산 뒤 최고 종가보다", "% 내려가면 판다(추적 손절)", "10")):
+            row = ttk.Frame(exits)
+            row.pack(anchor="w", pady=1)
+            on, value = tk.BooleanVar(value=False), tk.StringVar(value=default)
+            ttk.Checkbutton(row, text=text, variable=on, width=20).pack(side="left")
+            ttk.Entry(row, textvariable=value, width=6).pack(side="left", padx=4)
+            ttk.Label(row, text=unit).pack(side="left")
+            self.exit_vars[key] = (on, value)
+        ttk.Label(exits, text="차트(기술적 분석) 전략은 보통 이런 시간·손실 규칙으로 거래합니다. 매도선이 '팔지 않는다'여도 청산 규칙만으로 팔 수 있습니다.", foreground="gray").pack(anchor="w", pady=(4, 0))
         self.screen_order: list[str] = []
 
     # ── 탭 3: 설명·메모·식 직접 쓰기 ──
@@ -538,6 +551,11 @@ class StrategyManager:
         self.behind.set(screen.get("뒤로") or "(없음)")
         self.sell_kind.set(screen.get("매도") or C.SELL_KINDS[1])
         self._sell_params(screen.get("매도값"))
+        for key, (on, value) in self.exit_vars.items():
+            saved = (screen.get("청산") or {}).get(key)
+            on.set(bool(saved))
+            if saved:
+                value.set(str(saved))
         self.max_var.set(str(strategy.최대))
         self._refresh_tree()
         values = {"설명": strategy.설명, "메모": strategy.메모, "정의": S.defs_to_text(strategy.정의), "거르기": strategy.거르기, "뒤로": strategy.뒤로,
@@ -556,7 +574,14 @@ class StrategyManager:
     def _read_screen(self) -> dict:
         behind = self.behind.get()
         values = {key: float(var.get()) for key, var in self.sell_vars.items() if var.get().strip()}
-        return {"순서": list(self.screen_order), "뒤로": "" if behind in ("", "(없음)") else behind, "매도": self.sell_kind.get(), "매도값": values}
+        exits = {}
+        for key, (on, value) in self.exit_vars.items():
+            if on.get():
+                try:
+                    exits[key] = float(value.get())
+                except ValueError:
+                    raise ValueError(f"청산 규칙 '{key}' 칸에는 숫자를 넣어 주세요.") from None
+        return {"순서": list(self.screen_order), "뒤로": "" if behind in ("", "(없음)") else behind, "매도": self.sell_kind.get(), "매도값": values, "청산": exits}
 
     def read(self) -> S.Strategy:
         if not self.current:
@@ -571,7 +596,8 @@ class StrategyManager:
         base = dict(이름=self.current, 설명=text["설명"], 메모=text["메모"], 최대=count)
         if self.text_mode:
             return S.Strategy(**base, 정의=S.defs_from_text(text["정의"]), 거르기=text["거르기"] or "참", 뒤로=text["뒤로"],
-                              순서=S.order_from_text(text["순서"]), 매도=S.sells_from_text(text["매도"]))
+                              순서=S.order_from_text(text["순서"]), 매도=S.sells_from_text(text["매도"]),
+                              청산=C._clean_exit(self._read_screen().get("청산")))
         try:
             C.build_search(self.conditions)
             strategy = S.Strategy(**base, 조건=copy.deepcopy(self.conditions), 화면=self._read_screen())

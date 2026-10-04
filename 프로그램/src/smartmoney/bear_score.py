@@ -205,6 +205,20 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
     return held  # 끝까지 보유
 
 
+def held_with_exit(path: pd.Series, line: float | None, base: float, rules: dict) -> pd.Series:
+    """한 매도 몫의 가치(기준가=1, 비용 0.25%×2): 매도선·보유일·손절·추적손절 중 가장 먼저 걸리는 날 팔고 그 값으로 고정(현금 0%)."""
+    from smartmoney.strategy_exit import sale_index
+
+    keep = 1 - HALF_COST / 100
+    ratio = (line / base) if line and line == line else None
+    idx = sale_index(path.values, 1.0, ratio, rules)
+    held = path * keep
+    if idx is not None:
+        held = held.copy()
+        held.iloc[idx:] = path.iloc[idx] * keep * keep
+    return held
+
+
 def fixed_exit(code: str, start: str, fixed_by_day: dict[str, set[str]]) -> pd.Timestamp | None:
     """산 뒤 처음으로 '고정 통과 전체' 명단에서 빠진 기준일(명단이 있는 기준일만 봄 — 근사)."""
     for day in sorted(fixed_by_day):
@@ -217,7 +231,7 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
               method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None,
               growth_by_pick: dict[tuple[str, str], float] | None = None,
               second_line_by_pick: dict[tuple[str, str], float] | None = None,
-              weighted_lines: list[tuple[float, dict]] | None = None) -> dict:
+              weighted_lines: list[tuple[float, dict]] | None = None, exit_rules: dict | None = None) -> dict:
     """매달 같은 금액(1)을 그달 추천에 나눠 사고, 목표주가 도달 종가에 팔아 현금(0%)으로 둠.
     시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복.
     second_line_by_pick을 주면(2026-10-03) 종목마다 절반은 growth_by_pick 선에서, 나머지 절반은 이 선에서 파는 것으로 셈.
@@ -252,7 +266,9 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             target = row.target / row.base if pd.notna(row.target) else None
             out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
             growth = (growth_by_pick or {}).get((day, row.종목코드))
-            if weighted_lines:
+            if exit_rules:  # 청산 규칙(보유일·손절·추적손절, 전략 엔진 2026-10-04) — 매도선이 있으면 선에 닿는 날도 후보
+                held = sum(w * held_with_exit(path, ln.get((day, row.종목코드)), row.base, exit_rules) for w, ln in (weighted_lines or [(1.0, {})]))
+            elif weighted_lines:
                 held = sum(w * sell_path(method, path, target, out, (ln.get((day, row.종목코드)) / row.base) if ln.get((day, row.종목코드)) else None)
                            for w, ln in weighted_lines)
             else:
