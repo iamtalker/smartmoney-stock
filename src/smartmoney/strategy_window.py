@@ -121,12 +121,21 @@ class StrategyManager:
         ttk.Checkbutton(head, text="and·or 를 & | 기호로 보기 (not은 항상 !)", variable=self.symbols, command=self._notation_changed).pack(side="left", padx=14)
         self.search_text = tk.Text(setting, height=3, wrap="word", font=("Consolas", 14), state="disabled", cursor="arrow", background="#fbfbfb", relief="solid", borderwidth=1)
         self.search_text.pack(fill="x", pady=(2, 0))
+        typed = ttk.Frame(setting)
+        typed.pack(fill="x", pady=(6, 0))
+        ttk.Label(typed, text="직접 입력").pack(side="left")
+        self.typed_var = tk.StringVar()
+        entry = ttk.Entry(typed, textvariable=self.typed_var, font=("Consolas", 12))
+        entry.pack(side="left", fill="x", expand=True, padx=6)
+        entry.bind("<Return>", lambda _e: self.apply_typed())
+        ttk.Button(typed, text="적용", command=self.apply_typed, width=7).pack(side="left")
         for name, options in (("op", {"foreground": "#0b5cad", "underline": True}), ("sym", {"foreground": "#222222", "font": ("Consolas", 14, "bold")}),
                               ("not", {"foreground": "#c0392b", "underline": True}), ("br", {"foreground": "#7a7a7a", "font": ("Consolas", 14, "bold")}),
                               ("err", {"foreground": "#c0392b"})):
             self.search_text.tag_configure(name, **options)
         ttk.Label(setting, text="• and / or (기호로 보면 & / |)를 누르면 서로 바뀝니다.   • 조건 기호(A, B…)를 누르면 !(not)이 붙었다 빠집니다(빨간 !를 눌러도 빠짐).\n"
-                                "• 괄호를 누르면 그 괄호와 짝이 함께 사라집니다. 괄호를 새로 만들려면 위에서 조건을 골라 [로 묶기].",
+                                "• 괄호를 누르면 그 괄호와 짝이 함께 사라집니다. 괄호를 새로 만들려면 위에서 조건을 골라 [로 묶기].\n"
+                                "• '직접 입력'에 검색식을 쳐도 됩니다: A & !B | (C & D) 또는 A and not B ... → Enter(또는 [적용]).",
                   foreground="gray", wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
         self._fill_kinds()
 
@@ -283,9 +292,29 @@ class StrategyManager:
                 self.tree.selection_add(str(i))
         self._render_search()
 
+    def apply_typed(self) -> None:
+        """'직접 입력'에 친 검색식(A & !B | (C & D) 처럼)을 조건 목록에 반영한다."""
+        if self.text_mode:
+            return messagebox.showinfo("검색식", "식 직접 쓰기 모드입니다. 조건 선택을 쓰려면 '설명·식 직접 쓰기' 탭의 체크를 끄세요.", parent=self.window)
+        try:
+            new, dropped = C.parse_search(self.typed_var.get(), self.conditions)
+        except ValueError as exc:
+            self.note.set("검색식을 고치세요")
+            return messagebox.showerror("검색식", str(exc), parent=self.window)
+        if dropped and not messagebox.askyesno(
+                "검색식", f"식에 쓰지 않은 조건 {', '.join(dropped)}은(는) 목록에서 삭제됩니다. 계속할까요?", parent=self.window):
+            return
+        self.conditions = new
+        self._refresh_tree()
+        self.note.set("검색식을 반영했습니다.")
+
     def _render_search(self) -> None:
         """검색식을 눌러 바꿀 수 있는 글로(영웅문 하단 검색식)."""
         text = self.search_text
+        try:
+            self.typed_var.set(C.build_search(self.conditions, display=True, symbols=self.symbols.get()))
+        except ValueError:
+            pass
         text.configure(state="normal")
         text.delete("1.0", "end")
         for n, tag in enumerate(text.tag_names()):

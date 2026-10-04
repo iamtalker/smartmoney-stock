@@ -329,3 +329,136 @@ def compile_screen(screen: dict) -> dict:
     orders = [{"값": ORDER_PRESETS[name][0], "방향": ORDER_PRESETS[name][1]} for name in screen.get("순서", []) if name in ORDER_PRESETS]
     return {"순서": orders, "뒤로": BEHIND_PRESETS.get(screen.get("뒤로", ""), ""),
             "매도": sell_lines(screen.get("매도", SELL_KINDS[1]), screen.get("매도값", {}))}
+
+
+# ───────────────────────── 검색식 직접 입력(타이핑) ─────────────────────────
+_TOKEN = re.compile(r"\s*(&&|\|\||\band\b|\bor\b|\bnot\b|[&|!(){}]|[A-Za-z]\b|\S)", re.IGNORECASE)
+
+
+def _tokenize(text: str) -> list[str]:
+    out, pos = [], 0
+    text = text.strip()
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if not m:
+            break
+        out.append(m.group(1))
+        pos = m.end()
+    return out
+
+
+class _Parser:
+    """and·or·not(& | !)과 ( ) { }로 쓴 검색식을 트리로(not > and > or 순서로 묶음, 파이썬과 같음)."""
+
+    def __init__(self, tokens: list[str]):
+        self.tokens, self.pos = tokens, 0
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def take(self):
+        tok = self.peek()
+        self.pos += 1
+        return tok
+
+    @staticmethod
+    def _is(tok, *names):
+        return tok is not None and tok.lower() in names
+
+    def parse(self):
+        node = self.or_expr()
+        if self.peek() is not None:
+            raise ValueError(f"'{self.peek()}' 앞에서 식이 끝났거나 연산자(and·or·&·|)가 빠졌습니다.")
+        return node
+
+    def or_expr(self):
+        items = [self.and_expr()]
+        while self._is(self.peek(), "or", "|", "||"):
+            self.take()
+            items.append(self.and_expr())
+        return items[0] if len(items) == 1 else ("or", items)
+
+    def and_expr(self):
+        items = [self.not_expr()]
+        while self._is(self.peek(), "and", "&", "&&"):
+            self.take()
+            items.append(self.not_expr())
+        return items[0] if len(items) == 1 else ("and", items)
+
+    def not_expr(self):
+        if self._is(self.peek(), "not", "!"):
+            self.take()
+            return ("not", self.not_expr())
+        return self.atom()
+
+    def atom(self):
+        tok = self.take()
+        if tok is None:
+            raise ValueError("식이 중간에 끝났습니다(조건 기호가 더 필요합니다).")
+        if tok in ("(", "{"):
+            inner = self.or_expr()
+            close = self.take()
+            if close != (")" if tok == "(" else "}"):
+                raise ValueError("괄호의 짝이 맞지 않습니다( )는 ( )끼리, { }는 { }끼리.")
+            return ("group", tok, inner)
+        if len(tok) == 1 and tok.isalpha() and tok.isascii():
+            return ("leaf", tok.upper())
+        raise ValueError(f"'{tok}'은(는) 쓸 수 없습니다 — 조건 기호(A, B…)와 and·or·not(& | !), 괄호만 쓰세요.")
+
+
+def _nnf(node, negate: bool):
+    """not을 조건 기호 앞까지 내린다(!(A | B) → !A & !B)."""
+    kind = node[0]
+    if kind == "leaf":
+        return ("leaf", node[1], negate)
+    if kind == "not":
+        return _nnf(node[1], not negate)
+    if kind == "group":
+        return ("group", node[1], _nnf(node[2], negate))
+    op = node[0] if not negate else ("or" if node[0] == "and" else "and")
+    return (op, [_nnf(child, negate) for child in node[1]])
+
+
+def _rows(node) -> list[dict]:
+    kind = node[0]
+    if kind == "leaf":
+        return [{"기호": node[1], "부정": node[2], "연결": "and", "열기": "", "닫기": ""}]
+    if kind == "group":
+        rows = _rows(node[2])
+        rows[0]["열기"] = node[1] + rows[0]["열기"]
+        rows[-1]["닫기"] = rows[-1]["닫기"] + (")" if node[1] == "(" else "}")
+        return rows
+    rows = []
+    for j, child in enumerate(node[1]):
+        part = _rows(child)
+        if child[0] in ("and", "or") and child[0] != node[0] and not (node[0] == "or" and child[0] == "and"):
+            part[0]["열기"] = "(" + part[0]["열기"]  # 높은 우선순위(and) 아래의 or는 괄호가 있어야 뜻이 그대로
+            part[-1]["닫기"] = part[-1]["닫기"] + ")"
+        if j:
+            part[0]["연결"] = node[0]
+        rows += part
+    return rows
+
+
+def parse_search(text: str, conditions: list) -> tuple[list, list[str]]:
+    """직접 친 검색식 → (새 조건 목록, 식에 안 쓰여서 빠지는 조건 기호들). 틀리면 ValueError(사람이 읽을 이유).
+    조건은 식에 나온 순서대로 다시 늘어서고 and/or·!·괄호가 그에 맞게 정해진다. 같은 기호는 한 번만 쓸 수 있다."""
+    tree = _Parser(_tokenize(text)).parse() if text.strip() else None
+    if tree is None:
+        raise ValueError("검색식이 비어 있습니다.")
+    rows = _rows(_nnf(tree, False))
+    by_symbol = {c["기호"]: c for c in conditions}
+    seen = [r["기호"] for r in rows]
+    for symbol in seen:
+        if symbol not in by_symbol:
+            raise ValueError(f"조건 {symbol}이(가) 없습니다. 먼저 왼쪽에서 조건을 추가하면 기호가 붙습니다(지금 있는 기호: {', '.join(by_symbol) or '없음'}).")
+    duplicated = sorted({s for s in seen if seen.count(s) > 1})
+    if duplicated:
+        raise ValueError(f"조건 {', '.join(duplicated)}을(를) 두 번 이상 썼습니다. 한 번만 쓸 수 있습니다.")
+    updated = []
+    for row in rows:
+        cond = dict(by_symbol[row["기호"]])
+        cond.update({"부정": row["부정"], "연결": row["연결"], "열기": row["열기"], "닫기": row["닫기"]})
+        updated.append(cond)
+    build_search(updated)  # 괄호 짝 검증
+    return updated, [c["기호"] for c in conditions if c["기호"] not in seen]
