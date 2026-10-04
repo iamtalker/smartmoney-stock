@@ -1155,7 +1155,7 @@ def write_analysis_report(
                 _style_guide(writer.sheets[name])
                 continue
             _style_sheet(writer.sheets[name], groups, formats)
-        if excluded_list is not None:
+        if excluded_list is not None and "본질 통과" in writer.sheets:  # 추천 엑셀은 v9 시트만 남기므로(2026-10-04) 없을 수 있음
             _append_excluded(writer.sheets["본질 통과"], excluded_list, small_caps)
     try:
         output.replace(final)
