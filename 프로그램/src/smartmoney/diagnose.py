@@ -531,6 +531,13 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
             else:
                 why = "이익 자료가 모자라거나 보수적으로 본 이익이 0 이하라 가치를 매기지 않습니다."
             price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}")
+            # 두 감정사 중 하나만 계산될 때(한국전력: 현금 −100%, 이익 −6.3%) 계산되는 쪽 값은 보여 줌(2026-10-04 사용자 지적: 아래엔 -6.3%가 나오는데 위엔 없음)
+            for appraiser, column in (("이익", "이익 감정사(%)"), ("현금", "현금 감정사(%)")):
+                pct = number(column)
+                if pct is not None and pct > -99.9 and close * (1 + pct / 100) > 0:
+                    other = "현금" if appraiser == "이익" else "이익"
+                    price_lines.append(f"  · 참고: {appraiser} 감정사 기준 적정가 {won(close * (1 + pct / 100))} — {versus(close * (1 + pct / 100))} "
+                                       f"({other} 감정사는 계산되지 않아 두 감정사 중 낮은 쪽인 사는 선으로는 쓰지 않습니다)")
         elif fair is None:
             price_lines.append(f"- {label}: 계산할 수 없습니다 — 이익 자료가 모자라거나 10년 평균 이익이 0 이하입니다.")
         elif fair <= 0:
@@ -558,6 +565,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         "사업 성격": ("사업 성격: {v}.", "{v} — 해외 법인·중국 기업이라 가치주에서 제외합니다."),
         "3년 이익 추세": ("영업이익이 계속 줄어드는 모양이 아닙니다(3년 전보다 낮아도 직전 해보다 올랐으면 회복으로 봅니다) — {v}.", "영업이익이 3년 전보다 낮고 직전 해보다도 낮습니다 — {v} — 계속 줄어드는 회사라 가치주에서 제외합니다."),
     }
+    # 현금 감정사 −100%는 '비싸다'가 아니라 '가치를 매길 수 없어 0원으로 봄'이라는 뜻(2026-10-04 한국전력) — 문구를 사실대로
+    _cash_v3 = number("현금 감정사 v3(%)")
+    if _cash_v3 is not None and _cash_v3 <= -99.9:
+        plain["현금 감정사"] = (plain["현금 감정사"][0], "현금 기준으로는 가치를 매길 수 없습니다 — 최근 1년과 10년 평균 중 낮은 쪽 오너어닝이 0 이하라 가치를 0원으로 봅니다(적정가 대비 -100%).")
     # 숫자 없이 '많았다' 같은 단정을 하지 않도록 몇 년 중 몇 년·어느 해인지 붙임(2026-09-27 외부 AI 지적)
     if table is not None and len(table) and "사업연도" in table:
         years = table["사업연도"].astype(int)
