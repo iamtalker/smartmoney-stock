@@ -1,6 +1,6 @@
 """텔레그램 봇 — 휴대폰에서 추천·종목 분석을 부름(2026-09-28, 사용자 요청). PC가 켜져 있어야 함.
 
-usage: 폴더의 `텔레그램 봇.bat` (필요할 때 손으로 실행)
+usage: 창 프로그램을 켜면 자동으로 같이 켜짐(설정에서 끔/켬, 기본 켬 — 2026-10-04). 창 없이 돌리려면 `텔레그램 봇.bat`.
 - 처음 실행: 창에 @BotFather에서 받은 봇 토큰을 붙여 넣음 → 설정/telegram/token.dpapi(윈도우 계정 암호화).
 - 처음 "/start"를 보낸 텔레그램 대화 하나만 주인으로 저장(설정/telegram/owner.txt), 다른 사람에겐 답하지 않음.
 - "추천" → v9 가치 추천 최대 10개(현재가·사는 선·1차 매도·2차 매도), 그 밖의 글 → 그 종목 분석의 '공유용 글'.
@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -160,41 +162,149 @@ def job(args: list[str]) -> None:
     os._exit(0)  # 남은 스레드·tk 정리 없이 바로 닫음(check.py에서 본 Tcl 종료 오류 피함)
 
 
-def main() -> None:
-    bot = Bot(load_token())
-    owner = int(OWNER_PATH.read_text().strip()) if OWNER_PATH.exists() else None
-    log("봇 시작" + ("" if owner else " — 텔레그램에서 봇에게 /start를 보내면 그 대화가 주인으로 저장됨"))
-    offset = 0
-    while True:
-        try:
-            updates = bot.call("getUpdates", offset=offset, timeout=60)
-        except Exception as exc:  # 인터넷 끊김 등: 잠깐 쉬고 다시
-            log(f"연결 실패, 30초 뒤 다시: {exc}")
-            time.sleep(30)
-            continue
-        for update in updates:
-            offset = update["update_id"] + 1
-            message = update.get("message") or {}
-            chat, text = (message.get("chat") or {}).get("id"), message.get("text")
-            if chat is None or not text:
-                continue
-            if owner is None and text.strip() == "/start":
-                owner = chat
-                SETTINGS.mkdir(parents=True, exist_ok=True)
-                OWNER_PATH.write_text(str(chat))
-                log("주인 대화 저장")
-            if chat != owner:
-                log("주인이 아닌 대화 무시")
-                continue
-            log(f"요청: {text[:30]}")
+ENABLED_PATH = SETTINGS / "enabled.txt"
+LOCK_PORT = 47631  # 같은 PC에서 봇이 두 개 돌면 텔레그램이 충돌하므로 하나만 허용
+
+
+def is_enabled() -> bool:
+    """봇 켬/끔 설정(2026-10-04: 프로그램에 합침, 기본 켬). 파일이 없으면 켬."""
+    try:
+        return ENABLED_PATH.read_text().strip() != "0"
+    except OSError:
+        return True
+
+
+def set_enabled(value: bool) -> None:
+    SETTINGS.mkdir(parents=True, exist_ok=True)
+    ENABLED_PATH.write_text("1" if value else "0")
+
+
+def token_saved() -> bool:
+    return TOKEN_PATH.exists()
+
+
+def save_token(token: str) -> None:
+    token = token.strip()
+    if ":" not in token:
+        raise ValueError("토큰 모양이 아닙니다(숫자:영문 형태 — @BotFather에서 받은 글).")
+    SETTINGS.mkdir(parents=True, exist_ok=True)
+    TOKEN_PATH.write_bytes(_dpapi_transform(token.encode("utf-8"), protect=True))
+
+
+def owner_saved() -> bool:
+    return OWNER_PATH.exists()
+
+
+class BotRunner:
+    """텔레그램 봇을 창 프로그램 안의 스레드로 돌림. start()·stop()은 몇 번 불러도 안전. status는 사람이 읽는 상태 글."""
+
+    def __init__(self, on_status=None) -> None:
+        self.on_status = on_status
+        self.status = "꺼짐"
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock_socket: socket.socket | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _set(self, text: str) -> None:
+        self.status = text
+        if self.on_status:
             try:
-                handle(bot, chat, text)
-            except Exception as exc:
-                log(f"실패: {type(exc).__name__}: {exc}")
+                self.on_status(text)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        if self.running:
+            return
+        if not token_saved():
+            self._set("토큰이 없어 시작하지 못했습니다 — 설정에 봇 토큰을 넣어 주세요")
+            return
+        lock = socket.socket()
+        try:
+            lock.bind(("127.0.0.1", LOCK_PORT))
+        except OSError:
+            lock.close()
+            self._set("다른 창이나 '텔레그램 봇.bat'에서 이미 봇이 켜져 있습니다")
+            return
+        self._lock_socket = lock
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._set("끄는 중(최대 1분)...")
+
+    def _release(self) -> None:
+        if self._lock_socket is not None:
+            self._lock_socket.close()
+            self._lock_socket = None
+
+    def _loop(self) -> None:
+        try:
+            bot = Bot(load_token())
+            owner = int(OWNER_PATH.read_text().strip()) if OWNER_PATH.exists() else None
+            log("봇 시작" + ("" if owner else " — 텔레그램에서 봇에게 /start를 보내면 그 대화가 주인으로 저장됨"))
+            self._set("켜짐" if owner else "켜짐 — 텔레그램에서 봇에게 /start를 보내 주세요(그 대화가 주인으로 저장됩니다)")
+            offset = 0
+            while not self._stop.is_set():
                 try:
-                    bot.send(chat, f"실패: {exc}")
-                except Exception:
-                    pass
+                    updates = bot.call("getUpdates", offset=offset, timeout=50)
+                except Exception as exc:  # 인터넷 끊김 등: 잠깐 쉬고 다시
+                    log(f"연결 실패, 30초 뒤 다시: {exc}")
+                    self._set("인터넷 연결 실패 — 30초 뒤 다시 시도")
+                    self._stop.wait(30)
+                    continue
+                if owner:
+                    self._set("켜짐")
+                for update in updates:
+                    offset = update["update_id"] + 1
+                    message = update.get("message") or {}
+                    chat, text = (message.get("chat") or {}).get("id"), message.get("text")
+                    if chat is None or not text:
+                        continue
+                    if owner is None and text.strip() == "/start":
+                        owner = chat
+                        SETTINGS.mkdir(parents=True, exist_ok=True)
+                        OWNER_PATH.write_text(str(chat))
+                        log("주인 대화 저장")
+                        self._set("켜짐")
+                    if chat != owner:
+                        log("주인이 아닌 대화 무시")
+                        continue
+                    log(f"요청: {text[:30]}")
+                    self._set(f"요청 처리 중: {text[:20]}")
+                    try:
+                        handle(bot, chat, text)
+                    except Exception as exc:
+                        log(f"실패: {type(exc).__name__}: {exc}")
+                        try:
+                            bot.send(chat, f"실패: {exc}")
+                        except Exception:
+                            pass
+                    self._set("켜짐")
+        except Exception as exc:
+            log(f"봇 오류: {type(exc).__name__}: {exc}")
+            self._set(f"오류로 멈춤: {exc}")
+        finally:
+            self._release()
+            if self._stop.is_set():
+                self._set("꺼짐")
+                log("봇 끔")
+
+
+def main() -> None:
+    """창 없이 봇만 돌릴 때(텔레그램 봇.bat). 토큰이 없으면 입력받아 저장."""
+    if not token_saved():
+        save_token(input("텔레그램 @BotFather에서 받은 봇 토큰을 붙여 넣고 Enter: "))
+    runner = BotRunner(on_status=lambda text: print(text, flush=True))
+    runner.start()
+    while runner.running:
+        time.sleep(1)
 
 
 if __name__ == "__main__":

@@ -1526,8 +1526,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 분석")
-        root.geometry("720x430")
-        root.minsize(680, 420)
+        root.geometry("720x600")
+        root.minsize(680, 580)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.custom_window = None
         self.rule_vars: dict[str, tk.Variable] = {}
@@ -1587,8 +1587,43 @@ class App:
         self.data_line = tk.StringVar(value="자료 확인 중...")
         ttk.Label(data, textvariable=self.data_line, wraplength=560).pack(side="left")
         self.buttons = (self.recommend_button, self.validate_button, self.diagnose_button)
+
+        # 텔레그램 봇(2026-10-04: 프로그램에 합침, 설정에서 켬/끔 — 기본 켬)
+        from smartmoney import telegram_bot as tb
+
+        self.tb = tb
+        self.bot_status = tk.StringVar(value="텔레그램 봇: 확인 중...")
+        bot_box = ttk.LabelFrame(body, text="텔레그램 봇 — 휴대폰에서 추천·종목 분석 부르기", padding=10)
+        bot_box.pack(fill="x", pady=(12, 0))
+        ttk.Label(bot_box, textvariable=self.bot_status, font=("맑은 고딕", 9, "bold")).pack(anchor="w")
+        ttk.Label(
+            bot_box, justify="left", wraplength=660, foreground="gray",
+            text="사용법: ① 텔레그램에서 내 봇에게 /start 를 한 번 보냅니다(처음 한 번, 그 대화가 주인으로 저장되고 다른 사람에겐 답하지 않음). "
+                 "② '추천' 이라고 보내면 v9 가치 추천 최대 10개를, '삼성전자'·'005930'처럼 종목 이름이나 코드를 보내면 그 종목 분석을 답합니다. "
+                 "③ 이 프로그램이 켜져 있고 PC가 인터넷에 연결돼 있어야 답합니다. 켬/끔·토큰은 오른쪽 위 [설정]에서 바꿉니다.",
+        ).pack(anchor="w", pady=(4, 0))
+        self.bot = tb.BotRunner(on_status=lambda text: self.events.put(("bot_status", text)))
+        if tb.is_enabled():
+            self.bot.start()
+        else:
+            self.bot_status.set("텔레그램 봇: 꺼짐 (설정에서 켤 수 있음)")
+        root.protocol("WM_DELETE_WINDOW", self._close)
         threading.Thread(target=self._data_status, daemon=True).start()
         root.after(100, self.poll)
+
+    def _restart_bot(self, tries: int = 0) -> None:
+        """끄는 중이면(긴 대기 중) 멈출 때까지 기다렸다가 켬."""
+        if self.bot.running:
+            if self.bot._stop.is_set() and tries < 70:
+                self.root.after(1000, lambda: self._restart_bot(tries + 1))
+            return
+        self.bot.start()
+
+    def _close(self) -> None:
+        try:
+            self.bot.stop()
+        finally:
+            self.root.destroy()
 
     # ---- small helpers -------------------------------------------------------------------------
     def _busy(self, busy: bool) -> None:
@@ -1669,15 +1704,45 @@ class App:
         ttk.Label(frame, text="키는 이 Windows 계정에 암호화해 저장됩니다. 조회만 하고 주문 기능은 없습니다.", wraplength=520).grid(
             row=len(rows), column=0, columnspan=3, sticky="w", pady=(10, 6))
 
+        # 텔레그램 봇 켬/끔·토큰(2026-10-04, 기본 켬)
+        tb = self.tb
+        bot_on = tk.BooleanVar(value=tb.is_enabled())
+        bot_token = tk.StringVar()
+        bot_row = len(rows) + 1
+        ttk.Separator(frame).grid(row=bot_row, column=0, columnspan=3, sticky="ew", pady=6)
+        ttk.Checkbutton(frame, text="텔레그램 봇 켜기 (프로그램을 열면 같이 켜짐 — 기본 켬)", variable=bot_on).grid(
+            row=bot_row + 1, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, text="봇 토큰").grid(row=bot_row + 2, column=0, sticky="w", pady=3)
+        ttk.Entry(frame, textvariable=bot_token, show="*", width=44).grid(row=bot_row + 2, column=1, padx=8)
+        ttk.Label(frame, text="저장됨 — 바꿀 때만 입력" if tb.token_saved() else "아직 없음 — 아래 방법으로 받아 넣기",
+                  foreground="gray").grid(row=bot_row + 2, column=2, sticky="w")
+        ttk.Label(
+            frame, justify="left", wraplength=620, foreground="gray",
+            text="봇 만드는 법: 텔레그램에서 @BotFather 에게 /newbot 을 보내 이름을 정하면 '123456:ABC…' 모양의 토큰을 줍니다. "
+                 "그 토큰을 위 칸에 넣고 저장하면 봇이 켜집니다. 그다음 내 봇에게 /start 를 보내면 그 대화가 주인으로 저장됩니다(다른 사람은 못 씀).",
+        ).grid(row=bot_row + 3, column=0, columnspan=3, sticky="w", pady=(2, 4))
+
         def save() -> None:
             if dart.get().strip():
                 save_api_key(dart.get().strip(), DART_KEY_PATH)
             kis.save_keys(kis_key.get(), kis_secret.get())
             nh.save_keys(nh_key.get(), nh_secret.get())
+            if bot_token.get().strip():
+                try:
+                    tb.save_token(bot_token.get())
+                except ValueError as exc:
+                    messagebox.showerror("봇 토큰", str(exc))
+                    return
+                self.bot.stop()  # 새 토큰으로 다시 켜기 위해 먼저 끔
+            tb.set_enabled(bot_on.get())
+            if bot_on.get():
+                self._restart_bot()
+            else:
+                self.bot.stop()
             window.destroy()
             self.status.set("설정 저장됨")
 
-        ttk.Button(frame, text="저장", command=save).grid(row=len(rows) + 1, column=2, sticky="e")
+        ttk.Button(frame, text="저장", command=save).grid(row=bot_row + 4, column=2, sticky="e")
 
     def show_strategy(self) -> None:
         # Editing always means the user's own rules (2026-09-26, user request): switch to 사용자 조건.
@@ -2031,6 +2096,8 @@ class App:
                     self.status.set(f"{what} {current:,}/{total:,} — {name}")
                 elif kind == "data_line":
                     self.data_line.set(event[1])
+                elif kind == "bot_status":
+                    self.bot_status.set(f"텔레그램 봇: {event[1]}")
                 elif kind == "done":  # 추천
                     _, output, scored, per_count, errors, skipped, warnings = event
                     self._busy(False)
