@@ -228,7 +228,7 @@ class BotRunner:
             lock.bind(("127.0.0.1", LOCK_PORT))
         except OSError:
             lock.close()
-            self._set("다른 창이나 '텔레그램 봇.bat'에서 이미 봇이 켜져 있습니다")
+            self._set("다른 창에서 이미 봇이 켜져 있습니다")
             return
         self._lock_socket = lock
         self._stop.clear()
@@ -298,7 +298,7 @@ class BotRunner:
 
 
 def main() -> None:
-    """창 없이 봇만 돌릴 때(텔레그램 봇.bat). 토큰이 없으면 입력받아 저장."""
+    """창 없이 봇만 돌릴 때(`python src\smartmoney	elegram_bot.py`). 토큰이 없으면 입력받아 저장."""
     if not token_saved():
         save_token(input("텔레그램 @BotFather에서 받은 봇 토큰을 붙여 넣고 Enter: "))
     runner = BotRunner(on_status=lambda text: print(text, flush=True))
