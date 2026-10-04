@@ -24,8 +24,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "output" / "전략검증" / "캐시"
 
 
+ENGINE_VERSION = "e2"  # 엔진 계산 방식(함수 의미 등)이 바뀌면 올려서 저장된 추천·성적을 버림(e2: 큰값·작은값이 없는 값을 무시)
+
+
 def _signature(strategy: S.Strategy) -> str:
-    return hashlib.sha1(json.dumps(strategy.to_dict(), ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    raw = ENGINE_VERSION + json.dumps(strategy.to_dict(), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def available_days() -> tuple[list[str], list[str]]:
