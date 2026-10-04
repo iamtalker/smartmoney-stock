@@ -490,7 +490,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     # 금융업(증권·은행·보험 등, KSIC 64~66)은 이 방식의 평가 대상이 아님 — '자료 부족'으로 보이지 않게 이유를 밝힘(2026-10-04 SK증권)
     is_financial = str(industry or "")[:2] in ("64", "65", "66")
     ref = None  # 재무 자료가 7년 미만이면 있는 연도 평균으로 참고 가격을 계산(2026-10-03 사용자 요청, 규칙 밖)
-    if years_on_file is not None and years_on_file < LONG_MIN_YEARS and not is_financial:
+    if is_financial:  # 금융업도 3선은 보여 달라(2026-10-04 사용자): 오너어닝 대신 순이익 평균, 순현금 0, 지배주주 몫 100%의 참고 값
+        from smartmoney.v4 import reference_prices
+        ref = reference_prices(table, close, number("시가총액(원)"), 0.0, number("PBR(배)"), column="순이익(억원)")
+    elif years_on_file is not None and years_on_file < LONG_MIN_YEARS:
         from smartmoney.v4 import reference_prices
         ref = reference_prices(table, close, number("시가총액(원)"), number("순현금(억원)"), number("PBR(배)"))
     for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
@@ -499,7 +502,16 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         if not close:
             continue
         if is_financial:
-            price_lines.append(f"- {label}: 계산하지 않습니다 — 금융업(증권·은행·보험 등)은 이 평가 방식의 대상이 아닙니다.")
+            ref_key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
+            ref_value = (ref or {}).get(ref_key)
+            if ref_value and ref_value > 0:
+                price_lines.append(fair_line(f"{label} [참고: 금융업 — 순이익 {ref['years']}년 평균 기준, 규칙 밖]", ref_value))
+            elif ref:
+                why = (f"순이익 {ref['years']}년 평균이 {ref['avg']:,.0f}억 원(0 이하)이라 이익으로는 가치를 매길 수 없습니다" if ref_key != "buy"
+                       else "ROE·순이익 기준으로 보수적으로 본 가치가 0 이하입니다")
+                price_lines.append(f"- {label}: 계산할 수 없습니다 — 금융업 참고 계산에서 {why}.")
+            else:
+                price_lines.append(f"- {label}: 계산할 수 없습니다 — 금융업 참고 계산에는 순이익 3년 이상이 필요합니다.")
             continue
         # 탈락 종목도 매도가를 보여 줌(2026-10-03 사용자: 이미 갖고 있는 사람에게 최소한 매도가는 알려 줄 수 있어야 함)
         recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
@@ -526,7 +538,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         else:
             price_lines.append(fair_line(label, fair))
     if price_lines:
-        lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines + [""]
+        lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines
+        if is_financial:
+            lines.append("- ※ 금융업은 오너어닝(현금흐름)이 의미 없어 순이익 평균으로 대신 계산한 **참고 값**입니다(순현금 0, 지배주주 몫 100% 가정, 판정·추천에는 안 씀).")
+        lines.append("")
     growth_top = number("영업이익 증가율(%)")
     if growth_top is not None and growth_top <= -20:  # 맨 위 경고(2026-10-03): 연간 재무보다 최신 실적이 꺾이는 중
         lines += [f"⚠ 올해 누적 영업이익이 작년 같은 기간보다 {abs(growth_top):.0f}% 줄었습니다 — 최근 하락 확인 필요(아래 [조심할 점])", ""]
@@ -630,7 +645,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
     if tag_note:
         risks.append(tag_note)
-    if ref and any(ref.get(k) for k in ("buy", "first", "second")):
+    if ref and not is_financial and any(ref.get(k) for k in ("buy", "first", "second")):
         risks.append(f"재무 자료가 {years_on_file:.0f}년뿐이라 규칙(10년, 최소 7년)으로는 판단하지 않습니다. [가격]의 숫자는 있는 {ref['years']}년 평균 이익으로 계산한 참고 값이고, 지배주주 몫은 100%로 가정했습니다. 상장한 지 얼마 안 돼 이익 흐름을 충분히 못 본 종목이라 크게 틀릴 수 있습니다.")
     if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0:
         risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 사는 선은 계산되지 않습니다. 1차·2차 매도가는 10년 평균 이익으로 계산한 참고 값이며, 지배주주 몫을 구하지 못해 100%로 가정했습니다.")
