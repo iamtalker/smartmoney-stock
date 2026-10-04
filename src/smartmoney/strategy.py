@@ -824,3 +824,61 @@ def make_context(valuation: pd.DataFrame, as_of: date | None = None, with_statem
         year, report = g.latest_report_default(when)
         annual_year = year if REPORT_CODES[report] == "11011" else year - 1
     return Context(valuation, as_of, api_key, annual_year, history_loader(), listed_shares(), v4.load_tags())
+
+
+# ───────────────────────── 편집 창용: 칸 ↔ 글 ─────────────────────────
+def defs_to_text(defs: dict) -> str:
+    return "\n".join(f"{k} = {v}" for k, v in defs.items())
+
+
+def defs_from_text(text: str) -> dict:
+    out = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        if "=" not in line:
+            raise StrategyError(f"정의 {n}번째 줄: '이름 = 식' 모양이어야 합니다.")
+        name, expr = line.split("=", 1)
+        name = name.strip()
+        if not name.isidentifier():
+            raise StrategyError(f"정의 {n}번째 줄: 이름 '{name}'은(는) 글자·숫자·밑줄만 쓸 수 있고 숫자로 시작할 수 없습니다.")
+        out[name] = expr.strip()
+    return out
+
+
+def order_to_text(order: list) -> str:
+    return "\n".join(f"{o.get('방향', '낮은순')} | {o.get('값', '')}" for o in order)
+
+
+def order_from_text(text: str) -> list:
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        direction, sep, expr = line.partition("|")
+        if not sep or direction.strip() not in ("낮은순", "높은순"):
+            raise StrategyError(f"순서 {n}번째 줄: '낮은순 | 식' 또는 '높은순 | 식' 모양이어야 합니다.")
+        out.append({"값": expr.strip(), "방향": direction.strip()})
+    return out
+
+
+def sells_to_text(sells: list) -> str:
+    return "\n".join(f"{m.get('이름', '')} | {m.get('비중', '')} | {m.get('가격', '')}" for m in sells)
+
+
+def sells_from_text(text: str) -> list:
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = [p.strip() for p in line.split("|", 2)]
+        if len(parts) != 3:
+            raise StrategyError(f"매도 {n}번째 줄: '이름 | 비중(%) | 가격 식' 모양이어야 합니다.")
+        try:
+            share = float(parts[1])
+        except ValueError:
+            raise StrategyError(f"매도 {n}번째 줄: 비중은 숫자(%)여야 합니다.") from None
+        out.append({"이름": parts[0], "비중": int(share) if share == int(share) else share, "가격": parts[2]})
+    if out and abs(sum(float(m["비중"]) for m in out) - 100) > 1e-6:
+        raise StrategyError("매도 비중의 합이 100%가 아닙니다.")
+    return out
