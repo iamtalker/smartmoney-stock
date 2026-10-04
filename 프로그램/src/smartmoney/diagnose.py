@@ -488,62 +488,67 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     # 가격 세 개를 맨 위에(2026-10-03 사용자 요청): 사는 선 · 1차 매도가 · 2차 매도가
     price_lines = []
     # 금융업(증권·은행·보험 등, KSIC 64~66)은 이 방식의 평가 대상이 아님 — '자료 부족'으로 보이지 않게 이유를 밝힘(2026-10-04 SK증권)
-    is_financial = str(industry or "")[:2] in ("64", "65", "66")
-    ref = None  # 재무 자료가 7년 미만이면 있는 연도 평균으로 참고 가격을 계산(2026-10-03 사용자 요청, 규칙 밖)
-    if is_financial:  # 금융업도 3선은 보여 달라(2026-10-04 사용자): 오너어닝 대신 순이익 평균, 순현금 0, 지배주주 몫 100%의 참고 값
-        from smartmoney.v4 import reference_prices
-        ref = reference_prices(table, close, number("시가총액(원)"), 0.0, number("PBR(배)"), column="순이익(억원)")
-    elif years_on_file is not None and years_on_file < LONG_MIN_YEARS:
-        from smartmoney.v4 import reference_prices
-        ref = reference_prices(table, close, number("시가총액(원)"), number("순현금(억원)"), number("PBR(배)"))
+    from smartmoney.analysis.valuation import is_financial as _is_financial_code  # 프로그램 전체와 같은 기준(지주회사는 금융업이 아님 — 영원무역홀딩스)
+
+    is_financial = _is_financial_code(str(industry or ""))
+    # 3선은 통과 여부와 상관없이 항상 보여 달라(2026-10-04 사용자): 규칙대로(10년 오너어닝) 값이 없으면 ① 순이익 평균 기준 → ② 장부가(순자산) 기준 참고 값으로 채움.
+    # 참고 값은 규칙 밖이고 판정·추천에는 안 씀. 순현금은 금융업만 0으로, 지배주주 몫은 100%로 가정.
+    from smartmoney.v4 import reference_prices
+
+    ni_ref = reference_prices(table, close, number("시가총액(원)"), 0.0 if is_financial else number("순현금(억원)"), number("PBR(배)"), column="순이익(억원)") if close else None
+    book_ref = None
+    if close and pbr is not None and pbr > 0:  # ② 장부가 기준: 1차 = 순자산 가치(PBR 1배), 2차 = 그레이엄 상한(PBR 1.5배), 사는 선 = 이익 감정사(RIM) 값, 없으면 장부가의 절반
+        bps = close / pbr
+        earn_pct = number("이익 감정사(%)")
+        rim = close * (1 + earn_pct / 100) if earn_pct is not None and earn_pct > -99.9 else None
+        buy_book = rim if rim and rim > 0 else bps * 0.5
+        book_ref = {"buy": min(buy_book, bps), "first": bps, "second": bps * 1.5, "rim": bool(rim and rim > 0)}
+    seven_short = years_on_file is not None and years_on_file < LONG_MIN_YEARS
     for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
                         ("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price),
                         ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
         if not close:
             continue
-        if is_financial:
-            ref_key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
-            ref_value = (ref or {}).get(ref_key)
-            if ref_value and ref_value > 0:
-                price_lines.append(fair_line(f"{label} [참고: 금융업 — 순이익 {ref['years']}년 평균 기준, 규칙 밖]", ref_value))
-            elif ref:
-                why = (f"순이익 {ref['years']}년 평균이 {ref['avg']:,.0f}억 원(0 이하)이라 이익으로는 가치를 매길 수 없습니다" if ref_key != "buy"
-                       else "ROE·순이익 기준으로 보수적으로 본 가치가 0 이하입니다")
-                price_lines.append(f"- {label}: 계산할 수 없습니다 — 금융업 참고 계산에서 {why}.")
-            else:
-                price_lines.append(f"- {label}: 계산할 수 없습니다 — 금융업 참고 계산에는 순이익 3년 이상이 필요합니다.")
+        key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
+        if not is_financial and not seven_short and fair is not None and fair > 0:
+            price_lines.append(fair_line(label, fair))  # 규칙대로 계산된 값
             continue
-        # 탈락 종목도 매도가를 보여 줌(2026-10-03 사용자: 이미 갖고 있는 사람에게 최소한 매도가는 알려 줄 수 있어야 함)
+        # 규칙대로는 못 구함 → 이유를 숫자로 적고(2026-10-03 사용자 요청), 참고 값으로 채움
         recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
-        if (fair is None or fair <= 0) and years_on_file is not None and years_on_file < LONG_MIN_YEARS:
-            # 신규 상장 등 재무 자료가 짧으면 10년 평균을 낼 수 없음(2026-10-03 크래프톤: 5년뿐) → 있는 연도 평균으로 참고 값
-            ref_key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
-            ref_value = (ref or {}).get(ref_key)
-            if ref_value and ref_value > 0:
-                price_lines.append(fair_line(f"{label} [참고: 재무 {ref['years']}년 평균 기준, 규칙 밖]", ref_value))
-                continue
-            price_lines.append(f"- {label}: 계산할 수 없습니다 — 재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다.")
-            continue
-        if label.startswith("사는 선") and (fair is None or fair <= 0):
-            if recent_oe is not None and recent_oe <= 0:  # 왜 계산이 안 되는지 숫자로(2026-10-03 사용자 요청)
-                why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 "
-                       f"가치를 매기지 않습니다(10년 평균 {avg_oe or 0:,.0f}억 원, 순현금 {cash_now or 0:,.0f}억 원은 이 경우 쓰지 않습니다).")
+        if is_financial:
+            why = "금융업은 오너어닝(현금흐름)이 의미 없어 이 규칙의 대상이 아닙니다"
+            method = "순이익"
+        elif seven_short:
+            why = f"재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다"
+            method = "순이익"
+        elif key == "buy":
+            if recent_oe is not None and recent_oe <= 0:
+                why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 가치를 매기지 않습니다"
+                       f"(10년 평균 {avg_oe or 0:,.0f}억 원)")
             else:
-                why = "이익 자료가 모자라거나 보수적으로 본 이익이 0 이하라 가치를 매기지 않습니다."
-            price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}")
-            # 두 감정사 중 하나만 계산될 때(한국전력: 현금 −100%, 이익 −6.3%) 계산되는 쪽 값은 보여 줌(2026-10-04 사용자 지적: 아래엔 -6.3%가 나오는데 위엔 없음)
-            for appraiser, column in (("이익", "이익 감정사(%)"), ("현금", "현금 감정사(%)")):
-                pct = number(column)
-                if pct is not None and pct > -99.9 and close * (1 + pct / 100) > 0:
-                    other = "현금" if appraiser == "이익" else "이익"
-                    price_lines.append(f"  · 참고: {appraiser} 감정사 기준 적정가 {won(close * (1 + pct / 100))} — {versus(close * (1 + pct / 100))} "
-                                       f"({other} 감정사는 계산되지 않아 두 감정사 중 낮은 쪽인 사는 선으로는 쓰지 않습니다)")
-        elif fair is None:
-            price_lines.append(f"- {label}: 계산할 수 없습니다 — 이익 자료가 모자라거나 10년 평균 이익이 0 이하입니다.")
-        elif fair <= 0:
-            price_lines.append(f"- {label}: 계산할 수 없습니다 — 현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다.")
+                why = "보수적으로 본 이익(최근 1년과 10년 평균 오너어닝 중 낮은 쪽)이 0 이하이거나 이익 자료가 모자라 가치를 매기지 않습니다"
+            method = "순이익"
         else:
-            price_lines.append(fair_line(label, fair))
+            why = "10년 평균 오너어닝이 0 이하이거나 이익 자료가 모자랍니다" if fair is None else "현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다"
+            method = "순이익"
+        value, tag = None, ""
+        if ni_ref and (ni_ref.get(key) or 0) > 0:
+            value, tag = ni_ref[key], f"참고: {'금융업 — ' if is_financial else ''}순이익 {ni_ref['years']}년 평균 기준, 규칙 밖"
+        elif book_ref:
+            value = book_ref[key]
+            tag = "참고: 장부가(순자산) 기준" + ("(이익 감정사 값)" if key == "buy" and book_ref["rim"] else "(장부가의 절반)" if key == "buy" else
+                                          "(PBR 1배)" if key == "first" else "(그레이엄 상한 PBR 1.5배)") + ", 규칙 밖"
+        if value and value > 0:
+            price_lines.append(fair_line(f"{label} [{tag}]", value))
+            price_lines.append(f"  · 규칙대로는 계산되지 않았습니다 — {why}.")
+        else:
+            price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}. 순이익·순자산(장부가)으로도 구할 수 없습니다(순자산이 0 이하 등).")
+    if book_ref and any("장부가" in line for line in price_lines):
+        price_lines.append("  ※ 장부가 기준 참고 값은 이익으로 가치를 매길 수 없을 때 순자산(BPS)에 배수를 곱한 것입니다. 1차 = 장부가(PBR 1배), 2차 = 그레이엄 상한(PBR 1.5배), "
+                           "사는 선 = 이익 감정사(RIM) 값이 있으면 그 값, 없으면 장부가의 절반(임의 하한). 규칙 밖이라 판정·추천에는 안 쓰고 대략적인 눈금으로만 보세요.")
+    elif any("순이익" in line and "참고" in line for line in price_lines):
+        price_lines.append("  ※ 참고 값은 있는 연도의 평균 순이익으로 같은 식(1차 14.7배, 2차 25배, 지배주주 몫 100%)을 쓴 것이며 규칙 밖입니다(판정·추천에 안 씀).")
+    ref = ni_ref if (seven_short and not is_financial) else None  # 아래 '조심할 점'이 7년 미만 안내에 씀
     if price_lines:
         lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines
         if is_financial:
