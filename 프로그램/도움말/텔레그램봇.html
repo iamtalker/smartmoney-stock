@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>텔레그램 봇 사용법 — 스마트머니</title>
+<style>
+  body { font-family: "Malgun Gothic", "맑은 고딕", sans-serif; max-width: 760px; margin: 32px auto; padding: 0 18px; line-height: 1.65; color: #222; }
+  h1 { font-size: 24px; margin-bottom: 4px; }
+  h2 { font-size: 18px; margin-top: 30px; border-bottom: 2px solid #e3e3e3; padding-bottom: 4px; }
+  .lead { color: #555; margin-top: 0; }
+  code { background: #f2f2f2; padding: 1px 6px; border-radius: 4px; font-family: Consolas, monospace; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; }
+  th, td { border: 1px solid #ddd; padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f6f6; }
+  .note { background: #fff8e6; border-left: 4px solid #f0b429; padding: 8px 12px; margin: 12px 0; }
+  .ok { background: #eef8ee; border-left: 4px solid #4caf50; padding: 8px 12px; margin: 12px 0; }
+  ol li, ul li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>텔레그램 봇 사용법</h1>
+<p class="lead">휴대폰 텔레그램에서 <b>"추천"</b>이나 <b>종목 이름</b>을 보내면, PC의 스마트머니 프로그램이 계산해서 답해 줍니다.</p>
+
+<div class="ok">
+  <b>한 줄 요약</b> — ① @BotFather로 봇을 만들어 토큰을 받는다 → ② 프로그램 <b>[설정]</b>의 "봇 토큰"에 붙여 넣고 저장 → ③ 내 봇에게 <code>/start</code>를 한 번 보낸다. 그다음부터는 "추천"만 보내면 된다.
+</div>
+
+<h2>1. 처음 한 번만 하는 설정</h2>
+<ol>
+  <li><b>봇 만들기</b> — 텔레그램에서 <code>@BotFather</code>를 찾아 <code>/newbot</code>을 보냅니다. 봇 이름과 아이디(끝이 <code>bot</code>)를 정하면
+      <code>123456789:ABC…</code> 모양의 <b>토큰</b>을 줍니다.</li>
+  <li><b>토큰 넣기</b> — 프로그램 오른쪽 위 <b>[설정]</b>을 열어 "텔레그램 봇 켜기"에 체크하고(기본 켬), "봇 토큰" 칸에 토큰을 붙여 넣은 뒤 <b>[저장]</b>을 누릅니다. 저장하면 봇이 바로 켜집니다.</li>
+  <li><b>주인 등록</b> — 휴대폰에서 방금 만든 봇을 열어 <code>/start</code>를 보냅니다. <b>그 대화 하나만 주인으로 저장</b>되고, 다른 사람이 보내는 말에는 답하지 않습니다.</li>
+</ol>
+
+<h2>2. 쓰는 법</h2>
+<table>
+  <tr><th>보내는 말</th><th>돌아오는 답</th><th>걸리는 시간</th></tr>
+  <tr><td><code>추천</code></td><td>v9 가치 추천 최대 10개 — 현재가 / 사는 선 / 1차 매도(절반) / 2차 매도(나머지 절반). 올해 영업이익이 −20% 이하로 줄어든 종목에는 ⚠가 붙습니다.</td><td>1~2분</td></tr>
+  <tr><td>종목 이름이나 코드<br>(예: <code>삼성전자</code>, <code>005930</code>)</td><td>그 종목의 분석 — 통과 여부와 이유, 사는 선·매도가, 좋은 회사인가, 싼가 등(공유용 글 양식 그대로).</td><td>처음이면 1분쯤</td></tr>
+  <tr><td><code>도움말</code> 또는 <code>/help</code></td><td>사용법 요약</td><td>바로</td></tr>
+</table>
+<div class="note">
+  봇은 <b>PC의 스마트머니 프로그램이 열려 있고 인터넷에 연결돼 있을 때만</b> 답합니다. 프로그램을 닫으면 봇도 꺼지고, <code>스마트머니 분석 시작.cmd</code>로 다시 열면 같이 켜집니다.
+  계산은 요청마다 따로 돌리고, 한 번에 하나씩 처리합니다(앞 요청이 끝나야 다음 요청을 처리).
+</div>
+
+<h2>3. 토큰을 잊어버렸을 때</h2>
+<ul>
+  <li>지금 쓰는 PC는 <b>다시 넣을 필요가 없습니다</b>. 토큰은 이 윈도우 계정에 암호화해 저장돼 있고(설정 칸에는 <code>*</code>로 가려서 보임), 프로그램이 그걸 읽어 봇을 켭니다.</li>
+  <li>실제 글자를 보려면 텔레그램 <code>@BotFather</code>에게 <code>/mybots</code> → 내 봇 선택 → <b>API Token</b>.</li>
+  <li>토큰이 새어 나갔다면 같은 화면의 <b>Revoke current token</b>으로 새 토큰을 받고, [설정]에 새 토큰을 넣어 저장하세요(옛 토큰은 못 쓰게 됩니다).</li>
+  <li>새 PC로 옮길 때는 토큰이 윈도우 계정별로 암호화돼 옮겨지지 않으니, 위 방법으로 토큰을 확인해 새 PC의 [설정]에 넣습니다.</li>
+</ul>
+
+<h2>4. 문제가 생기면</h2>
+<table>
+  <tr><th>증상 / 상태 문구</th><th>원인과 해결</th></tr>
+  <tr><td>답이 없다</td><td>PC의 프로그램이 열려 있는지, [설정]에서 "텔레그램 봇 켜기"가 체크돼 있는지, PC가 인터넷에 연결돼 있는지 확인합니다. 오래 걸리는 요청(추천 등) 중이면 끝날 때까지 기다립니다.</td></tr>
+  <tr><td>"켜짐 — 텔레그램에서 봇에게 /start를 보내 주세요"</td><td>아직 주인 등록 전입니다. 휴대폰에서 내 봇에게 <code>/start</code>를 보내세요.</td></tr>
+  <tr><td>"토큰이 없어 시작하지 못했습니다"</td><td>[설정]의 "봇 토큰"에 토큰을 넣고 저장하세요.</td></tr>
+  <tr><td>"다른 창에서 이미 봇이 켜져 있습니다"</td><td>같은 PC에서 프로그램을 두 번 열었거나 봇만 따로 돌리는 중입니다. 한쪽만 봇을 돌립니다.</td></tr>
+  <tr><td>로그에 <code>HTTP Error 409: Conflict</code></td><td>같은 봇을 다른 곳(다른 PC나 이전에 켜 둔 프로그램)에서도 돌리고 있을 때 나옵니다. 그쪽을 끄면 30초 안에 자동으로 다시 연결됩니다.</td></tr>
+  <tr><td>"인터넷 연결 실패 — 30초 뒤 다시 시도"</td><td>인터넷이 끊겼을 때입니다. 연결되면 자동으로 다시 이어집니다.</td></tr>
+  <tr><td>주인 대화를 바꾸고 싶다</td><td><code>프로그램/설정/telegram/owner.txt</code> 파일을 지운 뒤, 새 대화에서 봇에게 <code>/start</code>를 보냅니다.</td></tr>
+</table>
+<p>기록 파일: <code>프로그램/output/수집/텔레그램봇_로그.txt</code> — 요청과 오류가 날짜·시각과 함께 남습니다.</p>
+
+<h2>5. 알아 둘 점</h2>
+<ul>
+  <li>봇은 <b>추천·종목 분석을 불러 읽기만</b> 합니다. 주문 기능은 없습니다.</li>
+  <li>답은 프로그램의 [추천]·종목 분석과 <b>같은 계산</b>입니다(오늘 가장 최근 거래일 종가 기준).</li>
+  <li>자세한 규칙과 읽는 법은 <code>프로그램/사용법.md</code>를 보세요.</li>
+</ul>
+</body>
+</html>

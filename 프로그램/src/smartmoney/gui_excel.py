@@ -1560,8 +1560,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 분석")
-        root.geometry("720x600")
-        root.minsize(680, 580)
+        root.geometry("720x440")
+        root.minsize(680, 420)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.custom_window = None
         self.rule_vars: dict[str, tk.Variable] = {}
@@ -1573,7 +1573,7 @@ class App:
         ttk.Label(top, text="스마트머니 분석", font=("맑은 고딕", 16, "bold")).pack(side="left")
         ttk.Button(top, text="설정", command=self.open_settings).pack(side="right")
         ttk.Label(
-            body, text="혼돈·고정·촉매 — 좋은 회사가 쌀 때(고정)만 사고, 수급·차트(촉매)는 순서만 바꾼다. 목표주가에 닿으면 판다.",
+            body, text="v9 가치 — 10년 안 망한 튼튼한 회사 중 싼 순으로 사고, 1차·2차 매도가에서 반반 판다. 수급·차트·시장 국면은 규칙에 쓰지 않는다.",
             wraplength=700,
         ).pack(anchor="w", pady=(4, 12))
 
@@ -1634,15 +1634,6 @@ class App:
 
         self.tb = tb
         self.bot_status = tk.StringVar(value="텔레그램 봇: 확인 중...")
-        bot_box = ttk.LabelFrame(body, text="텔레그램 봇 — 휴대폰에서 추천·종목 분석 부르기", padding=10)
-        bot_box.pack(fill="x", pady=(12, 0))
-        ttk.Label(bot_box, textvariable=self.bot_status, font=("맑은 고딕", 9, "bold")).pack(anchor="w")
-        ttk.Label(
-            bot_box, justify="left", wraplength=660, foreground="gray",
-            text="사용법: ① 텔레그램에서 내 봇에게 /start 를 한 번 보냅니다(처음 한 번, 그 대화가 주인으로 저장되고 다른 사람에겐 답하지 않음). "
-                 "② '추천' 이라고 보내면 v9 가치 추천 최대 10개를, '삼성전자'·'005930'처럼 종목 이름이나 코드를 보내면 그 종목 분석을 답합니다. "
-                 "③ 이 프로그램이 켜져 있고 PC가 인터넷에 연결돼 있어야 답합니다. 켬/끔·토큰은 오른쪽 위 [설정]에서 바꿉니다.",
-        ).pack(anchor="w", pady=(4, 0))
         self.bot = tb.BotRunner(on_status=lambda text: self.events.put(("bot_status", text)))
         if tb.is_enabled():
             self.bot.start()
@@ -1760,6 +1751,13 @@ class App:
             self.events.put(("status", f"자동 수집 실패: {exc}"))
         self._data_status()
 
+    def open_bot_help(self) -> None:
+        """텔레그램 봇 사용법(HTML)을 브라우저로 연다 — 설명이 길어서 설정 창에 다 쓰지 않고 파일로 둠."""
+        page = Path(__file__).resolve().parents[2] / "도움말" / "텔레그램봇.html"
+        if not page.exists():
+            return messagebox.showinfo("도움말", f"도움말 파일을 찾지 못했습니다:\n{page}")
+        _open(page)
+
     def _restart_bot(self, tries: int = 0) -> None:
         """끄는 중이면(긴 대기 중) 멈출 때까지 기다렸다가 켬."""
         if self.bot.running:
@@ -1869,11 +1867,12 @@ class App:
         ttk.Entry(frame, textvariable=bot_token, show="*", width=44).grid(row=bot_row + 2, column=1, padx=8)
         ttk.Label(frame, text="저장돼 있음(가려서 보임) — 바꿀 때만 고치세요" if saved_token else "아직 없음 — 아래 방법으로 받아 넣기",
                   foreground="gray").grid(row=bot_row + 2, column=2, sticky="w")
-        ttk.Label(
-            frame, justify="left", wraplength=620, foreground="gray",
-            text="봇 만드는 법: 텔레그램에서 @BotFather 에게 /newbot 을 보내 이름을 정하면 '123456:ABC…' 모양의 토큰을 줍니다. "
-                 "그 토큰을 위 칸에 넣고 저장하면 봇이 켜집니다. 그다음 내 봇에게 /start 를 보내면 그 대화가 주인으로 저장됩니다(다른 사람은 못 씀).",
-        ).grid(row=bot_row + 3, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        ttk.Label(frame, textvariable=self.bot_status, font=("맑은 고딕", 9, "bold")).grid(
+            row=bot_row + 3, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        link = ttk.Label(frame, text="▶ 텔레그램 봇 사용법 열기 (만드는 법 · 쓰는 법 · 문제 해결)", foreground="#0b5cad", cursor="hand2",
+                         font=("맑은 고딕", 9, "underline"))
+        link.grid(row=bot_row + 4, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        link.bind("<Button-1>", lambda _e: self.open_bot_help())
 
         def save() -> None:
             if dart.get().strip():
