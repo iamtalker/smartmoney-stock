@@ -487,14 +487,19 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
 
     # 가격 세 개를 맨 위에(2026-10-03 사용자 요청): 사는 선 · 1차 매도가 · 2차 매도가
     price_lines = []
+    # 금융업(증권·은행·보험 등, KSIC 64~66)은 이 방식의 평가 대상이 아님 — '자료 부족'으로 보이지 않게 이유를 밝힘(2026-10-04 SK증권)
+    is_financial = str(industry or "")[:2] in ("64", "65", "66")
     ref = None  # 재무 자료가 7년 미만이면 있는 연도 평균으로 참고 가격을 계산(2026-10-03 사용자 요청, 규칙 밖)
-    if years_on_file is not None and years_on_file < LONG_MIN_YEARS:
+    if years_on_file is not None and years_on_file < LONG_MIN_YEARS and not is_financial:
         from smartmoney.v4 import reference_prices
         ref = reference_prices(table, close, number("시가총액(원)"), number("순현금(억원)"), number("PBR(배)"))
     for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
                         ("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price),
                         ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
         if not close:
+            continue
+        if is_financial:
+            price_lines.append(f"- {label}: 계산하지 않습니다 — 금융업(증권·은행·보험 등)은 이 평가 방식의 대상이 아닙니다.")
             continue
         # 탈락 종목도 매도가를 보여 줌(2026-10-03 사용자: 이미 갖고 있는 사람에게 최소한 매도가는 알려 줄 수 있어야 함)
         recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
@@ -560,6 +565,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     # 판단 불가(값을 못 셈)를 '비쌉니다'처럼 탈락 문구로 쓰지 않음(2026-09-28 명신산업 현금 감정사 '-')
     bad = [plain[item][1].format(v=value.replace(' / ', '\n    ')) if result == FAIL else f"{item}: 자료가 모자라 계산하지 못했습니다."
            for _, item, _, value, result in checks if item in plain and result != PASS]
+    if is_financial:
+        bad = ["금융업(증권·은행·보험 등)은 이 방식의 평가 대상이 아닙니다. 매출이 없고 재무제표 구조가 달라(현금흐름에 매매·운용 자산의 변동이 섞여 오너어닝이 의미가 없음) "
+               "영업적자·오너어닝·감정사 판정을 하지 않습니다. 위 PER·PBR은 참고만 하세요."]
     if fixed_ok:
         lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
     else:
@@ -592,7 +600,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
                      + "평균 이익으로 보면 비쌉니다. 호황이 계속되면 싸고, 평균으로 돌아가면 비싼 가격입니다.")
     lines += ["", "[사고파는 기준]"]
     if not fixed_ok:  # 탈락 종목엔 사고파는 선이 의미 없음(2026-09-27)
-        lines.append("- 가치투자 기준을 통과하지 못해 사지 않습니다. 위의 '통과하지 못한 이유'가 풀리면 다시 봅니다.")
+        lines.append("- 금융업은 이 방식으로 사고파는 기준을 만들지 않았습니다(판단 대상 밖)." if is_financial
+                     else "- 가치투자 기준을 통과하지 못해 사지 않습니다. 위의 '통과하지 못한 이유'가 풀리면 다시 봅니다.")
     elif close and normal_price and second_price and close >= second_price:
         lines.append(f"- 지금 주가가 이미 1차 매도가({won(normal_price)})와 2차 매도가({won(second_price)})를 모두 넘었습니다 — 새로 살 가격이 아닙니다.")
     elif close and normal_price and close >= normal_price:
