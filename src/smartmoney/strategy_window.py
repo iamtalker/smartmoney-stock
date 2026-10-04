@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import threading
+from pathlib import Path
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
@@ -16,7 +17,7 @@ from smartmoney import strategy_catalog as C
 
 EXAMPLES = """\
 식을 직접 쓸 때의 예 (식 직접 쓰기 탭, 또는 조건 목록의 '직접 쓰기 → 식 직접 입력')
-  (PER < 8 and ROE > 12) or (PBR < 0.7 and 부채비율 < 80)
+  (PER < 8 and ROE > 12) or (PBR < 0.7 and 부채비율 < 80)      ← and·or·not 대신 & | ! 도 쓸 수 있음: (PER < 8 & ROE > 12) | !주의
   not (업종2 in ("41", "42")) and 시총 >= 3000
   RSI(14) < 35 and 이평(20) > 이평(60)
   연비율(ROE연, 10, 10) >= 0.8
@@ -113,14 +114,18 @@ class StrategyManager:
         for text, command in (("조건 삭제", self.remove), ("( ) 로 묶기", lambda: self.group("(")), ("{ } 로 묶기", lambda: self.group("{"))):
             ttk.Button(row, text=text, command=command).pack(side="left", padx=2)
         ttk.Label(row, text="묶을 조건들을 위에서 아래로 이어서 고른 뒤 누르세요(중첩 가능)", foreground="gray").pack(side="left", padx=8)
-        ttk.Label(setting, text="검색식 — 눌러서 바꾸세요", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(10, 0))
+        head = ttk.Frame(setting)
+        head.pack(fill="x", pady=(10, 0))
+        ttk.Label(head, text="검색식 — 눌러서 바꾸세요", font=("맑은 고딕", 9, "bold")).pack(side="left")
+        self.symbols = tk.BooleanVar(value=self._load_notation())
+        ttk.Checkbutton(head, text="and·or 를 & | 기호로 보기 (not은 항상 !)", variable=self.symbols, command=self._notation_changed).pack(side="left", padx=14)
         self.search_text = tk.Text(setting, height=3, wrap="word", font=("Consolas", 14), state="disabled", cursor="arrow", background="#fbfbfb", relief="solid", borderwidth=1)
         self.search_text.pack(fill="x", pady=(2, 0))
         for name, options in (("op", {"foreground": "#0b5cad", "underline": True}), ("sym", {"foreground": "#222222", "font": ("Consolas", 14, "bold")}),
                               ("not", {"foreground": "#c0392b", "underline": True}), ("br", {"foreground": "#7a7a7a", "font": ("Consolas", 14, "bold")}),
                               ("err", {"foreground": "#c0392b"})):
             self.search_text.tag_configure(name, **options)
-        ttk.Label(setting, text="• and / or 를 누르면 서로 바뀝니다.   • 조건 기호(A, B…)를 누르면 not 이 붙었다 빠집니다(빨간 not을 눌러도 빠짐).\n"
+        ttk.Label(setting, text="• and / or (기호로 보면 & / |)를 누르면 서로 바뀝니다.   • 조건 기호(A, B…)를 누르면 !(not)이 붙었다 빠집니다(빨간 !를 눌러도 빠짐).\n"
                                 "• 괄호를 누르면 그 괄호와 짝이 함께 사라집니다. 괄호를 새로 만들려면 위에서 조건을 골라 [로 묶기].",
                   foreground="gray", wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
         self._fill_kinds()
@@ -294,11 +299,13 @@ class StrategyManager:
             return
         if not self.conditions:
             text.insert("end", "조건을 추가하면 여기에 검색식이 나타납니다.")
-        for n, tok in enumerate(C.tokens(self.conditions)):
+        previous = None
+        for n, tok in enumerate(C.tokens(self.conditions, self.symbols.get())):
             kind, name = tok["kind"], f"tok{n}"
             style = {"op": "op", "sym": "sym", "not": "not"}.get(kind, "br")
-            if n:
-                text.insert("end", "" if kind == "close" or (kind == "sym" and self._after_open(n)) else " ")
+            if n and kind != "close" and previous not in ("open", "not"):
+                text.insert("end", " ")
+            previous = kind
             text.insert("end", tok["text"], (style, name))
             if kind in ("op", "not", "open", "close", "sym"):
                 text.tag_bind(name, "<Button-1>", lambda _e, t=tok: self._token_clicked(t))
@@ -306,9 +313,21 @@ class StrategyManager:
                 text.tag_bind(name, "<Leave>", lambda _e: text.configure(cursor="arrow"))
         text.configure(state="disabled")
 
-    def _after_open(self, n: int) -> bool:
-        toks = C.tokens(self.conditions)
-        return n > 0 and toks[n - 1]["kind"] == "open"
+    NOTATION_FILE = Path("설정") / "전략표기.txt"
+
+    def _load_notation(self) -> bool:
+        try:
+            return self.NOTATION_FILE.read_text(encoding="utf-8").strip() == "symbols"
+        except OSError:
+            return False
+
+    def _notation_changed(self) -> None:
+        try:
+            self.NOTATION_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self.NOTATION_FILE.write_text("symbols" if self.symbols.get() else "words", encoding="utf-8")
+        except OSError:
+            pass
+        self._render_search()
 
     def _token_clicked(self, tok: dict) -> None:
         kind = tok["kind"]
@@ -615,7 +634,7 @@ class StrategyManager:
         text.insert("1.0", "사용법 (영웅문 조건검색과 같은 방식)\n"
                            "1. 왼쪽 ① 에서 분류를 고르고 조건을 눌러 값을 정한 뒤 [추가 →]. 조건에 A, B, C… 기호가 붙습니다.\n"
                            "2. 추가한 조건들은 기본으로 모두 and로 연결됩니다.\n"
-                           "3. 아래 '검색식'에서 and/or를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 not이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
+                           "3. 아래 '검색식'에서 and/or(또는 & | 기호)를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 !(not)이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
                            "4. '순서·매도' 탭에서 추천 순서, 뒤로 보내기, 최대 개수, 매도선을 고릅니다.\n"
                            "5. [검색(시험 실행)]으로 최근 추천 자료에 돌려 보고(결과표의 열 제목을 누르면 정렬), [내 조건식 저장].\n"
                            "6. [이 전략 쓰기]를 누르면 메인 창의 '커스텀'이 이 전략이 됩니다.\n\n"

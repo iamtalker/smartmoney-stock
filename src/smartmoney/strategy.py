@@ -87,6 +87,24 @@ class StrategyError(ValueError):
     pass
 
 
+_STRING = re.compile(r"(\"[^\"]*\"|'[^']*')")
+
+
+def normalize(text: str) -> str:
+    """식 안의 & | ! 를 and or not 으로(따옴표 안은 그대로). 'A and !B', 'A & B | C' 처럼 써도 됨. != 와 && 는 건드리지 않음."""
+    out = []
+    for part in _STRING.split(str(text)):
+        if part[:1] in ("'", '"') and part[-1:] == part[:1] and len(part) >= 2:
+            out.append(part)
+            continue
+        part = part.replace("&&", " and ").replace("||", " or ")
+        part = re.sub(r"&", " and ", part)
+        part = re.sub(r"\|", " or ", part)
+        part = re.sub(r"!(?!=)", " not ", part)
+        out.append(part)
+    return "".join(out)
+
+
 def _to_float(value) -> float:
     try:
         return float(value)
@@ -348,7 +366,7 @@ class Evaluator:
     # ── 공개 ──
     def eval(self, text: str):
         try:
-            tree = ast.parse(str(text).strip(), mode="eval")
+            tree = ast.parse(normalize(text).strip(), mode="eval")
         except SyntaxError as exc:
             raise StrategyError(f"식을 읽지 못했습니다: {text!r} ({exc.msg})") from None
         return self._eval(tree.body)

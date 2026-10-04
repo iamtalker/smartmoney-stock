@@ -153,7 +153,7 @@ def _marks(value) -> str:
     return str(value or "")
 
 
-def build_search(conditions: list, display: bool = False) -> str:
+def build_search(conditions: list, display: bool = False, symbols: bool = False) -> str:
     """조건 행들을 검색식 글로(예: A and {B or (C and D)} and not E). 소괄호 ( )와 중괄호 { }를 함께 쓸 수 있고,
     짝(종류·순서)이 맞지 않으면 ValueError. display=False면 엔진이 읽도록 중괄호도 소괄호로 바꿔서 돌려줌."""
     stack, parts = [], []
@@ -165,8 +165,11 @@ def build_search(conditions: list, display: bool = False) -> str:
                 raise ValueError("닫는 괄호가 여는 괄호보다 먼저 나왔습니다.")
             if stack.pop() != PAIR[ch]:
                 raise ValueError("( )와 { }의 짝이 맞지 않습니다.")
-        piece = opens + ("not " if c.get("부정") else "") + c["기호"] + closes
-        parts.append(piece if i == 0 else f"{c.get('연결', 'and')} {piece}")
+        piece = opens + (("!" if display else "not ") if c.get("부정") else "") + c["기호"] + closes
+        link = c.get("연결", "and")
+        if display and symbols:
+            link = "&" if link == "and" else "|"
+        parts.append(piece if i == 0 else f"{link} {piece}")
     if stack:
         raise ValueError("괄호가 닫히지 않았습니다.")
     text = " ".join(parts) or "참"
@@ -187,19 +190,20 @@ def next_symbol(conditions: list) -> str:
     raise ValueError("조건은 최대 26개(A~Z)까지 쓸 수 있습니다.")
 
 
-def tokens(conditions: list) -> list[dict]:
+def tokens(conditions: list, symbols: bool = False) -> list[dict]:
     """검색식을 눌러 바꿀 수 있는 조각들로(영웅문 하단 검색식처럼). 종류: op(and/or) · open · close · not · sym(조건 기호).
     괄호 조각에는 짝(partner)이 들어 있다(짝이 없으면 없음)."""
     out, stack = [], []
     for i, c in enumerate(conditions):
         if i > 0:
-            out.append({"kind": "op", "text": c.get("연결", "and"), "row": i})
+            link = c.get("연결", "and")
+            out.append({"kind": "op", "text": ("&" if link == "and" else "|") if symbols else link, "row": i})
         for k, ch in enumerate(_marks(c.get("열기"))):
             tok = {"kind": "open", "text": ch, "row": i, "idx": k}
             out.append(tok)
             stack.append(tok)
         if c.get("부정"):
-            out.append({"kind": "not", "text": "not", "row": i})
+            out.append({"kind": "not", "text": "!", "row": i})
         out.append({"kind": "sym", "text": c["기호"], "row": i})
         for k, ch in enumerate(_marks(c.get("닫기"))):
             tok = {"kind": "close", "text": ch, "row": i, "idx": k}
