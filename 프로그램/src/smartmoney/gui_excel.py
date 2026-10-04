@@ -1688,7 +1688,11 @@ class App:
                 frame = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
             except (ValueError, OSError):
                 continue
-            return frame, datetime(*(int(x) for x in match.groups())).date()
+            try:
+                supply = pd.read_excel(path, sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
+            except (ValueError, OSError):
+                supply = None
+            return frame, datetime(*(int(x) for x in match.groups())).date(), supply
         raise ValueError("최근 추천 결과 파일이 없습니다 — 메인 창에서 [추천]을 먼저 돌려 주세요.")
 
     def manage_strategies(self) -> None:
@@ -1711,7 +1715,11 @@ class App:
             if problems:
                 raise engine.StrategyError("\n".join(problems))
             self.events.put(("status", f"전략 '{name}' 계산 중..."))
-            ctx = engine.make_context(valuation, day)
+            try:
+                supply = pd.read_excel(output, sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
+            except (ValueError, OSError):
+                supply = None
+            ctx = engine.make_context(valuation, day, supply=supply)
             result = engine.run(strategy, ctx)
             saved = output.with_name(f"{output.stem}_전략_{name}.xlsx")
             with pd.ExcelWriter(saved, engine="openpyxl") as writer:

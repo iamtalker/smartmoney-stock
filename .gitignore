@@ -10,17 +10,23 @@ build/
 *.xls
 # Result workbooks can be rebuilt; keys and tokens (설정/) must never be recorded.
 output/
+export/
 설정/
 # The performance record is the one thing that cannot be rebuilt (the real, forward test).
-기록/*
-!기록/추천기록.csv
-!기록/종목태그.csv
-!기록/종목태그_기준.md
+프로그램/기록/*
+!프로그램/기록/추천기록.csv
+!프로그램/기록/종목태그.csv
+!프로그램/기록/종목태그_기준.md
 # Raw data (한국투자 일별, OpenDART 재무, 가격 캐시) can be fetched again (2026-09-26); only the
 # list of stocks gone since 2024-09, taken from the old KRX files, is kept in git.
-자료/*
-!자료/사라진_종목_2024-09이후.csv
-!자료/KIND_상장폐지현황.csv
+프로그램/자료/*
+!프로그램/자료/사라진_종목_2024-09이후.csv
+!프로그램/자료/KIND_상장폐지현황.csv
 # 검증 기록(2026-10-03): 전략별 백테스트·검증의 원본 출력과 엑셀 — 다시 만들기 어려운 기록이라 보관
-!기록/검증기록/
-!기록/검증기록/**
+!프로그램/기록/검증기록/
+!프로그램/기록/검증기록/**
+# 삭제한 전략은 보관(되살릴 수 있게) 안 하고 로컬에만
+프로그램/전략/삭제된 전략/
+# 골든 테스트 기준값(계산이 그대로인지 확인하는 기준)
+!프로그램/기록/골든/
+!프로그램/기록/골든/**

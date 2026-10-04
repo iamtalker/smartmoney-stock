@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import queue
 import threading
 from pathlib import Path
 import tkinter as tk
@@ -42,8 +43,19 @@ class StrategyManager:
         self._editing: int | None = None
         self._param_vars: dict[str, tk.StringVar] = {}
         self._kind_keys: list[str] = []
+        self._calls: queue.Queue = queue.Queue()  # 일꾼 스레드가 창에 할 일을 맡기는 줄(창 쪽에서만 실행 — tkinter는 스레드에서 직접 못 만짐)
         self._build()
         self.refresh()
+        self._poll()
+
+    def _poll(self) -> None:
+        try:
+            while True:
+                self._calls.get_nowait()()
+        except queue.Empty:
+            pass
+        if self.window.winfo_exists():
+            self.window.after(150, self._poll)
 
     # ═════════════ 화면 ═════════════
     def _build(self) -> None:
@@ -623,6 +635,8 @@ class StrategyManager:
         old = self._selected()
         if not old:
             return
+        if old in S.PROTECTED:
+            return messagebox.showinfo("이름 바꾸기", f"'{old}'은(는) 기본 전략이라 이름을 바꿀 수 없습니다(복사해서 쓰세요).", parent=self.window)
         name = self._ask_name("이름 바꾸기", old)
         if not name or name == old:
             return
@@ -639,6 +653,8 @@ class StrategyManager:
         name = self._selected()
         if not name:
             return
+        if name in S.PROTECTED:
+            return messagebox.showinfo("삭제", f"'{name}'은(는) 기본 전략이라 지울 수 없습니다.", parent=self.window)
         if not messagebox.askyesno("삭제", f"'{name}' 전략을 삭제할까요?\n(전략/삭제된 전략 폴더로 옮겨지며 되살릴 수 있습니다)", parent=self.window):
             return
         try:
@@ -696,12 +712,15 @@ class StrategyManager:
 
         def work() -> None:
             try:
-                valuation, day = self.latest_valuation()
-                ctx = S.make_context(valuation, day)
+                loaded = self.latest_valuation()
+                valuation, day = loaded[0], loaded[1]
+                supply = loaded[2] if len(loaded) > 2 else None
+                ctx = S.make_context(valuation, day, supply=supply)
                 result = S.run(strategy, ctx)
-                self.window.after(0, lambda: self._show_result(strategy, result, day))
+                self._calls.put(lambda: self._show_result(strategy, result, day))
             except Exception as exc:
-                self.window.after(0, lambda: (self.note.set(""), messagebox.showerror("검색", f"{type(exc).__name__}: {exc}", parent=self.window)))
+                message = f"{type(exc).__name__}: {exc}"
+                self._calls.put(lambda: (self.note.set(""), messagebox.showerror("검색", message, parent=self.window)))
         threading.Thread(target=work, daemon=True).start()
 
     def _show_result(self, strategy: S.Strategy, result: pd.DataFrame, day) -> None:
