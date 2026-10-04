@@ -762,24 +762,31 @@ class StrategyManager:
                 supply = loaded[2] if len(loaded) > 2 else None
                 ctx = S.make_context(valuation, day, supply=supply)
                 result = S.run(strategy, ctx)
-                self._calls.put(lambda: self._show_result(strategy, result, day))
+                counts = S.condition_counts(strategy, ctx)
+                self._calls.put(lambda: self._show_result(strategy, result, day, counts))
             except Exception as exc:
                 message = f"{type(exc).__name__}: {exc}"
                 self._calls.put(lambda: (self.note.set(""), messagebox.showerror("검색", message, parent=self.window)))
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_result(self, strategy: S.Strategy, result: pd.DataFrame, day) -> None:
+    def _show_result(self, strategy: S.Strategy, result: pd.DataFrame, day, counts=None) -> None:
         self.note.set(f"검색 끝 — 후보 {len(result)}개")
-        show_picks_window(self.window, strategy, result, f"{day:%Y-%m-%d}")
+        show_picks_window(self.window, strategy, result, f"{day:%Y-%m-%d}", counts)
 
 
-def show_picks_window(parent, strategy: S.Strategy, result: pd.DataFrame, day_text: str) -> None:
+def show_picks_window(parent, strategy: S.Strategy, result: pd.DataFrame, day_text: str, counts=None) -> None:
     """추천 결과표 — 열 제목을 누르면 그 열로 정렬(영웅문 검색결과처럼)."""
     window = tk.Toplevel(parent)
     window.title(f"{strategy.이름} — {day_text} 기준 검색 결과")
     window.geometry("1000x440")
     shown = result.head(strategy.최대) if len(result) else result
     ttk.Label(window, padding=8, text=f"{strategy.이름} · {day_text} 기준 · 조건을 통과한 후보 {len(result)}개 중 위 {len(shown)}개가 추천 (열 제목을 누르면 정렬)").pack(anchor="w")
+    if counts:
+        line = "조건별 통과 종목 수(각 조건 혼자): " + " · ".join(f"{sym} {n:,}" if n >= 0 else f"{sym} ?" for sym, _desc, n in counts)
+        tip = ""
+        if len(result) < 3 and any(n == 0 for _s, _d, n in counts) is False and len(counts) > 1:
+            tip = "  → 조건 하나하나는 통과하는데 합치면 거의 없다면, 서로 반대 방향인 조건이 섞여 있을 수 있습니다."
+        ttk.Label(window, padding=(8, 0), text=line + tip, foreground="#555555", wraplength=1100, justify="left").pack(anchor="w")
     if result.empty:
         ttk.Label(window, padding=8, text="조건을 만족하는 종목이 없습니다 — 사지 않고 기다립니다.").pack(anchor="w")
         return

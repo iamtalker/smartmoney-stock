@@ -688,6 +688,26 @@ def run(strategy: Strategy, ctx: Context) -> pd.DataFrame:
     return frame
 
 
+def condition_counts(strategy: Strategy, ctx: Context) -> list[tuple[str, str, int]]:
+    """조건 선택 방식 전략의 조건별 통과 종목 수 [(기호, 설명, 개수)] — 조건끼리 부딪혀 결과가 거의 없을 때 어디서 막히는지 보려고.
+    각 조건을 혼자 돌린 개수이고(not은 뒤집은 개수), 조건 목록이 없는 전략은 빈 목록."""
+    if not strategy.조건:
+        return []
+    from smartmoney import strategy_catalog as catalog
+
+    ev = Evaluator(ctx, ctx.base, {})
+    out = []
+    for c in strategy.조건:
+        try:
+            mask = _bool(ev.eval(catalog.expression(c["종류"], c.get("값", {}))))
+            if c.get("부정"):
+                mask = ~mask
+            out.append((c["기호"], catalog.describe(c["종류"], c.get("값", {})), int(mask.sum())))
+        except Exception:
+            out.append((c["기호"], catalog.describe(c["종류"], c.get("값", {})), -1))
+    return out
+
+
 class _Empty(Context):
     def __init__(self):
         self.as_of, self.api_key, self.annual_year = None, "", None
