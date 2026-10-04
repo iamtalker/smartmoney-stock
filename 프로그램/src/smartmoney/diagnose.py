@@ -504,6 +504,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         buy_book = rim if rim and rim > 0 else bps * 0.5
         book_ref = {"buy": min(buy_book, bps), "first": bps, "second": bps * 1.5, "rim": bool(rim and rim > 0)}
     seven_short = years_on_file is not None and years_on_file < LONG_MIN_YEARS
+    used_marks: set[str] = set()
+    whys: list[str] = []
     for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
                         ("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price),
                         ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
@@ -531,23 +533,25 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         else:
             why = "10년 평균 오너어닝이 0 이하이거나 이익 자료가 모자랍니다" if fair is None else "현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다"
             method = "순이익"
-        value, tag = None, ""
+        value, mark = None, ""
         if ni_ref and (ni_ref.get(key) or 0) > 0:
-            value, tag = ni_ref[key], f"참고: {'금융업 — ' if is_financial else ''}순이익 {ni_ref['years']}년 평균 기준, 규칙 밖"
+            value, mark = ni_ref[key], "①"
         elif book_ref:
-            value = book_ref[key]
-            tag = "참고: 장부가(순자산) 기준" + ("(이익 감정사 값)" if key == "buy" and book_ref["rim"] else "(장부가의 절반)" if key == "buy" else
-                                          "(PBR 1배)" if key == "first" else "(그레이엄 상한 PBR 1.5배)") + ", 규칙 밖"
+            value, mark = book_ref[key], "②"
         if value and value > 0:
-            price_lines.append(fair_line(f"{label} [{tag}]", value))
-            price_lines.append(f"  · 규칙대로는 계산되지 않았습니다 — {why}.")
+            price_lines.append(fair_line(f"{label} {mark}", value))
+            used_marks.add(mark)
+            if why not in whys:
+                whys.append(why)
         else:
             price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}. 순이익·순자산(장부가)으로도 구할 수 없습니다(순자산이 0 이하 등).")
-    if book_ref and any("장부가" in line for line in price_lines):
-        price_lines.append("  ※ 장부가 기준 참고 값은 이익으로 가치를 매길 수 없을 때 순자산(BPS)에 배수를 곱한 것입니다. 1차 = 장부가(PBR 1배), 2차 = 그레이엄 상한(PBR 1.5배), "
-                           "사는 선 = 이익 감정사(RIM) 값이 있으면 그 값, 없으면 장부가의 절반(임의 하한). 규칙 밖이라 판정·추천에는 안 쓰고 대략적인 눈금으로만 보세요.")
-    elif any("순이익" in line and "참고" in line for line in price_lines):
-        price_lines.append("  ※ 참고 값은 있는 연도의 평균 순이익으로 같은 식(1차 14.7배, 2차 25배, 지배주주 몫 100%)을 쓴 것이며 규칙 밖입니다(판정·추천에 안 씀).")
+    if used_marks:  # 참고 값 설명은 한 번만(중복 없이)
+        legend = []
+        if "①" in used_marks:
+            legend.append(f"① 순이익 {ni_ref['years']}년 평균 기준")
+        if "②" in used_marks:
+            legend.append("② 장부가(순자산) 기준(1차 PBR 1배, 2차 PBR 1.5배, 사는 선은 이익 감정사 값 또는 장부가의 절반)")
+        price_lines.append("  ※ " + " · ".join(legend) + " — 규칙(10년 오너어닝)으로 계산되지 않아 쓴 참고 값(판정·추천 제외). 이유: " + " / ".join(whys) + ".")
     ref = ni_ref if (seven_short and not is_financial) else None  # 아래 '조심할 점'이 7년 미만 안내에 씀
     if price_lines:
         lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines
@@ -603,22 +607,26 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
     else:
         lines += ["[결론] 가치투자 기준을 통과하지 못했습니다.", "", "[통과하지 못한 이유]"] + [f"- {x}" for x in bad]
-    lines += ["", "[좋은 회사인가]"]
-    if years_on_file:
-        lines.append(f"- {years_on_file:.0f}년 재무를 봤고, " + ("그동안 영업적자가 한 번도 없었습니다." if no_loss else "그동안 영업적자가 난 해가 있습니다."))
+    # 위 [통과한/통과하지 못한 이유]에 이미 나온 내용(영업적자·오너어닝·선택 조건 숫자)은 다시 쓰지 않음(2026-10-04 사용자: 중복 지우기)
+    shown = {item for _, item, _, _, result in checks if item in plain and ((result == PASS) if fixed_ok else (result != PASS))}
+    good_company = []
+    if years_on_file and "10년 영업적자 0년" not in shown:
+        good_company.append(f"- {years_on_file:.0f}년 재무를 봤고, " + ("그동안 영업적자가 한 번도 없었습니다." if no_loss else "그동안 영업적자가 난 해가 있습니다."))
     if roe_now is not None and roe_avg is not None:
-        lines.append(f"- ROE(자기자본이익률)는 최근 {roe_now:.1f}%, 10년 평균 {roe_avg:.1f}%입니다" + (" — 기준 10%를 넘습니다." if roe_avg >= 10 else "."))
-    if op_margin is not None:
-        lines.append(f"- 10년 평균 영업이익률 {op_margin:.1f}%" + (" (기준 7% 이상)." if op_margin >= 7 else "."))
+        good_company.append(f"- ROE(자기자본이익률)는 최근 {roe_now:.1f}%, 10년 평균 {roe_avg:.1f}%입니다" + (" — 기준 10%를 넘습니다." if roe_avg >= 10 else "."))
+    if op_margin is not None and "선택 2개 이상" not in shown:
+        good_company.append(f"- 10년 평균 영업이익률 {op_margin:.1f}%" + (" (기준 7% 이상)." if op_margin >= 7 else "."))
     growth_now = number("영업이익 증가율(%)")  # 최근 보고서 누적 영업이익 ÷ 작년 같은 기간 − 1 (연간 재무보다 최신, 2026-10-03 사용자 요청: 최신 실적 경고)
     if growth_now is not None:
-        lines.append(f"- 올해 누적 영업이익은 작년 같은 기간보다 {growth_now:+.0f}%입니다(최근 보고서 기준).")
-    if debt is not None:
-        lines.append(f"- 부채비율 {debt:.0f}%" + (" — 빚이 적은 편입니다." if debt < 100 else "."))
-    if oe_avg is not None:
-        lines.append(f"- 실제로 남긴 현금(오너어닝)은 10년 평균 {oe_avg:,.0f}억 원입니다.")
+        good_company.append(f"- 올해 누적 영업이익은 작년 같은 기간보다 {growth_now:+.0f}%입니다(최근 보고서 기준).")
+    if debt is not None and "선택 2개 이상" not in shown:
+        good_company.append(f"- 부채비율 {debt:.0f}%" + (" — 빚이 적은 편입니다." if debt < 100 else "."))
+    if oe_avg is not None and "오너어닝 플러스" not in shown:
+        good_company.append(f"- 실제로 남긴 현금(오너어닝)은 10년 평균 {oe_avg:,.0f}억 원입니다.")
     if net_cash is not None and net_cash > 0:
-        lines.append(f"- 회사에 순현금 {net_cash:,.0f}억 원이 있습니다.")
+        good_company.append(f"- 회사에 순현금 {net_cash:,.0f}억 원이 있습니다.")
+    if good_company:
+        lines += ["", "[좋은 회사인가]"] + good_company
     lines += ["", "[싼가]"]  # 현재가와 세 가격(사는 선·1차·2차)은 맨 위 [가격]으로 옮김(2026-10-03 사용자 요청)
     if per is not None:
         lines.append(f"- PER {per:.1f}배, PBR {pbr:.2f}배입니다." if pbr is not None else f"- PER {per:.1f}배입니다.")
