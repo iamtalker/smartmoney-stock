@@ -29,9 +29,9 @@ EXAMPLES = """\
 
 
 class StrategyManager:
-    def __init__(self, root: tk.Tk, on_choose=None, latest_valuation=None) -> None:
-        """on_choose(이름): '이 전략 쓰기'를 누르면 부름. latest_valuation(): (가치평가 표, 기준일) — 시험 실행용."""
-        self.root, self.on_choose, self.latest_valuation = root, on_choose, latest_valuation
+    def __init__(self, root: tk.Tk, on_change=None, latest_valuation=None) -> None:
+        """on_change(): 액티브에 불러온 전략이 바뀌거나 지워지면 부름(메인 창 갱신). latest_valuation(): (가치평가 표, 기준일) — 시험 실행용."""
+        self.root, self.on_change, self.latest_valuation = root, on_change, latest_valuation
         self.window = tk.Toplevel(root)
         self.window.title("전략 관리 — 조건 검색")
         self.window.geometry("1300x780")
@@ -50,7 +50,7 @@ class StrategyManager:
         bar = ttk.Frame(self.window, padding=(10, 6))
         bar.pack(side="bottom", fill="x")
         for text, command, width in (("내 조건식 저장", self.save, 14), ("다른 이름으로 저장", self.save_as, 18), ("검색(시험 실행)", self.try_run, 16),
-                                     ("식 검사", self.check, 9), ("이 전략 쓰기", self.choose, 12), ("도움말", self.show_help, 8)):
+                                     ("식 검사", self.check, 9), ("불러오기 → 액티브", self.load_active, 16), ("도움말", self.show_help, 8)):
             ttk.Button(bar, text=text, command=command, width=width).pack(side="left", padx=2)
         self.note = tk.StringVar()
         ttk.Label(bar, textvariable=self.note, foreground="gray").pack(side="left", padx=10)
@@ -481,8 +481,9 @@ class StrategyManager:
     def refresh(self, pick: str | None = None) -> None:
         names = S.list_strategies()
         self.listbox.delete(0, "end")
+        active = S.active_custom()
         for name in names:
-            self.listbox.insert("end", name)
+            self.listbox.insert("end", ("★ " if name == active else "   ") + name)
         target = pick or self.current
         if target in names:
             self.listbox.selection_set(names.index(target))
@@ -493,7 +494,7 @@ class StrategyManager:
 
     def _selected(self) -> str | None:
         picked = self.listbox.curselection()
-        return self.listbox.get(picked[0]) if picked else None
+        return self.listbox.get(picked[0])[2:].strip() if picked else None
 
     def select(self) -> None:
         name = self._selected()
@@ -631,6 +632,8 @@ class StrategyManager:
             return messagebox.showerror("이름 바꾸기", str(exc), parent=self.window)
         self.current = name
         self.refresh(name)
+        if self.on_change:
+            self.on_change()
 
     def delete(self) -> None:
         name = self._selected()
@@ -644,14 +647,22 @@ class StrategyManager:
             return messagebox.showerror("삭제", str(exc), parent=self.window)
         self.current = None
         self.refresh()
+        if self.on_change:
+            self.on_change()
 
-    def choose(self) -> None:
+    def load_active(self) -> None:
+        """보관된 전략을 메인 창 액티브(드롭다운) 둘째 칸으로 불러온다(액티브는 v9 + 불러온 전략, 두 칸뿐)."""
         name = self._selected()
         if not name:
             return
-        if self.on_choose:
-            self.on_choose(name)
-        self.note.set(f"'{name}' 을(를) 커스텀 전략으로 골랐습니다 — 메인 창에서 [추천]")
+        try:
+            S.set_active_custom(name)
+        except S.StrategyError as exc:
+            return messagebox.showinfo("불러오기", str(exc), parent=self.window)
+        self.refresh(self.current)
+        self.note.set(f"'{name}' 을(를) 액티브로 불러왔습니다(★). 메인 창 드롭다운에서 고르고 [추천]·[검증].")
+        if self.on_change:
+            self.on_change()
 
     # ═════════════ 도움말·시험 실행 ═════════════
     def show_help(self) -> None:
@@ -666,7 +677,7 @@ class StrategyManager:
                            "3. 아래 '검색식'에서 and/or(또는 & | 기호)를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 !(not)이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
                            "4. '순서·매도' 탭에서 추천 순서, 뒤로 보내기, 최대 개수, 매도선을 고릅니다.\n"
                            "5. [검색(시험 실행)]으로 최근 추천 자료에 돌려 보고(결과표의 열 제목을 누르면 정렬), [내 조건식 저장].\n"
-                           "6. [이 전략 쓰기]를 누르면 메인 창의 '커스텀'이 이 전략이 됩니다.\n\n"
+                           "6. [불러오기 → 액티브]를 누르면 이 전략이 메인 창 드롭다운 둘째 칸(★)에 올라가고, 거기서 [추천]·[검증]에 쓰입니다. [전체 성과 검증]은 보관된 전략들을 골라 한 표로 비교합니다.\n\n"
                            "식을 직접 쓰고 싶으면 '설명·식 직접 쓰기' 탭 — 쓸 수 있는 이름·함수는 아래와 전략/도움말.txt에 있습니다.\n\n"
                            + S.FIELD_HELP + "\n\n" + EXAMPLES)
         text.configure(state="disabled")
@@ -739,3 +750,69 @@ def show_picks_window(parent, strategy: S.Strategy, result: pd.DataFrame, day_te
         tree.column(column, width=60 if column == "순위" else 105, anchor="w" if column == "종목명" else "e")
     render(data)
     tree.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+
+def show_compare_window(parent, wide: pd.DataFrame, note: str) -> None:
+    """전체 성과 검증 결과표 — 열 제목을 누르면 정렬."""
+    window = tk.Toplevel(parent)
+    window.title("전체 성과 검증 — 드롭다운 전략 비교")
+    window.geometry("1180x420")
+    ttk.Label(window, padding=8, text=note, wraplength=1140, justify="left").pack(anchor="w")
+    columns = list(wide.columns)
+    tree = ttk.Treeview(window, columns=columns, show="headings", height=12)
+    state = {"column": None, "descending": False}
+
+    def render(frame: pd.DataFrame) -> None:
+        tree.delete(*tree.get_children())
+        for _, row in frame.iterrows():
+            tree.insert("", "end", values=["-" if pd.isna(v) else (f"{v:,.1f}" if isinstance(v, float) else v) for v in row])
+
+    def sort_by(column: str) -> None:
+        descending = state["descending"] = (not state["descending"]) if state["column"] == column else True
+        state["column"] = column
+        market = wide[wide["전략"].astype(str).str.startswith("시장")]
+        rest = wide[~wide["전략"].astype(str).str.startswith("시장")]
+        try:
+            rest = rest.sort_values(column, ascending=not descending, na_position="last")
+        except TypeError:
+            pass
+        render(pd.concat([rest, market]))
+
+    for column in columns:
+        tree.heading(column, text=column, command=lambda c=column: sort_by(c))
+        tree.column(column, width=190 if column == "전략" else 105, anchor="w" if column == "전략" else "e")
+    render(wide)
+    tree.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+
+def ask_strategies(parent, names: list[str], title: str, text: str) -> list[str] | None:
+    """보관된 전략들 중 고르는 창(체크박스, 처음엔 모두 선택). 시작을 누르면 고른 이름들, 취소하면 None."""
+    window = tk.Toplevel(parent)
+    window.title(title)
+    window.geometry("560x520")
+    window.transient(parent)
+    window.grab_set()
+    ttk.Label(window, padding=10, text=text, wraplength=520, justify="left").pack(anchor="w")
+    holder = ttk.Frame(window, padding=(14, 0))
+    holder.pack(fill="both", expand=True)
+    variables = {}
+    for name in names:
+        variables[name] = tk.BooleanVar(value=True)
+        ttk.Checkbutton(holder, text=name, variable=variables[name]).pack(anchor="w", pady=1)
+    result: dict = {"names": None}
+
+    def start() -> None:
+        chosen = [n for n in names if variables[n].get()]
+        if not chosen:
+            return messagebox.showinfo(title, "전략을 하나 이상 고르세요.", parent=window)
+        result["names"] = chosen
+        window.destroy()
+
+    row = ttk.Frame(window, padding=10)
+    row.pack(fill="x")
+    ttk.Button(row, text="모두 선택", command=lambda: [v.set(True) for v in variables.values()]).pack(side="left")
+    ttk.Button(row, text="모두 해제", command=lambda: [v.set(False) for v in variables.values()]).pack(side="left", padx=4)
+    ttk.Button(row, text="시작", command=start, width=10).pack(side="right")
+    ttk.Button(row, text="취소", command=window.destroy, width=10).pack(side="right", padx=4)
+    parent.wait_window(window)
+    return result["names"]

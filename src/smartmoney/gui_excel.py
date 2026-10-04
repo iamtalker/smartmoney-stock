@@ -6,9 +6,11 @@ from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
+import os
 import queue
 import re
 import shutil
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -1136,6 +1138,14 @@ def write_analysis_report(
     sheets["조회 오류"] = (pd.DataFrame(errors, columns=["종목코드", "종목명", "분류", "오류"]), None)
     sheets["조회 기준"] = (pd.DataFrame(metadata.items(), columns=["항목", "값"]), None)
 
+    if friendly:  # 2026-10-04 사용자: 지금 전략(v9)만 — 옛 전략 시트는 빼고 v9 시트와 원자료만 남김(검증용 파일은 그대로 전부)
+        from smartmoney import v4 as v4rule
+
+        keep = (v4rule.SHEET, GUIDE_SHEET, "수급 전체 분석", "가치평가 전체", "조회 오류", "조회 기준")
+        sheets = {name: sheets[name] for name in keep if name in sheets}
+        if GUIDE_SHEET in sheets:
+            sheets[GUIDE_SHEET] = (_v9_guide(), None)
+
     formats = {**NUMBER_FORMATS, change: "0.00"}
     final, output = output, output.with_name(f"~저장중_{output.name}")
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -1272,6 +1282,26 @@ def _guide_frame(period: str, counts: dict[str, int], picks: list[str], rules: R
     return pd.DataFrame(rows, columns=["구분", "항목", "설명"])
 
 
+def _v9_guide() -> pd.DataFrame:
+    """추천 결과 파일의 '읽는 법' — 지금 기본 전략(v9)만 설명(옛 전략 설명은 HISTORY.md·기록/검증기록)."""
+    rows = [
+        ("이 파일", "", ""),
+        ("", "v9 가치 추천", "지금 기본 전략의 추천. 위에서부터 최대 10개. 현재가 / 사는 선(목표주가) / 1차 매도가(절반) / 2차 매도가(나머지 절반)"),
+        ("", "가치평가 전체 · 수급 전체 분석", "그날 종목별 계산 원자료(전략 관리 창의 시험 실행·불러온 전략이 이 표를 씀). 조회 오류·조회 기준은 자료 출처와 못 가져온 종목"),
+        ("v9 규칙", "", ""),
+        ("", "고정 조건", "시총 1,000억↑ · 금융업 제외 · 10년(최소 7년) 영업적자 0년 · 오너어닝 80% 연도 이상 플러스 · ROE 10%(80% 연도)·부채 100% 미만·10년 평균 영업이익률 7% 중 2개 · 재무 주의 신호 없음 · 20일 평균 거래대금 5억↑ · 현금·이익 감정사 모두 +"),
+        ("", "제외", "해외 법인·중국 기업, 영업이익이 계속 줄어드는 회사(최근이 3년 전보다 낮고 직전 해보다도 낮을 때만)"),
+        ("", "순서", "저PER 순위 + 고ROE 순위의 합이 작은 순. 기술·게임·정책 업종이면서 이익이 크게 출렁이면 뒤로. 최대 10개"),
+        ("", "사는 선 · 파는 선", "사는 선 = 두 감정사 중 낮은 쪽 적정가(목표주가, 넘으면 추가 매수 중단). 1차 매도가 = 10년 평균 오너어닝 × 14.7 + 순현금(절반 매도), 2차 매도가 = 오너어닝 수익률 4%(25배) 가격(나머지 절반 매도). 고정 조건이 깨지면 남은 것도 판다"),
+        ("열", "", ""),
+        ("", "영업이익 증가율(%)", "올해 누적 영업이익 ÷ 작년 같은 기간 − 1. −20% 이하면 텔레그램 추천에 경고(⚠)가 붙음 — 연간 재무에는 아직 반영되지 않은 최근 실적 급감 확인용"),
+        ("", "1차·2차 매도가까지(%)", "현재가에서 그 가격까지 오르거나 내려야 하는 비율"),
+        ("주의", "", ""),
+        ("", "추정치", "적정가는 과거 10년 현금흐름에 가정을 얹은 추정. 자세한 사용법은 사용법.md, 규칙·검증 기록은 README.md·HISTORY.md"),
+    ]
+    return pd.DataFrame(rows, columns=["구분", "항목", "설명"])
+
+
 def _style_guide(sheet) -> None:
     section = PatternFill("solid", fgColor=GROUP_COLORS["종합"])
     for column, width in (("A", 16), ("B", 26), ("C", 110)):
@@ -1339,7 +1369,6 @@ STRATEGIES = {
     "E 본질 통과 (수급 후보 중 버핏식 우량·저평가, 수급·가치 균형 순)": (GROUP_PICKS, "본질 통과", "수급 후보 중 버핏 게이트 + 상승여력 > 0, 최종점수 순."),
     "A 수급만 상위 10": (GROUP_SUPPLY_ONLY, None, "수급가격점수 상위 10 — 가장 단순한 비교 기준."),
 }
-CUSTOM_STRATEGY = "커스텀 (전략 관리에서 고른 전략)"  # 2026-10-04: 드롭다운은 v9와 커스텀만 — 나머지 전략은 전략/ 폴더의 글 파일(전략목록.md)
 DEFAULT_STRATEGY = "v9 가치 (주 추천)"  # 2026-10-03 v7에서 이익 추세 제외를 '계속 줄어드는 회사만'으로 → v9 (v6 태그는 불채택)
 RULE_TAG = "v3 (2026-09-26: 10년 고정·거래대금 5억·촉매 5/2/1)"  # frozen 2026-09-26; written into 조회 기준 and results are reused only when it matches — keep the text
 DART_KEY_PATH = Path("설정") / "opendart" / "api_key.dpapi"  # keys under 설정/ (2026-09-26)
@@ -1367,10 +1396,14 @@ class _Relay:
 RULES_SINCE = "20260926_183000"
 # output/ by kind (2026-09-26, user request): 추천 results, 종목분석, and 검증 reports with the past-date
 # results made for them (and by rerun.py) under 검증/기준일별.
-RECOMMEND_DIR = Path("output") / "추천"
-DIAGNOSE_DIR = Path("output") / "종목분석"
-REPORT_DIR = Path("output") / "검증"
-VALIDATION_DIR = REPORT_DIR / "기준일별"
+# 2026-10-04: 사용자가 열어 보는 엑셀(추천·종목분석·검증 보고서)은 맨 위 폴더의 export 로, 검증용 날짜별 파일(백테스트 원자료)은 프로그램 안 output 에 둔다.
+from smartmoney.paths import export_dir
+
+EXPORT_DIR = export_dir()
+RECOMMEND_DIR = EXPORT_DIR / "추천"
+DIAGNOSE_DIR = EXPORT_DIR / "종목분석"
+REPORT_DIR = EXPORT_DIR / "검증"
+VALIDATION_DIR = Path("output") / "검증" / "기준일별"
 _OLD_RESULT_DIRS = (Path("output"), Path("output") / "검증용")  # where results were kept before
 
 
@@ -1547,12 +1580,11 @@ class App:
         strategy = ttk.LabelFrame(body, text="전략", padding=10)
         strategy.pack(fill="x")
         self.strategy = tk.StringVar(value=DEFAULT_STRATEGY)
-        self.custom_name = tk.StringVar(value=self._remembered_custom())
         pick_row = ttk.Frame(strategy)
         pick_row.grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Combobox(pick_row, textvariable=self.strategy, values=(DEFAULT_STRATEGY, CUSTOM_STRATEGY), state="readonly", width=34).pack(side="left")
-        ttk.Label(pick_row, text="커스텀 전략:").pack(side="left", padx=(10, 2))
-        ttk.Label(pick_row, textvariable=self.custom_name, font=("맑은 고딕", 9, "bold")).pack(side="left")
+        self.strategy_box = ttk.Combobox(pick_row, textvariable=self.strategy, values=self._dropdown_values(), state="readonly", width=46)
+        self.strategy_box.pack(side="left")
+        ttk.Label(pick_row, text="← 액티브 2칸: v9 + 전략 관리에서 불러온 전략", foreground="gray").pack(side="left", padx=8)
         ttk.Button(strategy, text="전략 관리", command=self.manage_strategies).grid(row=0, column=2)
         ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
         self.as_of = tk.StringVar(value=f"{datetime.now():%Y%m%d}")
@@ -1571,8 +1603,12 @@ class App:
         ttk.Label(period, text="~").pack(side="left", padx=4)
         ttk.Entry(period, textvariable=self.to_month, width=8).pack(side="left")
         ttk.Label(period, text="이 기간의 과거 성적 (연월)").pack(side="left", padx=6)
-        self.validate_button = ttk.Button(strategy, text="검증", command=self.validate, width=12)
-        self.validate_button.grid(row=2, column=2, pady=(8, 0))
+        verify_row = ttk.Frame(strategy)
+        verify_row.grid(row=2, column=2, pady=(8, 0))
+        self.validate_button = ttk.Button(verify_row, text="검증", command=self.validate, width=12)
+        self.validate_button.pack(side="top")
+        self.compare_button = ttk.Button(verify_row, text="전체 성과 검증", command=self.compare_all, width=12)
+        self.compare_button.pack(side="top", pady=(3, 0))
         strategy.columnconfigure(1, weight=1)
 
         stock = ttk.LabelFrame(body, text="종목 분석", padding=10)
@@ -1591,7 +1627,7 @@ class App:
         data.pack(fill="x", pady=(12, 0))
         self.data_line = tk.StringVar(value="자료 확인 중...")
         ttk.Label(data, textvariable=self.data_line, wraplength=560).pack(side="left")
-        self.buttons = (self.recommend_button, self.validate_button, self.diagnose_button)
+        self.buttons = (self.recommend_button, self.validate_button, self.compare_button, self.diagnose_button)
 
         # 텔레그램 봇(2026-10-04: 프로그램에 합침, 설정에서 켬/끔 — 기본 켬)
         from smartmoney import telegram_bot as tb
@@ -1614,29 +1650,32 @@ class App:
             self.bot_status.set("텔레그램 봇: 꺼짐 (설정에서 켤 수 있음)")
         root.protocol("WM_DELETE_WINDOW", self._close)
         threading.Thread(target=self._data_status, daemon=True).start()
+        if self.auto_collect_enabled():
+            threading.Thread(target=self._auto_collect, daemon=True).start()
         root.after(100, self.poll)
 
     # ---- 전략 엔진(2026-10-04) --------------------------------------------------------------
-    CUSTOM_MEMO = Path("설정") / "커스텀전략.txt"
-
-    def _remembered_custom(self) -> str:
-        try:
-            name = self.CUSTOM_MEMO.read_text(encoding="utf-8").strip()
-        except OSError:
-            name = ""
+    def _active_name(self) -> str:
         from smartmoney import strategy as engine
 
-        names = engine.list_strategies()
-        return name if name in names else ("v9 가치" if "v9 가치" in names else (names[0] if names else "(없음)"))
+        return engine.active_custom()
 
-    def _choose_custom(self, name: str) -> None:
-        self.custom_name.set(name)
-        self.strategy.set(CUSTOM_STRATEGY)
-        try:
-            self.CUSTOM_MEMO.parent.mkdir(parents=True, exist_ok=True)
-            self.CUSTOM_MEMO.write_text(name, encoding="utf-8")
-        except OSError:
-            pass
+    def _dropdown_values(self) -> tuple:
+        """액티브 두 칸: 맨 위 v9, 둘째는 전략 관리에서 불러온 전략(v9를 불러왔으면 둘째 칸은 비움)."""
+        from smartmoney import strategy as engine
+
+        active = self._active_name()
+        return (DEFAULT_STRATEGY,) if active == engine.DEFAULT_NAME else (DEFAULT_STRATEGY, active)
+
+    def _refresh_dropdown(self) -> None:
+        """전략 관리에서 불러온 전략이 바뀌면 둘째 칸을 새로 채우고 그 전략을 고른 상태로 둔다."""
+        values = self._dropdown_values()
+        self.strategy_box.configure(values=values)
+        self.strategy.set(values[-1])
+
+    def _engine_name(self, label: str) -> str | None:
+        """액티브 글 → 엔진 전략 이름. 기본 v9는 옛 추천 파이프라인이라 None, 둘째 칸은 불러온 전략 이름 그대로."""
+        return None if label == DEFAULT_STRATEGY else label
 
     def _latest_valuation(self):
         """가장 최근 추천 결과 파일의 '가치평가 전체'와 그 기준일 — 전략 시험 실행용."""
@@ -1658,20 +1697,20 @@ class App:
         if getattr(self, "manager", None) is not None and self.manager.window.winfo_exists():
             self.manager.window.lift()
             return
-        self.manager = StrategyManager(self.root, on_choose=self._choose_custom, latest_valuation=self._latest_valuation)
+        self.manager = StrategyManager(self.root, on_change=self._refresh_dropdown, latest_valuation=self._latest_valuation)
 
     def _custom_picks(self, output: Path, day) -> None:
-        """커스텀 전략으로 방금 만든 추천 결과의 가치평가 표를 돌려 추천을 보여 줌(스레드에서)."""
+        """불러온 전략으로 방금 만든 추천 결과의 가치평가 표를 돌려 추천을 보여 줌(스레드에서)."""
         from smartmoney import strategy as engine
 
-        name = self.custom_name.get()
+        name = self._engine_name(getattr(self, "mode", ("", ""))[1]) or "v9 가치"
         try:
             strategy = engine.load(name)
             valuation = pd.read_excel(output, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
             problems = engine.check(strategy)
             if problems:
                 raise engine.StrategyError("\n".join(problems))
-            self.events.put(("status", f"커스텀 전략 '{name}' 계산 중..."))
+            self.events.put(("status", f"전략 '{name}' 계산 중..."))
             ctx = engine.make_context(valuation, day)
             result = engine.run(strategy, ctx)
             saved = output.with_name(f"{output.stem}_전략_{name}.xlsx")
@@ -1681,7 +1720,40 @@ class App:
                 pd.DataFrame({"전략 내용": engine.describe(strategy).splitlines()}).to_excel(writer, sheet_name="전략 내용", index=False)
             self.events.put(("custom_done", strategy, result, f"{day:%Y-%m-%d}" if day else f"{datetime.now():%Y-%m-%d}", str(saved)))
         except Exception as exc:
-            self.events.put(("fail", "커스텀 전략 오류", f"{type(exc).__name__}: {exc}"))
+            self.events.put(("fail", "전략 오류", f"{type(exc).__name__}: {exc}"))
+
+    # ---- 프로그램을 열면 신규 데이터 자동 수집(2026-10-04: 윈도우 시작 때 받던 방식을 바꿈) ----------
+    AUTO_COLLECT_FILE = Path("설정") / "자동수집.txt"
+
+    @classmethod
+    def auto_collect_enabled(cls) -> bool:
+        try:
+            return cls.AUTO_COLLECT_FILE.read_text(encoding="utf-8").strip() != "0"
+        except OSError:
+            return True
+
+    @classmethod
+    def set_auto_collect(cls, value: bool) -> None:
+        cls.AUTO_COLLECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        cls.AUTO_COLLECT_FILE.write_text("1" if value else "0", encoding="utf-8")
+
+    def _auto_collect(self) -> None:
+        """collect_data.py(한국투자 일별 수급·가격을 최근 거래일까지 — 있는 날은 안 받음)를 따로 돌려 자료를 새로 채운다."""
+        import subprocess
+
+        self.events.put(("data_line", "신규 데이터 확인 중(자동)..."))
+        try:
+            done = subprocess.run(
+                [sys.executable, "-W", "ignore", str(Path(__file__).with_name("collect_data.py"))],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3 * 3600, cwd=Path.cwd(),
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            lines = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+            note = lines[-1] if lines else "신규 데이터 확인 끝"
+            self.events.put(("status", f"자동 수집: {note[:80]}"))
+        except Exception as exc:
+            self.events.put(("status", f"자동 수집 실패: {exc}"))
+        self._data_status()
 
     def _restart_bot(self, tries: int = 0) -> None:
         """끄는 중이면(긴 대기 중) 멈출 때까지 기다렸다가 켬."""
@@ -1782,6 +1854,9 @@ class App:
         bot_token = tk.StringVar()
         bot_row = len(rows) + 1
         ttk.Separator(frame).grid(row=bot_row, column=0, columnspan=3, sticky="ew", pady=6)
+        auto_on = tk.BooleanVar(value=self.auto_collect_enabled())
+        ttk.Checkbutton(frame, text="프로그램을 열면 신규 데이터 자동으로 받기 (기본 켬 — 이미 받은 날은 건너뜀)", variable=auto_on).grid(
+            row=bot_row + 5, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Checkbutton(frame, text="텔레그램 봇 켜기 (프로그램을 열면 같이 켜짐 — 기본 켬)", variable=bot_on).grid(
             row=bot_row + 1, column=0, columnspan=3, sticky="w")
         ttk.Label(frame, text="봇 토큰").grid(row=bot_row + 2, column=0, sticky="w", pady=3)
@@ -1806,6 +1881,7 @@ class App:
                     messagebox.showerror("봇 토큰", str(exc))
                     return
                 self.bot.stop()  # 새 토큰으로 다시 켜기 위해 먼저 끔
+            self.set_auto_collect(auto_on.get())
             tb.set_enabled(bot_on.get())
             if bot_on.get():
                 self._restart_bot()
@@ -1814,7 +1890,7 @@ class App:
             window.destroy()
             self.status.set("설정 저장됨")
 
-        ttk.Button(frame, text="저장", command=save).grid(row=bot_row + 4, column=2, sticky="e")
+        ttk.Button(frame, text="저장", command=save).grid(row=bot_row + 6, column=2, sticky="e")
 
     def show_strategy(self) -> None:
         # Editing always means the user's own rules (2026-09-26, user request): switch to 사용자 조건.
@@ -1940,10 +2016,10 @@ class App:
         ).start()
 
     def validate(self) -> None:
-        if self.strategy.get() == CUSTOM_STRATEGY:
-            name = self.custom_name.get()
+        if self._engine_name(self.strategy.get()):
+            name = self._engine_name(self.strategy.get())
             if not messagebox.askyesno(
-                "커스텀 전략 검증",
+                "전략 검증",
                 f"'{name}' 전략을 저장된 기준일별 결과(2020-04~2026-06, 약 75개 기준일)에 돌려 구간별 성적을 v9·시장과 비교합니다.\n"
                 "• 새로 내려받는 자료는 없고 가격 이력과 저장된 재무만 씁니다.\n"
                 "• 처음 한 번은 수십 분 걸릴 수 있고, 같은 내용으로 다시 하면 저장된 결과를 써서 빠릅니다.\n"
@@ -1977,6 +2053,43 @@ class App:
             return
         self._busy(True)
         threading.Thread(target=self._validate, args=(strategy, days, rules), daemon=True).start()
+
+    def compare_all(self) -> None:
+        """전체 성과 검증: 드롭다운에 올린 전략(맨 위 v9 포함)의 과거 성적을 한 표로. 이미 계산한 전략은 저장된 성적을 그대로 쓴다."""
+        from smartmoney import strategy as engine
+        from smartmoney.strategy_window import ask_strategies
+
+        saved = engine.list_strategies()
+        if engine.DEFAULT_NAME in saved:  # v9가 맨 위
+            saved = [engine.DEFAULT_NAME] + [n for n in saved if n != engine.DEFAULT_NAME]
+        names = ask_strategies(
+            self.root, saved, "전체 성과 검증",
+            "보관된 전략 중 비교할 전략을 고르세요(처음엔 모두 선택).\n"
+            "• 전략 내용이 그대로고 채점할 기준일이 같으면 저장된 성적을 그대로 씁니다(다시 계산하지 않음).\n"
+            "• 새 전략이나 고친 전략만 계산하며, 처음 한 번은 수십 분 걸릴 수 있습니다.\n"
+            "• 2024-12~2026-03의 16개 기준일은 옛 형식 파일이라 모든 전략에서 같이 빠집니다.")
+        if not names:
+            return
+        self._busy(True)
+        threading.Thread(target=self._compare_all, args=(names,), daemon=True).start()
+
+    def _compare_all(self, names: list[str]) -> None:
+        from smartmoney import strategy_backtest as backtest
+
+        try:
+            wide, computed, skipped = backtest.compare(
+                names, progress=lambda i, n, label, phase: self.events.put(("status", f"전체 성과 검증 {i}/{n} — {label}")))
+            EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+            out = EXPORT_DIR / f"전체성과검증_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+            with pd.ExcelWriter(out, engine="openpyxl") as writer:
+                wide.to_excel(writer, sheet_name="한눈에 비교", index=False)
+                pd.DataFrame({"옛 형식이라 뺀 기준일": skipped}).to_excel(writer, sheet_name="뺀 기준일", index=False)
+            reused = [n for n in names if n not in computed]
+            note = (f"전략 {len(names)}개 비교 — 새로 계산 {len(computed)}개({', '.join(computed) or '없음'}), 저장된 성적 사용 {len(reused)}개. "
+                    f"누적%·최대 낙폭%는 구간별(A 2020-04~2021-11 · B 2021-12~2023-12 · C 2024-01~2026-06), 옛 형식 {len(skipped)}개 기준일 제외. 열 제목을 누르면 정렬. 파일: {out}")
+            self.events.put(("compare_done", wide, note, str(out)))
+        except Exception as exc:
+            self.events.put(("fail", "전체 성과 검증 오류", f"{type(exc).__name__}: {exc}"))
 
     def _validate_custom(self, name: str) -> None:
         from smartmoney import strategy as engine
@@ -2205,11 +2318,19 @@ class App:
                     self.data_line.set(event[1])
                 elif kind == "bot_status":
                     self.bot_status.set(f"텔레그램 봇: {event[1]}")
-                elif kind == "done" and getattr(self, "mode", ("", ""))[1] == CUSTOM_STRATEGY:  # 커스텀 전략 추천
+                elif kind == "done" and self._engine_name(getattr(self, "mode", ("", DEFAULT_STRATEGY))[1]):  # 드롭다운에 올린 전략 추천
                     output = Path(event[1])
-                    self.status.set("재무 계산 끝 — 커스텀 전략 적용 중...")
+                    self.status.set("재무 계산 끝 — 전략 적용 중...")
                     day = getattr(self, "run_day", None)
                     threading.Thread(target=self._custom_picks, args=(output, day), daemon=True).start()
+                elif kind == "compare_done":
+                    _, wide, note, saved = event
+                    self._busy(False)
+                    self.status.set("전체 성과 검증 완료")
+                    from smartmoney.strategy_window import show_compare_window
+
+                    show_compare_window(self.root, wide, note)
+                    _open(saved)
                 elif kind == "custom_done":
                     _, strategy, result, day_text, saved = event
                     self._busy(False)

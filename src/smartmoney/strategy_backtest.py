@@ -120,6 +120,35 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
     return pd.DataFrame(rows + market_rows), {}
 
 
+SCORE_FILE = CACHE_DIR.parent / "성과.json"
+
+
+def _days_signature(days: list[str]) -> str:
+    return hashlib.sha1(",".join(days).encode("utf-8")).hexdigest()[:12]
+
+
+def _load_scores() -> dict:
+    try:
+        return json.loads(SCORE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def scored_table(strategy: S.Strategy, days: list[str], progress=None, indexes=None, cache=None) -> tuple[pd.DataFrame, bool]:
+    """(그 전략의 구간별 성적표, 저장된 결과를 썼는가). 전략 내용과 채점 기준일이 같으면 저장해 둔 성적을 그대로 씀(다시 계산하지 않음)."""
+    key, day_key = _signature(strategy), _days_signature(days)
+    store = _load_scores()
+    saved = store.get(key)
+    if saved and saved.get("days") == day_key:
+        return pd.DataFrame(saved["rows"]), True
+    picks = picks_by_day(strategy, days, progress)
+    table, _ = score(strategy, picks, days, indexes if indexes is not None else index_series(), cache if cache is not None else {})
+    store[key] = {"name": strategy.이름, "days": day_key, "rows": json.loads(table.to_json(orient="records", force_ascii=False))}
+    SCORE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SCORE_FILE.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    return table, False
+
+
 def backtest(strategy: S.Strategy, progress=None, use_cache: bool = True, baseline: str | None = "v9 가치") -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """(구간별 성적표, 날짜별 추천표, 뺀 기준일). baseline(기본 v9 가치) 전략을 같은 날들로 함께 채점해 비교한다."""
     problems = S.check(strategy)
@@ -128,15 +157,53 @@ def backtest(strategy: S.Strategy, progress=None, use_cache: bool = True, baseli
     days, skipped = available_days()
     picks = picks_by_day(strategy, days, progress, use_cache)
     indexes, cache = index_series(), {}
-    table, _ = score(strategy, picks, days, indexes, cache)
+    table, _ = scored_table(strategy, days, progress, indexes, cache) if use_cache else score(strategy, picks, days, indexes, cache)
     if baseline and baseline != strategy.이름 and baseline in S.list_strategies():
         base = S.load(baseline)
-        base_table, _ = score(base, picks_by_day(base, days, progress, use_cache), days, indexes, cache)
+        base_table, _ = scored_table(base, days, progress, indexes, cache)
         ours = table[table["전략"] == strategy.이름]
         market = table[table["전략"].str.startswith("시장")]
         base_rows = base_table[base_table["전략"] == base.이름]
         table = pd.concat([ours, base_rows, market], ignore_index=True)
     return table, picks, skipped
+
+
+def compare(names: list[str], progress=None) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """저장된 전략들(이름)의 성과를 한 표로(전체 성과 검증). 이미 계산한 전략은 저장된 성적을 그대로 씀.
+    (한눈에 비교표, 새로 계산한 전략들, 뺀 기준일)."""
+    days, skipped = available_days()
+    indexes, cache = index_series(), {}
+    rows, computed, market = [], [], None
+    for number, name in enumerate(names, 1):
+        strategy = S.load(name)
+        problems = S.check(strategy)
+        if problems:
+            raise S.StrategyError(f"'{name}': " + "; ".join(problems))
+        if progress:
+            progress(number, len(names), name, "확인")
+        table, reused = scored_table(strategy, days, (lambda i, n, d, _nm=name: progress(number, len(names), f"{_nm} — {d} 기준 추천 계산", "계산")) if progress else None, indexes, cache)
+        if not reused:
+            computed.append(name)
+        ours = table[table["전략"] == strategy.이름]
+        row = {"전략": name}
+        for _, r in ours.iterrows():
+            tag = r["구간"].split()[0]
+            row[f"{tag} 누적%"], row[f"{tag} 낙폭%"] = r["누적%"], r["최대 낙폭%"]
+        row["기준일당 종목"] = round(float(ours["기준일당 종목"].mean()), 1) if len(ours) else None
+        rows.append(row)
+        if market is None:
+            m = table[table["전략"].str.startswith("시장")]
+            market = {"전략": "시장(같은 날 같은 금액)"}
+            for _, r in m.iterrows():
+                tag = r["구간"].split()[0]
+                market[f"{tag} 누적%"], market[f"{tag} 낙폭%"] = r["누적%"], r["최대 낙폭%"]
+    wide = pd.DataFrame(rows)
+    cumulative = [c for c in wide.columns if c.endswith("누적%")]
+    wide.insert(1, "세 구간 누적 합", wide[cumulative].sum(axis=1, skipna=True).round(1))
+    wide = wide.sort_values("세 구간 누적 합", ascending=False).reset_index(drop=True)
+    if market:
+        wide = pd.concat([wide, pd.DataFrame([{**market, "세 구간 누적 합": round(sum(v for k, v in market.items() if k.endswith("누적%") and v is not None), 1)}])], ignore_index=True)
+    return wide, computed, skipped
 
 
 if __name__ == "__main__":

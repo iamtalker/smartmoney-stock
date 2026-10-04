@@ -769,9 +769,12 @@ def rename(old: str, new: str, folder: Path = STRATEGY_DIR) -> None:
     if _path(new, folder).exists():
         raise StrategyError(f"'{new}' 전략이 이미 있습니다.")
     strategy = load(old, folder)
+    was_active = active_custom() == old
     strategy.이름 = new
     save(strategy, folder, overwrite=False)
     _path(old, folder).unlink()
+    if was_active:
+        set_active_custom(new)
     write_catalog(folder)
 
 
@@ -966,3 +969,24 @@ def finish(strategy: Strategy) -> Strategy:
         compiled = catalog.compile_screen(strategy.화면)
         strategy.순서, strategy.뒤로, strategy.매도 = compiled["순서"], compiled["뒤로"], compiled["매도"]
     return strategy
+
+# ───────────────────────── 액티브(메인 창 드롭다운) 2칸: v9 + 커스텀(2026-10-04) ─────────────────────────
+ACTIVE_FILE = Path("설정") / "커스텀전략.txt"
+DEFAULT_NAME = "v9 가치"  # 액티브 첫 칸(기본) — 전략 파일 이름
+
+
+def active_custom() -> str:
+    """커스텀 칸에 불러온 전략 이름(없거나 지워졌으면 v9 가치)."""
+    try:
+        name = ACTIVE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        name = ""
+    return name if name in list_strategies() else DEFAULT_NAME
+
+
+def set_active_custom(name: str) -> None:
+    """저장된 전략을 커스텀 칸에 불러온다."""
+    if name not in list_strategies():
+        raise StrategyError(f"'{name}' 전략이 없습니다.")
+    ACTIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVE_FILE.write_text(name, encoding="utf-8")
