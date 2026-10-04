@@ -818,6 +818,27 @@ def delete(name: str, folder: Path = STRATEGY_DIR) -> Path:
     return target
 
 
+def default_strategies() -> list["Strategy"]:
+    """기본 전략들(v9·v7·v5·v4·v3·D·A·차트 시험 4개) — 원본은 make_strategies.py."""
+    from smartmoney.make_strategies import SPECS
+
+    return [Strategy.from_dict(spec.to_dict()) for spec in SPECS]
+
+
+def restore_defaults(folder: Path = STRATEGY_DIR) -> tuple[list[str], list[str]]:
+    """빠진 기본 전략을 저장된 목록에 다시 넣는다. 이미 있는 전략(고쳤거나 같은 이름으로 따로 만든 것 포함)은 건드리지 않는다.
+    (새로 넣은 이름들, 이미 있어서 그대로 둔 이름들)."""
+    added, kept = [], []
+    existing = set(list_strategies(folder))
+    for spec in default_strategies():
+        if spec.이름 in existing:
+            kept.append(spec.이름)
+        else:
+            save(spec, folder, overwrite=False)
+            added.append(spec.이름)
+    return added, kept
+
+
 def describe(strategy: Strategy) -> str:
     lines = [f"## {strategy.이름}", ""]
     if strategy.설명:

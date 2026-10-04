@@ -74,6 +74,7 @@ class StrategyManager:
         crud.pack(fill="x", pady=(4, 0))
         for column, (text, command) in enumerate((("새 전략", self.new), ("복사", self.copy), ("이름", self.rename), ("삭제", self.delete))):
             ttk.Button(crud, text=text, command=command, width=6).grid(row=0, column=column, padx=1)
+        ttk.Button(left, text="기본 전략 되살리기", command=self.restore_defaults).pack(fill="x", pady=(4, 0))
         self.listbox = tk.Listbox(left, width=26, height=10, exportselection=False, selectmode="extended")
         self.listbox.pack(fill="both", expand=True, pady=6)
         self.listbox.bind("<<ListboxSelect>>", lambda _e: self.select())
@@ -639,6 +640,18 @@ class StrategyManager:
             return messagebox.showerror("다른 이름으로 저장", str(exc), parent=self.window)
         self.refresh(name)
         self.note.set(f"'{name}'으로 저장했습니다.")
+
+    def restore_defaults(self) -> None:
+        """기본 전략(v9·v7·v5·v4·v3·D·A·차트 시험)을 저장된 목록에 다시 넣는다 — 지운 것만 추가, 이미 있는 전략은 그대로."""
+        try:
+            added, kept = S.restore_defaults()
+        except S.StrategyError as exc:
+            return messagebox.showerror("기본 전략", str(exc), parent=self.window)
+        self.refresh(added[0] if added else self.current)
+        if added:
+            self.note.set(f"기본 전략 {len(added)}개를 다시 넣었습니다: {', '.join(added)} (이미 있는 {len(kept)}개는 그대로)")
+        else:
+            self.note.set("빠진 기본 전략이 없습니다(모두 저장돼 있음).")
 
     # ═════════════ 만들기·복사·이름·삭제 ═════════════
     def _ask_name(self, title: str, initial: str = "") -> str | None:
