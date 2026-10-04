@@ -305,6 +305,7 @@ SELL_KINDS = (
     "1차 매도가(보통 적정가)에서 전부 판다",
     "현재가 +N%에서 전부 판다",
     "현재가 +N%에서 절반, +M%에서 나머지 절반",
+    "팔지 않는다(끝까지 보유)",
 )
 SELL_PARAMS = {SELL_KINDS[3]: [("n", "N(%)", 20)], SELL_KINDS[4]: [("n", "N(%)", 20), ("m", "M(%)", 50)]}
 
@@ -318,6 +319,8 @@ def sell_lines(kind: str, values: dict | None = None) -> list:
         return [{"이름": "1차 매도가(보통 적정가)", "가격": NORMAL, "비중": 50}, {"이름": "2차 매도가(오너어닝 수익률 4%)", "가격": SECOND, "비중": 50}]
     if kind == SELL_KINDS[2]:
         return [{"이름": "매도가(보통 적정가)", "가격": NORMAL, "비중": 100}]
+    if kind == SELL_KINDS[5]:
+        return []  # 매도선 없음 — 가격으로는 팔지 않는다(옛 D-V2·수급 전략의 방식, 백테스트는 끝까지 보유로 계산)
     if kind == SELL_KINDS[3]:
         return [{"이름": f"+{_number(n)}%", "가격": f"현재가 * {_number(1 + n / 100)}", "비중": 100}]
     return [{"이름": f"+{_number(n)}%", "가격": f"현재가 * {_number(1 + n / 100)}", "비중": 50},
