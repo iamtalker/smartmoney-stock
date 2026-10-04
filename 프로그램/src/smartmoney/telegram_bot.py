@@ -191,6 +191,14 @@ def save_token(token: str) -> None:
     TOKEN_PATH.write_bytes(_dpapi_transform(token.encode("utf-8"), protect=True))
 
 
+def saved_token() -> str:
+    """저장된 봇 토큰(없거나 못 읽으면 빈 글) — 설정 창이 다른 키처럼 가려진 채로 보여 주려고."""
+    try:
+        return _dpapi_transform(TOKEN_PATH.read_bytes(), protect=False).decode("utf-8") if TOKEN_PATH.exists() else ""
+    except Exception:
+        return ""
+
+
 def owner_saved() -> bool:
     return OWNER_PATH.exists()
 

@@ -1859,7 +1859,8 @@ class App:
         # 텔레그램 봇 켬/끔·토큰(2026-10-04, 기본 켬)
         tb = self.tb
         bot_on = tk.BooleanVar(value=tb.is_enabled())
-        bot_token = tk.StringVar()
+        saved_token = tb.saved_token()
+        bot_token = tk.StringVar(value=saved_token)
         bot_row = len(rows) + 1
         ttk.Separator(frame).grid(row=bot_row, column=0, columnspan=3, sticky="ew", pady=6)
         auto_on = tk.BooleanVar(value=self.auto_collect_enabled())
@@ -1869,7 +1870,7 @@ class App:
             row=bot_row + 1, column=0, columnspan=3, sticky="w")
         ttk.Label(frame, text="봇 토큰").grid(row=bot_row + 2, column=0, sticky="w", pady=3)
         ttk.Entry(frame, textvariable=bot_token, show="*", width=44).grid(row=bot_row + 2, column=1, padx=8)
-        ttk.Label(frame, text="저장됨 — 바꿀 때만 입력" if tb.token_saved() else "아직 없음 — 아래 방법으로 받아 넣기",
+        ttk.Label(frame, text="저장돼 있음(가려서 보임) — 바꿀 때만 고치세요" if saved_token else "아직 없음 — 아래 방법으로 받아 넣기",
                   foreground="gray").grid(row=bot_row + 2, column=2, sticky="w")
         ttk.Label(
             frame, justify="left", wraplength=620, foreground="gray",
@@ -1882,7 +1883,7 @@ class App:
                 save_api_key(dart.get().strip(), DART_KEY_PATH)
             kis.save_keys(kis_key.get(), kis_secret.get())
             nh.save_keys(nh_key.get(), nh_secret.get())
-            if bot_token.get().strip():
+            if bot_token.get().strip() and bot_token.get().strip() != saved_token:
                 try:
                     tb.save_token(bot_token.get())
                 except ValueError as exc:
