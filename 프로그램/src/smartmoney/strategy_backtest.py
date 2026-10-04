@@ -112,7 +112,7 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
             continue
         lines = [(w / total, {(r.기준일, r.종목코드): getattr(r, f"매도{i}") for r in frame.itertuples() if pd.notna(getattr(r, f"매도{i}"))})
                  for i, w in enumerate(weights, 1)] if strategy.매도 else None
-        result = portfolio(frame.reset_index(drop=True), indexes, cache, SELL, None, None, None, lines)
+        result = portfolio(frame.reset_index(drop=True), indexes, cache, LINE_SELL, None, None, None, lines)
         p, m = result["포트폴리오"], result["시장"]
         rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": p["누적 수익%(지금까지)"],
                      "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일당 종목": round(len(frame) / max(len(part_days), 1), 1),
@@ -124,7 +124,8 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
 
 
 SCORE_FILE = CACHE_DIR.parent / "성과.json"
-SCORE_VERSION = ":v2"  # 성적표 열이 바뀌면 올려서 옛 저장본을 버림(v2: 추천 건수·매수 기준일, 시장을 전략별로)
+LINE_SELL = "지정 선에 닿으면 전부 매도"  # 매도선마다 그 선에 처음 닿는 날 비중만큼 판다(사는 선과 무관)
+SCORE_VERSION = ":v3"  # 성적표 열이 바뀌면 올려서 옛 저장본을 버림(v2: 추천 건수·매수 기준일, 시장을 전략별로)
 LOW_SAMPLE = 30        # 추천 건수가 이보다 적으면 성적을 믿기 어렵다는 표시
 
 

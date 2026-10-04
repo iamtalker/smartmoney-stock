@@ -626,7 +626,7 @@ class StrategyManager:
         try:
             conditions = [{"기호": "A", "종류": "시총이상", "값": {"x": 1000}, "부정": False, "연결": "and", "열기": "", "닫기": ""},
                           {"기호": "B", "종류": "PER양수", "값": {}, "부정": False, "연결": "and", "열기": "", "닫기": ""}]
-            screen = {"순서": ["PER 낮은 순"], "뒤로": "", "매도": C.SELL_KINDS[3], "매도값": {"n": 20}}
+            screen = {"순서": ["PER 낮은 순"], "뒤로": "", "매도": C.SELL_KINDS[1], "매도값": {}}  # 매도 기본 = v9와 같은 1차·2차 반반(오너어닝 기준 가격) — 순서·매도 탭에서 바꾸세요
             S.save(S.Strategy(이름=name, 조건=conditions, 화면=screen, 최대=10), overwrite=False)
         except S.StrategyError as exc:
             return messagebox.showerror("새 전략", str(exc), parent=self.window)

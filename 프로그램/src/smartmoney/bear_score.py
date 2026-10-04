@@ -190,6 +190,10 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
                 out = sorted(set(below[:1]) | set(trail[:1]))
         second = out[0] if len(out) else None
         return (sell_at(hit) + (sell_at(second) if second is not None else held)) / 2
+    if method == "지정 선에 닿으면 전부 매도":
+        # 전략 엔진(2026-10-04): 사용자가 정한 매도선(growth 자리)에 처음 닿는 날 판다. 사는 선(target)과 무관 — 사는 선이 없거나 선보다 커도 매도선을 그대로 씀.
+        reached_line = path[path >= growth].index if growth is not None else []
+        return sell_at(reached_line[0]) if len(reached_line) else held
     if method == "성장 감정사 가격에 전부 매도":
         # 목표가(비관적 적정가)는 '그만 사는 선', 파는 선은 성장 감정사(낙관적 적정가). 없으면 목표가.
         line = growth if growth is not None and target is not None and growth > target else target
