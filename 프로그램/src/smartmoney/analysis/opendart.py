@@ -127,8 +127,23 @@ def _request(url: str, *, binary: bool = False) -> bytes | dict:
         raise RuntimeError("OpenDART 응답을 JSON으로 읽을 수 없습니다.") from None
 
 
+_CORP_MEMO: dict[tuple, dict] = {}
+
+
 def load_corp_codes(api_key: str, cache_path: Path) -> dict[str, dict[str, str]]:
-    """Return stock-code to company metadata, caching only the public ZIP."""
+    """Return stock-code to company metadata, caching only the public ZIP.
+    2026-10-04: 같은 파일(수정 시각 같음)이면 풀어 둔 결과를 프로세스 안에서 다시 씀 — 한 번에 0.5초라 종목마다 부르면 몇 분이 걸렸음.
+    돌려주는 사전은 읽기만 한다(고치지 말 것)."""
+    stamp = (str(cache_path), cache_path.stat().st_mtime_ns if cache_path.exists() else None)
+    if stamp[1] is not None and stamp in _CORP_MEMO:
+        return _CORP_MEMO[stamp]
+    result = _load_corp_codes(api_key, cache_path)
+    stamp = (str(cache_path), cache_path.stat().st_mtime_ns if cache_path.exists() else None)
+    _CORP_MEMO[stamp] = result
+    return result
+
+
+def _load_corp_codes(api_key: str, cache_path: Path) -> dict[str, dict[str, str]]:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if cache_path.exists():
         payload = cache_path.read_bytes()

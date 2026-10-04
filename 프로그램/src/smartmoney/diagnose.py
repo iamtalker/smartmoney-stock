@@ -75,8 +75,23 @@ def _supply_top(code: str, end: date) -> bool | None:
     return code in set(pool["종목코드"])
 
 
+_TEN_MEMO: dict[tuple, pd.DataFrame] = {}
+
+
 def _ten_years(api_key: str, code: str, annual_year: int, fs_label: str) -> pd.DataFrame:
-    """Yearly lines from the same four annual reports the v3 view reads (cached, no new calls)."""
+    """Yearly lines from the same four annual reports the v3 view reads (cached, no new calls).
+    2026-10-04: 비어 있지 않은 결과는 프로세스 안에서 다시 씀(전략 시험·백테스트가 같은 종목을 수없이 부름). 복사본을 돌려줌."""
+    key = (code, annual_year, fs_label)
+    if key in _TEN_MEMO:
+        return _TEN_MEMO[key].copy()
+    table = _ten_years_uncached(api_key, code, annual_year, fs_label)
+    if len(table):
+        _TEN_MEMO[key] = table
+        return table.copy()
+    return table
+
+
+def _ten_years_uncached(api_key: str, code: str, annual_year: int, fs_label: str) -> pd.DataFrame:
     corps = load_corp_codes(api_key, CORP_CODE_PATH)
     corp = corps.get(code)
     fs_div = next((key for key, label in FS_NAMES.items() if label == fs_label), "CFS")

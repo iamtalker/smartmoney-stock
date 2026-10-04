@@ -2175,7 +2175,6 @@ class App:
         as_of=None, start=None, rules: RuleParams = FROZEN_RULES, result_dir: Path | None = None,
     ) -> None:
         try:
-            output_dir = Path.cwd() / "output"
             self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
             files, flow_note = kis_flow_files(
                 files, months, start, as_of, required=files is None,
