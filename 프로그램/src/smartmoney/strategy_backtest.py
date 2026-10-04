@@ -107,20 +107,29 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
         part_days = [d for d in days if first <= d <= last]
         frame = picks[(picks["기준일"] >= first) & (picks["기준일"] <= last)] if len(picks) else picks
         if frame.empty:
-            rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": None, "최대 낙폭%": None, "기준일당 종목": 0.0})
+            rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": None, "최대 낙폭%": None, "기준일당 종목": 0.0,
+                         "추천 건수": 0, "매수 기준일": 0})
             continue
         lines = [(w / total, {(r.기준일, r.종목코드): getattr(r, f"매도{i}") for r in frame.itertuples() if pd.notna(getattr(r, f"매도{i}"))})
                  for i, w in enumerate(weights, 1)] if strategy.매도 else None
         result = portfolio(frame.reset_index(drop=True), indexes, cache, SELL, None, None, None, lines)
         p, m = result["포트폴리오"], result["시장"]
         rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": p["누적 수익%(지금까지)"],
-                     "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일당 종목": round(len(frame) / max(len(part_days), 1), 1)})
-        market_rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": "시장(같은 날 같은 금액)",
+                     "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일당 종목": round(len(frame) / max(len(part_days), 1), 1),
+                     "추천 건수": int(len(frame)), "매수 기준일": int(frame["기준일"].nunique())})
+        # 시장 = '이 전략이 산 그 날들에, 종목 대신 그 시장 지수를 같은 금액으로' — 전략마다 산 날이 달라서 전략별로 따로 둔다
+        market_rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": market_label(strategy.이름),
                             "누적%": m["누적 수익%(지금까지)"], "최대 낙폭%": m["최대 낙폭%(2023년 말까지)"], "기준일당 종목": None})
     return pd.DataFrame(rows + market_rows), {}
 
 
 SCORE_FILE = CACHE_DIR.parent / "성과.json"
+SCORE_VERSION = ":v2"  # 성적표 열이 바뀌면 올려서 옛 저장본을 버림(v2: 추천 건수·매수 기준일, 시장을 전략별로)
+LOW_SAMPLE = 30        # 추천 건수가 이보다 적으면 성적을 믿기 어렵다는 표시
+
+
+def market_label(name: str) -> str:
+    return f"시장(같은 날: {name})"
 
 
 def _days_signature(days: list[str]) -> str:
@@ -136,7 +145,7 @@ def _load_scores() -> dict:
 
 def scored_table(strategy: S.Strategy, days: list[str], progress=None, indexes=None, cache=None) -> tuple[pd.DataFrame, bool]:
     """(그 전략의 구간별 성적표, 저장된 결과를 썼는가). 전략 내용과 채점 기준일이 같으면 저장해 둔 성적을 그대로 씀(다시 계산하지 않음)."""
-    key, day_key = _signature(strategy), _days_signature(days)
+    key, day_key = _signature(strategy) + SCORE_VERSION, _days_signature(days)
     store = _load_scores()
     saved = store.get(key)
     if saved and saved.get("days") == day_key:
@@ -161,10 +170,9 @@ def backtest(strategy: S.Strategy, progress=None, use_cache: bool = True, baseli
     if baseline and baseline != strategy.이름 and baseline in S.list_strategies():
         base = S.load(baseline)
         base_table, _ = scored_table(base, days, progress, indexes, cache)
-        ours = table[table["전략"] == strategy.이름]
-        market = table[table["전략"].str.startswith("시장")]
-        base_rows = base_table[base_table["전략"] == base.이름]
-        table = pd.concat([ours, base_rows, market], ignore_index=True)
+        table = pd.concat([table[table["전략"] == strategy.이름], base_table[base_table["전략"] == base.이름],
+                           table[table["전략"] == market_label(strategy.이름)], base_table[base_table["전략"] == market_label(base.이름)]],
+                          ignore_index=True)
     return table, picks, skipped
 
 
@@ -173,7 +181,7 @@ def compare(names: list[str], progress=None) -> tuple[pd.DataFrame, list[str], l
     (한눈에 비교표, 새로 계산한 전략들, 뺀 기준일)."""
     days, skipped = available_days()
     indexes, cache = index_series(), {}
-    rows, computed, market = [], [], None
+    rows, computed = [], []
     for number, name in enumerate(names, 1):
         strategy = S.load(name)
         problems = S.check(strategy)
@@ -185,24 +193,24 @@ def compare(names: list[str], progress=None) -> tuple[pd.DataFrame, list[str], l
         if not reused:
             computed.append(name)
         ours = table[table["전략"] == strategy.이름]
+        mine_market = table[table["전략"] == market_label(strategy.이름)]
         row = {"전략": name}
         for _, r in ours.iterrows():
             tag = r["구간"].split()[0]
             row[f"{tag} 누적%"], row[f"{tag} 낙폭%"] = r["누적%"], r["최대 낙폭%"]
+        # 시장 = 이 전략이 산 날들에 같은 금액으로 시장 지수를 샀을 때(전략마다 산 날이 달라 전략별로 계산)
+        market_sum = float(mine_market["누적%"].dropna().sum()) if len(mine_market) else float("nan")
+        row["시장 합(같은 날)"] = round(market_sum, 1) if market_sum == market_sum else None
         row["기준일당 종목"] = round(float(ours["기준일당 종목"].mean()), 1) if len(ours) else None
+        row["추천 건수"] = int(ours["추천 건수"].sum()) if "추천 건수" in ours else None
+        row["매수 기준일"] = int(ours["매수 기준일"].sum()) if "매수 기준일" in ours else None
         rows.append(row)
-        if market is None:
-            m = table[table["전략"].str.startswith("시장")]
-            market = {"전략": "시장(같은 날 같은 금액)"}
-            for _, r in m.iterrows():
-                tag = r["구간"].split()[0]
-                market[f"{tag} 누적%"], market[f"{tag} 낙폭%"] = r["누적%"], r["최대 낙폭%"]
     wide = pd.DataFrame(rows)
     cumulative = [c for c in wide.columns if c.endswith("누적%")]
     wide.insert(1, "세 구간 누적 합", wide[cumulative].sum(axis=1, skipna=True).round(1))
+    wide.insert(2, "시장 대비 초과", (wide["세 구간 누적 합"] - wide["시장 합(같은 날)"]).round(1))
+    wide["표본"] = ["⚠ 추천 적음" if (n is not None and n < LOW_SAMPLE) else "" for n in wide["추천 건수"]]
     wide = wide.sort_values("세 구간 누적 합", ascending=False).reset_index(drop=True)
-    if market:
-        wide = pd.concat([wide, pd.DataFrame([{**market, "세 구간 누적 합": round(sum(v for k, v in market.items() if k.endswith("누적%") and v is not None), 1)}])], ignore_index=True)
     return wide, computed, skipped
 
 
