@@ -209,6 +209,18 @@ def compare(names: list[str], progress=None) -> tuple[pd.DataFrame, list[str], l
         row["기준일당 종목"] = round(float(ours["기준일당 종목"].mean()), 1) if len(ours) else None
         row["추천 건수"] = int(ours["추천 건수"].sum()) if "추천 건수" in ours else None
         row["매수 기준일"] = int(ours["매수 기준일"].sum()) if "매수 기준일" in ours else None
+        # 무작위 대조(전체): 추천이 우연보다 나은가 — 같은 매도 규칙의 무작위 / 무작위 종목을 끝까지 보유(더 엄격)
+        if progress:
+            progress(number, len(names), f"{name} — 무작위 대조", "무작위")
+        try:
+            from smartmoney import strategy_random as random_test
+
+            check = random_test.random_check(strategy, picks_by_day(strategy, days), days)
+            total = check[check["구간"] == "전체"].iloc[0]
+            row["무작위 대비 %"] = total["무작위보다 나은 비율%"]
+            row["무작위(보유) 대비 %"] = total["보유 무작위보다 나은 비율%"]
+        except Exception:
+            row["무작위 대비 %"], row["무작위(보유) 대비 %"] = None, None
         rows.append(row)
     wide = pd.DataFrame(rows)
     cumulative = [c for c in wide.columns if c.endswith("누적%")]

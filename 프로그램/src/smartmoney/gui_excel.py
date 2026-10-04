@@ -1716,6 +1716,7 @@ class App:
                 pd.DataFrame({"전략 내용": engine.describe(strategy).splitlines()}).to_excel(writer, sheet_name="전략 내용", index=False)
             self.events.put(("custom_done", strategy, result, f"{day:%Y-%m-%d}" if day else f"{datetime.now():%Y-%m-%d}", str(saved)))
         except Exception as exc:
+            log_error("전략 추천", exc)
             self.events.put(("fail", "전략 오류", f"{type(exc).__name__}: {exc}"))
 
     # ---- 프로그램을 열면 신규 데이터 자동 수집(2026-10-04: 윈도우 시작 때 받던 방식을 바꿈) ----------
@@ -2094,6 +2095,7 @@ class App:
                     f"누적%·최대 낙폭%는 구간별(A 2020-04~2021-11 · B 2021-12~2023-12 · C 2024-01~2026-06), 옛 형식 {len(skipped)}개 기준일 제외. 열 제목을 누르면 정렬. 파일: {out}")
             self.events.put(("compare_done", wide, note, str(out)))
         except Exception as exc:
+            log_error("전체 성과 검증", exc)
             self.events.put(("fail", "전체 성과 검증 오류", f"{type(exc).__name__}: {exc}"))
 
     def _validate_custom(self, name: str) -> None:
@@ -2111,11 +2113,20 @@ class App:
                 picks.to_excel(writer, sheet_name="날짜별 추천", index=False)
                 pd.DataFrame({"전략 내용": engine.describe(strategy).splitlines()}).to_excel(writer, sheet_name="전략 내용", index=False)
                 pd.DataFrame({"옛 형식이라 뺀 기준일": skipped}).to_excel(writer, sheet_name="뺀 기준일", index=False)
+                try:
+                    from smartmoney import strategy_random as random_test
+
+                    days_used, _ = backtest.available_days()
+                    self.events.put(("status", f"무작위 대조 계산 중(처음엔 1~2분)..."))
+                    random_test.random_check(strategy, picks, days_used).to_excel(writer, sheet_name="무작위 대조", index=False)
+                except Exception as exc:
+                    log_error("무작위 대조", exc)
             ours = table[table["전략"] == strategy.이름]
             lines = [f"{r.구간}: 누적 {r.누적}% · 낙폭 {r.낙폭}%"
                      for r in ours.rename(columns={"누적%": "누적", "최대 낙폭%": "낙폭"}).itertuples()]
             self.events.put(("file_done", "전략 검증 완료", f"{name}\n" + "\n".join(lines) + "\n(v9·시장과의 비교는 파일에)", out))
         except Exception as exc:
+            log_error("전략 검증", exc)
             self.events.put(("fail", "전략 검증 오류", f"{type(exc).__name__}: {exc}"))
 
     def _validate(self, strategy: str, days: list, rules: RuleParams) -> None:
@@ -2401,6 +2412,20 @@ class App:
             message += "\n\n⚠️ " + "\n⚠️ ".join(warnings)
         (messagebox.showwarning if warnings else messagebox.showinfo)("추천", message + f"\n\n{output}")
         _open(output)
+
+
+def log_error(where: str, exc: BaseException) -> None:
+    """창에서 일어난 오류를 output/수집/프로그램_오류로그.txt에 남긴다(2026-10-04: 검증이 멈췄다는 보고 때 원인을 못 봐서) — 전체 추적 포함."""
+    import traceback
+
+    try:
+        path = Path("output") / "수집" / "프로그램_오류로그.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as file:
+            file.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{where}] {type(exc).__name__}: {exc}\n")
+            file.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)) + "\n")
+    except OSError:
+        pass
 
 
 def _open(path) -> None:
