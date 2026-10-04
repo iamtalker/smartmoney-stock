@@ -592,14 +592,21 @@ class Strategy:
     최대: int = 10
     매도: list = field(default_factory=list)
     메모: str = ""
+    조건: list = field(default_factory=list)   # 조건 선택 화면용(영웅문 조건검색 방식) — 있으면 정의·거르기는 여기서 만들어짐
+    화면: dict = field(default_factory=dict)   # 순서·뒤로·매도의 선택지(화면에서 고른 것)
 
     def to_dict(self) -> dict:
-        return {"이름": self.이름, "설명": self.설명, "정의": self.정의, "거르기": self.거르기, "뒤로": self.뒤로,
+        data = {"이름": self.이름, "설명": self.설명, "정의": self.정의, "거르기": self.거르기, "뒤로": self.뒤로,
                 "순서": self.순서, "최대": self.최대, "매도": self.매도, "메모": self.메모}
+        if self.조건:
+            data["조건"] = self.조건
+        if self.화면:
+            data["화면"] = self.화면
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Strategy":
-        known = {k: data[k] for k in ("이름", "설명", "정의", "거르기", "뒤로", "순서", "최대", "매도", "메모") if k in data}
+        known = {k: data[k] for k in ("이름", "설명", "정의", "거르기", "뒤로", "순서", "최대", "매도", "메모", "조건", "화면") if k in data}
         if "이름" not in known:
             raise StrategyError("전략에 이름이 없습니다.")
         return cls(**known)
@@ -712,6 +719,10 @@ def load(name: str, folder: Path = STRATEGY_DIR) -> Strategy:
 
 
 def save(strategy: Strategy, folder: Path = STRATEGY_DIR, overwrite: bool = True) -> Path:
+    try:
+        finish(strategy)
+    except (ValueError, KeyError) as exc:
+        raise StrategyError(f"조건을 식으로 만들지 못했습니다: {exc}") from None
     problems = check(strategy)
     if problems:
         raise StrategyError("식에 문제가 있습니다:\n" + "\n".join(problems))
@@ -767,10 +778,16 @@ def describe(strategy: Strategy) -> str:
     lines = [f"## {strategy.이름}", ""]
     if strategy.설명:
         lines += [strategy.설명, ""]
-    if strategy.정의:
+    if strategy.조건:
+        from smartmoney import strategy_catalog as catalog
+
+        lines.append("조건(영웅문 조건검색 방식):")
+        lines += [f"- {x}" for x in catalog.describe_strategy_conditions(strategy.조건)]
+    elif strategy.정의:
         lines.append("정의:")
         lines += [f"- {k} = {v}" for k, v in strategy.정의.items()]
-    lines += [f"- 거르기: {strategy.거르기}"]
+    if not strategy.조건:
+        lines += [f"- 거르기: {strategy.거르기}"]
     if strategy.뒤로:
         lines.append(f"- 뒤로 보냄: {strategy.뒤로}")
     for i, o in enumerate(strategy.순서, 1):
@@ -919,3 +936,15 @@ def sells_from_text(text: str) -> list:
     if out and abs(sum(float(m["비중"]) for m in out) - 100) > 1e-6:
         raise StrategyError("매도 비중의 합이 100%가 아닙니다.")
     return out
+
+
+def finish(strategy: Strategy) -> Strategy:
+    """조건·화면 선택에서 정의·거르기·뒤로·순서·매도 칸을 만든다(조건이 있는 전략만). 없으면 그대로."""
+    from smartmoney import strategy_catalog as catalog
+
+    if strategy.조건:
+        strategy.정의, strategy.거르기 = catalog.compile_conditions(strategy.조건)
+    if strategy.화면:
+        compiled = catalog.compile_screen(strategy.화면)
+        strategy.순서, strategy.뒤로, strategy.매도 = compiled["순서"], compiled["뒤로"], compiled["매도"]
+    return strategy
