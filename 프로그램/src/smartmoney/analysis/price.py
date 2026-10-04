@@ -23,7 +23,9 @@ MAX_WORKERS = 10
 # Prices change once a day, so a file fetched earlier today is reused — within one run (the price
 # analysis and the performance record ask for many of the same stocks) and across runs made the
 # same day (user request 2026-09-26: a run spent 80 of its 87 seconds downloading prices).
-PRICE_CACHE = Path("자료") / "가격캐시"
+from smartmoney.paths import data_dir
+
+PRICE_CACHE = data_dir() / "가격캐시"
 PRICE_CACHE_HOURS = 6  # a morning download is not reused after the evening update
 _memory: dict[str, dict] = {}
 _lock = threading.Lock()

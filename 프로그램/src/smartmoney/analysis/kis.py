@@ -52,7 +52,9 @@ ROOT = Path("설정") / "kis"
 KEY_PATH = ROOT / "app_key.dpapi"
 TOKEN_PATH = ROOT / "token.dpapi"
 # Raw data lives under 자료/ (2026-09-26, user request).
-DATA = Path("자료")
+from smartmoney.paths import data_dir
+
+DATA = data_dir()
 DAILY_DIR = DATA / "한국투자_일별"
 
 

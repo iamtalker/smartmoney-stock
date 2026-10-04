@@ -61,7 +61,7 @@ def _file_digest(path: Path) -> str:
 
 def archive_krx_inputs(files: dict[str, Path], start, end, root: Path) -> Path:
     """Copy the three inputs to krx_data/{start~end}/ unless that exact data is already there."""
-    base = root / KRX_DATA
+    base = data_dir() / KRX_DATA
     name = f"{start:%Y%m%d}~{end:%Y%m%d}"
     target = base / name
     if target.exists():
@@ -78,7 +78,7 @@ def archive_krx_inputs(files: dict[str, Path], start, end, root: Path) -> Path:
 
 def stale_input_warning(files: dict[str, Path], start, end, root: Path) -> str:
     """Name an archived folder of another period holding these same files (a forgotten download)."""
-    base = root / KRX_DATA
+    base = data_dir() / KRX_DATA
     if not base.is_dir():
         return ""
     try:
@@ -98,7 +98,7 @@ def stale_input_warning(files: dict[str, Path], start, end, root: Path) -> str:
 
 def find_krx_folder(end) -> Path | None:
     """The newest archived input folder whose period ends on this 기준일."""
-    base = Path.cwd() / KRX_DATA
+    base = data_dir() / KRX_DATA
     if not base.is_dir():
         return None
     matches = sorted(p for p in base.iterdir() if p.is_dir() and p.name[9:17] == f"{end:%Y%m%d}")
@@ -595,7 +595,7 @@ def kis_flow_files(
             if required:
                 raise RuntimeError(line + " — 기간을 다 채우지 못해 분석하지 않았습니다. 다시 실행하면 빠진 날만 이어서 받습니다.")
             return files, line + " → 아직 기간이 모자라 KRX 파일로 분석"
-        folder = Path.cwd() / "자료" / "한국투자_기간합계" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
+        folder = data_dir() / "한국투자_기간합계" / f"{begin:%Y%m%d}~{end:%Y%m%d}"
         kis.write_krx_files(stocks, begin, end, folder)
         return {category: folder / f"{category}.xlsx" for category in CATEGORIES}, line + " → 한국투자 자료로 분석"
     except Exception as exc:
@@ -1397,7 +1397,7 @@ RULES_SINCE = "20260926_183000"
 # output/ by kind (2026-09-26, user request): 추천 results, 종목분석, and 검증 reports with the past-date
 # results made for them (and by rerun.py) under 검증/기준일별.
 # 2026-10-04: 사용자가 열어 보는 엑셀(추천·종목분석·검증 보고서)은 맨 위 폴더의 export 로, 검증용 날짜별 파일(백테스트 원자료)은 프로그램 안 output 에 둔다.
-from smartmoney.paths import export_dir
+from smartmoney.paths import data_dir, export_dir
 
 EXPORT_DIR = export_dir()
 RECOMMEND_DIR = EXPORT_DIR / "추천"

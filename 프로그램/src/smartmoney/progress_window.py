@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULT_DIR = ROOT / "output" / "검증" / "기준일별"
-KIS_DAILY_DIR = ROOT / "자료" / "한국투자_일별"
+from smartmoney.paths import data_dir
+
+KIS_DAILY_DIR = data_dir() / "한국투자_일별"
 DATES = [
     "20211230", "20220128", "20220228", "20220331", "20220429", "20220531", "20220630",
     "20220729", "20220831", "20220930", "20221031", "20221130", "20221229", "20230131",

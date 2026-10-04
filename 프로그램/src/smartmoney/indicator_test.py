@@ -14,7 +14,9 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
-DAILY = ROOT / "자료" / "한국투자_일별"
+from smartmoney.paths import data_dir
+
+DAILY = data_dir() / "한국투자_일별"
 FIRST, LAST = "2022-02-01", "2026-03-31"
 HORIZONS = {"1개월": 21, "3개월": 63, "6개월": 126}  # 거래일
 MIN_TRADING_VALUE = 5e8

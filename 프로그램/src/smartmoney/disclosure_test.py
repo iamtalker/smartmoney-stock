@@ -20,7 +20,9 @@ from smartmoney.bear_score import GROUPS, latest_detail
 from smartmoney.final_test import PERIODS
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "자료" / "OpenDART_공시"
+from smartmoney.paths import data_dir
+
+CACHE = data_dir() / "OpenDART_공시"
 URL = "https://opendart.fss.or.kr/api/"
 WINDOW = pd.Timedelta(days=92)
 

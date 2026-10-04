@@ -23,7 +23,7 @@ def main() -> None:
     from smartmoney.diagnose import _ten_years
 
     key = load_api_key(g.DART_KEY_PATH)
-    listing = pd.read_csv(ROOT / "자료" / "KIND_상장폐지현황.csv", dtype={"종목코드": str})
+    listing = pd.read_csv(ROOT / "기록" / "참고" / "KIND_상장폐지현황.csv", dtype={"종목코드": str})
     listing["종목코드"] = listing["종목코드"].str.zfill(6)
     listing = listing[(listing["폐지일자"] >= "2020-04-01") & listing["분류"].isin(KEEP)]
     rows = []
