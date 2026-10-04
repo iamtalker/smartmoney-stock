@@ -211,7 +211,9 @@ def compare(names: list[str], progress=None) -> tuple[pd.DataFrame, list[str], l
     wide.insert(1, "세 구간 누적 합", wide[cumulative].sum(axis=1, skipna=True).round(1))
     wide.insert(2, "시장 대비 초과", (wide["세 구간 누적 합"] - wide["시장 합(같은 날)"]).round(1))
     wide["표본"] = ["⚠ 추천 적음" if (n is not None and n < LOW_SAMPLE) else "" for n in wide["추천 건수"]]
-    wide = wide.sort_values("세 구간 누적 합", ascending=False).reset_index(drop=True)
+    # 추천이 너무 적은 전략은 우연이 크므로 순위 맨 아래로(표본 경고가 붙은 채로 보여 줌)
+    wide["_적음"] = wide["표본"] != ""
+    wide = wide.sort_values(["_적음", "세 구간 누적 합"], ascending=[True, False]).drop(columns="_적음").reset_index(drop=True)
     return wide, computed, skipped
 
 
