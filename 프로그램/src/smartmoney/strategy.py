@@ -769,12 +769,12 @@ def rename(old: str, new: str, folder: Path = STRATEGY_DIR) -> None:
     if _path(new, folder).exists():
         raise StrategyError(f"'{new}' 전략이 이미 있습니다.")
     strategy = load(old, folder)
-    was_active = active_custom() == old
+    before = active_list()
     strategy.이름 = new
     save(strategy, folder, overwrite=False)
     _path(old, folder).unlink()
-    if was_active:
-        set_active_custom(new)
+    if old in before:
+        _write_active([new if n == old else n for n in before])
     write_catalog(folder)
 
 
@@ -970,31 +970,51 @@ def finish(strategy: Strategy) -> Strategy:
         strategy.순서, strategy.뒤로, strategy.매도 = compiled["순서"], compiled["뒤로"], compiled["매도"]
     return strategy
 
-# ───────────────────────── 액티브(메인 창 드롭다운) 2칸: v9 + 커스텀(2026-10-04) ─────────────────────────
-ACTIVE_FILE = Path("설정") / "커스텀전략.txt"
-DEFAULT_NAME = "v9 가치"  # 액티브 첫 칸(기본) — 전략 파일 이름
+# ───────────────────────── 활성화(액티브)된 전략: 메인 창 드롭다운(2026-10-04) ─────────────────────────
+ACTIVE_FILE = Path("설정") / "활성전략.json"
+OLD_ACTIVE_FILE = Path("설정") / "커스텀전략.txt"  # 옛 방식(전략 하나) — 처음 한 번만 옮겨 읽음
+DEFAULT_NAME = "v9 가치"  # 항상 활성화(맨 위, 내릴 수 없음) — 전략 파일 이름
 
 
-def active_custom() -> str:
-    """커스텀 칸에 불러온 전략 이름(없거나 지워졌으면 v9 가치)."""
+def active_list() -> list[str]:
+    """활성화된 전략들(저장된 것 중 아직 있는 것만, 활성화한 순서, v9 가치는 항상 맨 위라 넣지 않음). 개수 제한 없음."""
+    names: list = []
     try:
-        name = ACTIVE_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        name = ""
-    return name if name in list_strategies() else DEFAULT_NAME
+        names = json.loads(ACTIVE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        try:  # 옛 파일에 이름 하나가 있었으면 이어받음
+            old = OLD_ACTIVE_FILE.read_text(encoding="utf-8").strip()
+            names = [old] if old else []
+        except OSError:
+            names = []
+    existing = set(list_strategies())
+    out: list[str] = []
+    for n in names:
+        if isinstance(n, str) and n in existing and n != DEFAULT_NAME and n not in out:
+            out.append(n)
+    return out
 
 
-def clear_active_custom() -> None:
-    """액티브 둘째 칸을 비운다(디액티브) — 메인 창 드롭다운은 v9만 남음. 전략 자체는 보관함에 그대로."""
-    try:
-        ACTIVE_FILE.unlink()
-    except FileNotFoundError:
-        pass
+def _write_active(names: list[str]) -> None:
+    ACTIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVE_FILE.write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
 
-def set_active_custom(name: str) -> None:
-    """저장된 전략을 커스텀 칸에 불러온다."""
+def activate(name: str) -> bool:
+    """저장된 전략을 활성화한다(드롭다운에 올림). 새로 올렸으면 True, 이미 있었으면 False."""
+    if name == DEFAULT_NAME:
+        raise StrategyError(f"'{name}'은(는) 기본 전략이라 항상 활성화돼 있습니다.")
     if name not in list_strategies():
         raise StrategyError(f"'{name}' 전략이 없습니다.")
-    ACTIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ACTIVE_FILE.write_text(name, encoding="utf-8")
+    names = active_list()
+    if name in names:
+        return False
+    _write_active(names + [name])
+    return True
+
+
+def deactivate(name: str) -> None:
+    """활성화된 전략을 내린다(전략은 저장된 목록에 그대로). 기본 v9는 내릴 수 없다."""
+    if name == DEFAULT_NAME:
+        raise StrategyError(f"'{name}'은(는) 기본 전략이라 내릴 수 없습니다.")
+    _write_active([n for n in active_list() if n != name])

@@ -31,7 +31,7 @@ EXAMPLES = """\
 
 class StrategyManager:
     def __init__(self, root: tk.Tk, on_change=None, latest_valuation=None) -> None:
-        """on_change(): 액티브에 불러온 전략이 바뀌거나 지워지면 부름(메인 창 갱신). latest_valuation(): (가치평가 표, 기준일) — 시험 실행용."""
+        """on_change(새로 활성화한 전략 이름 또는 None): 활성화된 전략이 바뀌거나 지워지면 부름(메인 창 드롭다운 갱신). latest_valuation(): (가치평가 표, 기준일) — 시험 실행용."""
         self.root, self.on_change, self.latest_valuation = root, on_change, latest_valuation
         self.window = tk.Toplevel(root)
         self.window.title("전략 관리 — 조건 검색")
@@ -74,7 +74,7 @@ class StrategyManager:
         crud.pack(fill="x", pady=(4, 0))
         for column, (text, command) in enumerate((("새 전략", self.new), ("복사", self.copy), ("이름", self.rename), ("삭제", self.delete))):
             ttk.Button(crud, text=text, command=command, width=6).grid(row=0, column=column, padx=1)
-        self.listbox = tk.Listbox(left, width=24, height=14, exportselection=False)
+        self.listbox = tk.Listbox(left, width=26, height=10, exportselection=False, selectmode="extended")
         self.listbox.pack(fill="both", expand=True, pady=6)
         self.listbox.bind("<<ListboxSelect>>", lambda _e: self.select())
         switch = ttk.Frame(left)
@@ -82,9 +82,9 @@ class StrategyManager:
         ttk.Button(switch, text="▼ 액티브", command=self.load_active, width=11).pack(side="left", padx=2)
         ttk.Button(switch, text="▲ 디액티브", command=self.unload_active, width=11).pack(side="left", padx=2)
         ttk.Label(left, text="활성화된 전략목록", font=("맑은 고딕", 11, "bold")).pack(anchor="w")
-        self.active_list = tk.Listbox(left, width=24, height=3, exportselection=False)
-        self.active_list.pack(fill="x", pady=6)
-        ttk.Label(left, text="활성화 = 메인 창 드롭다운에 올라가\n[추천]·[검증]에 쓰이는 전략(최대 2개:\nv9 + 하나). 삭제한 전략은 전략/삭제된\n전략 폴더로 옮겨져 되살릴 수 있습니다.",
+        self.active_list = tk.Listbox(left, width=26, height=10, exportselection=False, selectmode="extended")
+        self.active_list.pack(fill="both", expand=True, pady=6)
+        ttk.Label(left, text="활성화 = 메인 창 드롭다운에 올라가\n[추천]·[검증]에 쓰이는 전략(개수 제한\n없음, v9는 항상). 삭제한 전략은 전략/\n삭제된 전략 폴더로 옮겨져 되살릴 수 있습니다.",
                   foreground="gray", justify="left").pack(pady=(4, 0), anchor="w")
 
         main = ttk.Frame(self.window, padding=(0, 10, 10, 0))
@@ -503,13 +503,13 @@ class StrategyManager:
     def refresh(self, pick: str | None = None) -> None:
         names = S.list_strategies()
         self.listbox.delete(0, "end")
-        active = S.active_custom()
+        actives = S.active_list()
         for name in names:
-            self.listbox.insert("end", ("★ " if name == active else "   ") + name)
+            self.listbox.insert("end", ("★ " if name in actives or name == S.DEFAULT_NAME else "   ") + name)
         self.active_list.delete(0, "end")
         self.active_list.insert("end", f"{S.DEFAULT_NAME}  (기본, 항상)")
-        if active != S.DEFAULT_NAME:
-            self.active_list.insert("end", active)
+        for name in actives:
+            self.active_list.insert("end", name)
         target = pick or self.current
         if target in names:
             self.listbox.selection_set(names.index(target))
@@ -681,37 +681,49 @@ class StrategyManager:
             self.on_change()
 
     def load_active(self) -> None:
-        """▼ 액티브: 저장된 전략목록에서 고른 전략을 활성화(메인 창 드롭다운 둘째 칸)한다. 활성화는 v9 + 하나뿐이라 이미 있으면 바꿔 끼운다."""
-        name = self._selected()
-        if not name:
-            return messagebox.showinfo("액티브", "저장된 전략목록에서 활성화할 전략을 먼저 고르세요.", parent=self.window)
-        if name == S.DEFAULT_NAME:
-            return messagebox.showinfo("액티브", f"'{name}'은(는) 기본 전략이라 항상 활성화돼 있습니다.", parent=self.window)
-        before = S.active_custom()
-        try:
-            S.set_active_custom(name)
-        except S.StrategyError as exc:
-            return messagebox.showinfo("액티브", str(exc), parent=self.window)
+        """▼ 액티브: 저장된 전략목록에서 고른 전략(여러 개 가능)을 활성화한다 — 메인 창 드롭다운에 올라간다. 개수 제한 없음."""
+        picked = self.listbox.curselection()
+        names = [self.listbox.get(i)[2:].strip() for i in picked]
+        if not names:
+            return messagebox.showinfo("액티브", "저장된 전략목록에서 활성화할 전략을 먼저 고르세요(Ctrl·Shift로 여러 개).", parent=self.window)
+        added, skipped = [], []
+        for name in names:
+            try:
+                (added if S.activate(name) else skipped).append(name)
+            except S.StrategyError:
+                skipped.append(name)
         self.refresh(self.current)
-        swapped = f" (활성화 칸이 하나뿐이라 '{before}'을(를) 대신했습니다)" if before not in (S.DEFAULT_NAME, name) else ""
-        self.note.set(f"'{name}' 을(를) 활성화했습니다{swapped}. 메인 창 드롭다운에서 고르고 [추천]·[검증].")
+        parts = []
+        if added:
+            parts.append(f"활성화: {', '.join(added)}")
+        if skipped:
+            parts.append(f"이미 활성화돼 있거나 기본 전략이라 건너뜀: {', '.join(skipped)}")
+        self.note.set(" / ".join(parts) + (" — 메인 창 드롭다운에서 고르고 [추천]·[검증]." if added else ""))
         if self.on_change:
-            self.on_change()
+            self.on_change(added[-1] if added else None)
 
     def unload_active(self) -> None:
-        """▲ 디액티브: 활성화된 전략목록에서 고른 전략을 내린다(전략은 저장된 목록에 그대로, 드롭다운은 v9만 남음). 기본 v9는 내릴 수 없다."""
-        active = S.active_custom()
+        """▲ 디액티브: 활성화된 전략목록에서 고른 전략(여러 개 가능)을 내린다 — 전략은 저장된 전략목록에 그대로 있다. 기본 v9는 내릴 수 없다."""
         picked = self.active_list.curselection()
-        chosen = self.active_list.get(picked[0]) if picked else None
-        if chosen is not None and chosen.startswith(S.DEFAULT_NAME):
-            return messagebox.showinfo("디액티브", f"'{S.DEFAULT_NAME}'은(는) 기본 전략이라 내릴 수 없습니다.", parent=self.window)
-        if active == S.DEFAULT_NAME:
-            return messagebox.showinfo("디액티브", "내릴 전략이 없습니다(활성화된 것은 v9뿐).", parent=self.window)
-        S.clear_active_custom()
+        if not picked:
+            return messagebox.showinfo("디액티브", "활성화된 전략목록에서 내릴 전략을 먼저 고르세요.", parent=self.window)
+        removed, kept = [], []
+        for i in picked:
+            name = self.active_list.get(i).split("  (")[0].strip()
+            try:
+                S.deactivate(name)
+                removed.append(name)
+            except S.StrategyError:
+                kept.append(name)
         self.refresh(self.current)
-        self.note.set(f"'{active}' 을(를) 내렸습니다. 전략은 저장된 전략목록에 그대로 있습니다.")
+        parts = []
+        if removed:
+            parts.append(f"내림: {', '.join(removed)}(전략은 저장된 목록에 그대로)")
+        if kept:
+            parts.append(f"기본 전략이라 못 내림: {', '.join(kept)}")
+        self.note.set(" / ".join(parts))
         if self.on_change:
-            self.on_change()
+            self.on_change(None)
 
     # ═════════════ 도움말·시험 실행 ═════════════
     def show_help(self) -> None:
@@ -726,7 +738,7 @@ class StrategyManager:
                            "3. 아래 '검색식'에서 and/or(또는 & | 기호)를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 !(not)이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
                            "4. '순서·매도' 탭에서 추천 순서, 뒤로 보내기, 최대 개수, 매도선을 고릅니다.\n"
                            "5. [검색(시험 실행)]으로 최근 추천 자료에 돌려 보고(결과표의 열 제목을 누르면 정렬), [내 조건식 저장].\n"
-                           "6. 저장된 전략목록에서 전략을 고르고 [▼ 액티브]를 누르면 아래 '활성화된 전략목록'(메인 창 드롭다운 둘째 칸)에 올라가고, 거기서 [추천]·[검증]에 쓰입니다. [▲ 디액티브]는 내립니다(전략은 저장된 목록에 그대로). [전체 성과 검증]은 보관된 전략들을 골라 한 표로 비교합니다.\n\n"
+                           "6. 저장된 전략목록에서 전략(여러 개 가능)을 고르고 [▼ 액티브]를 누르면 아래 '활성화된 전략목록'(메인 창 드롭다운)에 올라가고, 거기서 [추천]·[검증]에 쓰입니다. [▲ 디액티브]는 내립니다(전략은 저장된 목록에 그대로). 활성화 개수 제한은 없습니다. [전체 성과 검증]은 보관된 전략들을 골라 한 표로 비교합니다.\n\n"
                            "식을 직접 쓰고 싶으면 '설명·식 직접 쓰기' 탭 — 쓸 수 있는 이름·함수는 아래와 전략/도움말.txt에 있습니다.\n\n"
                            + S.FIELD_HELP + "\n\n" + EXAMPLES)
         text.configure(state="disabled")

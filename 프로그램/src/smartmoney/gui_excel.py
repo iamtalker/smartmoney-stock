@@ -1584,7 +1584,7 @@ class App:
         pick_row.grid(row=0, column=0, columnspan=2, sticky="w")
         self.strategy_box = ttk.Combobox(pick_row, textvariable=self.strategy, values=self._dropdown_values(), state="readonly", width=46)
         self.strategy_box.pack(side="left")
-        ttk.Label(pick_row, text="← 액티브 2칸: v9 + 전략 관리에서 불러온 전략", foreground="gray").pack(side="left", padx=8)
+        ttk.Label(pick_row, text="← v9 + 전략 관리에서 활성화한 전략들", foreground="gray").pack(side="left", padx=8)
         ttk.Button(strategy, text="전략 관리", command=self.manage_strategies).grid(row=0, column=2)
         ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
         self.as_of = tk.StringVar(value=f"{datetime.now():%Y%m%d}")
@@ -1655,26 +1655,23 @@ class App:
         root.after(100, self.poll)
 
     # ---- 전략 엔진(2026-10-04) --------------------------------------------------------------
-    def _active_name(self) -> str:
-        from smartmoney import strategy as engine
-
-        return engine.active_custom()
-
     def _dropdown_values(self) -> tuple:
-        """액티브 두 칸: 맨 위 v9, 둘째는 전략 관리에서 불러온 전략(v9를 불러왔으면 둘째 칸은 비움)."""
+        """메인 창 드롭다운 = 맨 위 v9(기본) + 전략 관리에서 활성화한 전략들(개수 제한 없음)."""
         from smartmoney import strategy as engine
 
-        active = self._active_name()
-        return (DEFAULT_STRATEGY,) if active == engine.DEFAULT_NAME else (DEFAULT_STRATEGY, active)
+        return (DEFAULT_STRATEGY, *engine.active_list())
 
-    def _refresh_dropdown(self) -> None:
-        """전략 관리에서 불러온 전략이 바뀌면 둘째 칸을 새로 채우고 그 전략을 고른 상태로 둔다."""
+    def _refresh_dropdown(self, select: str | None = None) -> None:
+        """활성화된 전략이 바뀌면 드롭다운을 새로 채운다. 새로 활성화한 전략이 있으면 그걸 고르고, 고른 전략이 내려졌으면 v9로."""
         values = self._dropdown_values()
         self.strategy_box.configure(values=values)
-        self.strategy.set(values[-1])
+        if select in values:
+            self.strategy.set(select)
+        elif self.strategy.get() not in values:
+            self.strategy.set(DEFAULT_STRATEGY)
 
     def _engine_name(self, label: str) -> str | None:
-        """액티브 글 → 엔진 전략 이름. 기본 v9는 옛 추천 파이프라인이라 None, 둘째 칸은 불러온 전략 이름 그대로."""
+        """드롭다운 글 → 엔진 전략 이름. 기본 v9는 옛 추천 파이프라인이라 None, 나머지는 활성화한 전략 이름 그대로."""
         return None if label == DEFAULT_STRATEGY else label
 
     def _latest_valuation(self):
