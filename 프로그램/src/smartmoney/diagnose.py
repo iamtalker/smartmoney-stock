@@ -474,7 +474,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     per, pbr, debt = number("PER(배)"), number("PBR(배)"), number("부채비율(%)")
     op_margin, net_cash = number("10년 평균 영업이익률(%)"), number("순현금(억원)")
     oe_avg = number("오너어닝(10년 평균, 억원)")
-    lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})", ""]
+    # 결론을 종목명 바로 다음 줄에(2026-10-04 사용자 요청)
+    lines = [f"{name} ({end:%Y-%m-%d} 기준, 종가 {won(close)})",
+             "[결론] 가치투자 기준을 모두 통과한 종목입니다." if fixed_ok else "[결론] 가치투자 기준을 통과하지 못했습니다.", ""]
 
     def versus(fair):  # 그 가격에 닿으려면 지금 주가가 얼마나 올라야/내려야 하나(2026-10-03 사용자 요청: 한 가지 양식으로 통일)
         change = (fair / close - 1) * 100
@@ -604,9 +606,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         bad = ["금융업(증권·은행·보험 등)은 이 방식의 평가 대상이 아닙니다. 매출이 없고 재무제표 구조가 달라(현금흐름에 매매·운용 자산의 변동이 섞여 오너어닝이 의미가 없음) "
                "영업적자·오너어닝·감정사 판정을 하지 않습니다. 위 PER·PBR은 참고만 하세요."]
     if fixed_ok:
-        lines += ["[결론] 가치투자 기준을 모두 통과한 종목입니다.", "", "[통과한 이유]"] + [f"- {x}" for x in good]
+        lines += ["", "[통과한 이유]"] + [f"- {x}" for x in good]
     else:
-        lines += ["[결론] 가치투자 기준을 통과하지 못했습니다.", "", "[통과하지 못한 이유]"] + [f"- {x}" for x in bad]
+        lines += ["", "[통과하지 못한 이유]"] + [f"- {x}" for x in bad]
     # 위 [통과한/통과하지 못한 이유]에 이미 나온 내용(영업적자·오너어닝·선택 조건 숫자)은 다시 쓰지 않음(2026-10-04 사용자: 중복 지우기)
     shown = {item for _, item, _, _, result in checks if item in plain and ((result == PASS) if fixed_ok else (result != PASS))}
     good_company = []
@@ -688,4 +690,9 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     if risks:
         lines += ["", "[조심할 점]"] + [f"- {r}" for r in risks]
     lines += ["", "숫자는 금융감독원 전자공시(OpenDART) 재무와 그날 종가로 계산했습니다."]
-    return lines
+    squeezed = []  # 빈 줄이 연달아 두 번 나오지 않게
+    for line in lines:
+        if line == "" and squeezed and squeezed[-1] == "":
+            continue
+        squeezed.append(line)
+    return squeezed
