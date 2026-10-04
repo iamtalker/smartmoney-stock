@@ -984,6 +984,14 @@ def active_custom() -> str:
     return name if name in list_strategies() else DEFAULT_NAME
 
 
+def clear_active_custom() -> None:
+    """액티브 둘째 칸을 비운다(디액티브) — 메인 창 드롭다운은 v9만 남음. 전략 자체는 보관함에 그대로."""
+    try:
+        ACTIVE_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def set_active_custom(name: str) -> None:
     """저장된 전략을 커스텀 칸에 불러온다."""
     if name not in list_strategies():

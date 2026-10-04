@@ -62,7 +62,7 @@ class StrategyManager:
         bar = ttk.Frame(self.window, padding=(10, 6))
         bar.pack(side="bottom", fill="x")
         for text, command, width in (("내 조건식 저장", self.save, 14), ("다른 이름으로 저장", self.save_as, 18), ("검색(시험 실행)", self.try_run, 16),
-                                     ("식 검사", self.check, 9), ("불러오기 → 액티브", self.load_active, 16), ("도움말", self.show_help, 8)):
+                                     ("식 검사", self.check, 9), ("불러오기 → 액티브", self.load_active, 16), ("액티브 해제", self.unload_active, 12), ("도움말", self.show_help, 8)):
             ttk.Button(bar, text=text, command=command, width=width).pack(side="left", padx=2)
         self.note = tk.StringVar()
         ttk.Label(bar, textvariable=self.note, foreground="gray").pack(side="left", padx=10)
@@ -680,6 +680,17 @@ class StrategyManager:
         if self.on_change:
             self.on_change()
 
+    def unload_active(self) -> None:
+        """액티브(메인 창 드롭다운 둘째 칸)를 비운다 — 전략은 보관함에 그대로, 드롭다운은 v9만 남는다."""
+        active = S.active_custom()
+        if active == S.DEFAULT_NAME:
+            return messagebox.showinfo("액티브 해제", "지금 액티브 둘째 칸은 비어 있습니다(v9만 있음).", parent=self.window)
+        S.clear_active_custom()
+        self.refresh(self.current)
+        self.note.set(f"'{active}' 을(를) 액티브에서 내렸습니다. 전략은 보관함에 그대로 있습니다.")
+        if self.on_change:
+            self.on_change()
+
     # ═════════════ 도움말·시험 실행 ═════════════
     def show_help(self) -> None:
         window = tk.Toplevel(self.window)
@@ -693,7 +704,7 @@ class StrategyManager:
                            "3. 아래 '검색식'에서 and/or(또는 & | 기호)를 누르면 서로 바뀌고, 조건 기호(A)를 누르면 !(not)이 붙었다 빠집니다. 괄호는 조건을 이어서 고르고 [( ) 로 묶기]·[{ } 로 묶기](중첩 가능), 괄호를 누르면 짝과 함께 사라집니다.\n"
                            "4. '순서·매도' 탭에서 추천 순서, 뒤로 보내기, 최대 개수, 매도선을 고릅니다.\n"
                            "5. [검색(시험 실행)]으로 최근 추천 자료에 돌려 보고(결과표의 열 제목을 누르면 정렬), [내 조건식 저장].\n"
-                           "6. [불러오기 → 액티브]를 누르면 이 전략이 메인 창 드롭다운 둘째 칸(★)에 올라가고, 거기서 [추천]·[검증]에 쓰입니다. [전체 성과 검증]은 보관된 전략들을 골라 한 표로 비교합니다.\n\n"
+                           "6. [불러오기 → 액티브]를 누르면 이 전략이 메인 창 드롭다운 둘째 칸(★)에 올라가고, 거기서 [추천]·[검증]에 쓰입니다. [액티브 해제]는 그 칸을 비웁니다(전략은 보관함에 그대로). [전체 성과 검증]은 보관된 전략들을 골라 한 표로 비교합니다.\n\n"
                            "식을 직접 쓰고 싶으면 '설명·식 직접 쓰기' 탭 — 쓸 수 있는 이름·함수는 아래와 전략/도움말.txt에 있습니다.\n\n"
                            + S.FIELD_HELP + "\n\n" + EXAMPLES)
         text.configure(state="disabled")
