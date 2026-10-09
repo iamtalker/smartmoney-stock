@@ -88,6 +88,11 @@ def recommend_text() -> str:
             output, warnings = Path(event[1]), event[5]
     if output is None:
         raise RuntimeError("추천 결과 파일이 만들어지지 않았습니다")
+    return picks_text(output, warnings)
+
+
+def picks_text(output: Path, warnings) -> str:
+    """추천 엑셀의 v9 시트 → 텔레그램·메모장 공용 글."""
     day = g.result_day(output)
     lines = [f"v9 가치 추천 ({day[:4]}-{day[4:6]}-{day[6:]} 기준)", "현재가 / 사는 선(목표주가) / 1차 매도(절반) / 2차 매도(나머지 절반)", ""]
     try:

@@ -2365,6 +2365,10 @@ class App:
                     _, title, message, path = event
                     self._busy(False)
                     self.status.set(f"{title} 완료")
+                    if title == "종목 분석":  # 엑셀과 별도로 공유용 글을 메모장으로도 띄움
+                        text_file = _write_text(path, "공유용 글")
+                        if text_file:
+                            _open(text_file)
                     messagebox.showinfo(title, f"{message}\n\n{path}")
                     _open(path)
                     threading.Thread(target=self._data_status, daemon=True).start()
@@ -2405,6 +2409,18 @@ class App:
                 lines = [f"{i}. {name}" for i, name in enumerate(rows["종목명"].astype(str).head(10), 1)]
             except (AttributeError, OSError, KeyError):
                 lines = []
+        if sheet == "v9 가치 추천":  # 엑셀과 별도로 텔레그램과 같은 글을 메모장으로도 띄움
+            try:
+                from smartmoney.telegram_bot import picks_text
+
+                text_file = Path(output).with_suffix(".txt")
+                body = picks_text(Path(output), warnings)
+                if skipped:
+                    body += f"\n\n{skipped}"
+                text_file.write_text(body + "\n", encoding="utf-8-sig")
+                _open(text_file)
+            except Exception as exc:
+                log_error("추천 메모장", exc)
         message = f"{strategy}\n\n" + ("\n".join(lines) or "이 전략은 결과 파일의 성과 기록에서 확인하세요.")
         if skipped:
             message += f"\n\n{skipped}"
@@ -2426,6 +2442,20 @@ def log_error(where: str, exc: BaseException) -> None:
             file.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)) + "\n")
     except OSError:
         pass
+
+
+def _write_text(xlsx, sheet: str) -> Path | None:
+    """엑셀의 한 시트(첫 열)를 같은 이름의 .txt로 — 빈 칸은 빈 줄. 실패하면 None(엑셀을 대신 엶)."""
+    try:
+        rows = pd.read_excel(xlsx, sheet).iloc[:, 0].fillna("").astype(str).tolist()
+        if not any(rows):
+            return None
+        path = Path(xlsx).with_suffix(".txt")
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8-sig")
+        return path
+    except Exception as exc:
+        log_error("메모장 글", exc)
+        return None
 
 
 def _open(path) -> None:
