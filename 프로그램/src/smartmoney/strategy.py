@@ -930,6 +930,16 @@ def listed_shares() -> dict[str, float]:
     return {str(r.get("종목코드")).zfill(6): float(r.get("lstgStCnt") or 0) for r in rows if r.get("종목코드")}
 
 
+def read_result(path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """추천 결과 엑셀에서 (가치평가 전체, 수급 전체 분석) — 수급 시트가 없으면 None. 가치평가 시트를 못 열면 ValueError·OSError."""
+    valuation = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+    try:
+        supply = pd.read_excel(path, sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
+    except (ValueError, OSError):
+        supply = None
+    return valuation, supply
+
+
 def make_context(valuation: pd.DataFrame, as_of: date | None = None, with_statements: bool = True,
                  supply: pd.DataFrame | None = None) -> Context:
     """가치평가 전체 표(그날의 종목별 재무 계산)로 그날의 계산 환경을 만든다."""

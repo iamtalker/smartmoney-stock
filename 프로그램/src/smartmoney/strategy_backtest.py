@@ -58,11 +58,7 @@ PARALLEL_WORKERS = 4    # 재 본 값(2026-10-23, 12코어): 1개 44초·4개 24
 
 def _day_picks(strategy: S.Strategy, day: str) -> pd.DataFrame | None:
     """한 기준일의 추천(없으면 None)."""
-    valuation = pd.read_excel(result_file(day), sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
-    try:
-        supply = pd.read_excel(result_file(day), sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
-    except (ValueError, OSError):
-        supply = None
+    valuation, supply = S.read_result(result_file(day))
     ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date(), supply=supply)
     result = S.run(strategy, ctx)
     result = result.head(strategy.최대) if len(result) else result

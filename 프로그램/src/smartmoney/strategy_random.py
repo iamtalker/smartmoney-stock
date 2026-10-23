@@ -119,11 +119,7 @@ def universe_outcomes(strategy: S.Strategy, days: list[str], prices: Prices, pro
     for number, day in enumerate(days, 1):
         if progress:
             progress(number, len(days), day)
-        valuation = pd.read_excel(result_file(day), sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
-        try:
-            supply = pd.read_excel(result_file(day), sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
-        except (ValueError, OSError):
-            supply = None
+        valuation, supply = S.read_result(result_file(day))
         ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date(), supply=supply)
         base = ctx.base
         frame = base[(base["시총"] >= 1000) & (base["거래대금20"] >= 5) & base["현재가"].notna()].copy()

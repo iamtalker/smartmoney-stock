@@ -1667,19 +1667,17 @@ class App:
 
     def _latest_valuation(self):
         """가장 최근 추천 결과 파일의 '가치평가 전체'와 그 기준일 — 전략 시험 실행용."""
+        from smartmoney import strategy as engine
+
         files = sorted(RECOMMEND_DIR.glob("추천종목_*기준*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True) if RECOMMEND_DIR.exists() else []
         for path in files:
             match = re.search(r"(\d{4})-(\d{2})-(\d{2})기준", path.name)
             if not match:
                 continue
             try:
-                frame = pd.read_excel(path, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+                frame, supply = engine.read_result(path)
             except (ValueError, OSError):
                 continue
-            try:
-                supply = pd.read_excel(path, sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
-            except (ValueError, OSError):
-                supply = None
             return frame, datetime(*(int(x) for x in match.groups())).date(), supply
         raise ValueError("최근 추천 결과 파일이 없습니다 — 메인 창에서 [추천]을 먼저 돌려 주세요.")
 
@@ -1698,15 +1696,11 @@ class App:
         name = self._engine_name(getattr(self, "mode", ("", ""))[1]) or "v9 가치"
         try:
             strategy = engine.load(name)
-            valuation = pd.read_excel(output, sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+            valuation, supply = engine.read_result(output)
             problems = engine.check(strategy)
             if problems:
                 raise engine.StrategyError("\n".join(problems))
             self.events.put(("status", f"전략 '{name}' 계산 중..."))
-            try:
-                supply = pd.read_excel(output, sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
-            except (ValueError, OSError):
-                supply = None
             ctx = engine.make_context(valuation, day, supply=supply)
             result = engine.run(strategy, ctx)
             saved = output.with_name(f"{output.stem}_전략_{name}.xlsx")
