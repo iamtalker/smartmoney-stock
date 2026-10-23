@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -28,8 +29,22 @@ SEED = 20261004
 VERSION = "r2"  # r2: 청산 규칙(보유일·손절·추적손절) 포함
 
 
+def _used_definitions(strategy: S.Strategy) -> dict:
+    """매도 식이 (직접 또는 다른 정의를 거쳐) 쓰는 정의만 — 거르기 조건만 다른 전략은 같은 무작위 대조 캐시를 쓰도록."""
+    names = lambda text: set(re.findall(r"[A-Za-z_0-9가-힣]+", text))
+    need = set().union(*(names(str(m.get("가격", ""))) for m in strategy.매도)) if strategy.매도 else set()
+    used: dict = {}
+    while True:
+        new = {k: v for k, v in strategy.정의.items() if k in need and k not in used}
+        if not new:
+            return used
+        used.update(new)
+        for v in new.values():
+            need |= names(str(v))
+
+
 def _sell_signature(strategy: S.Strategy) -> str:
-    raw = VERSION + json.dumps(strategy.매도, ensure_ascii=False, sort_keys=True) + json.dumps(strategy.정의, ensure_ascii=False, sort_keys=True) + json.dumps(strategy.청산, sort_keys=True)
+    raw = VERSION + json.dumps(strategy.매도, ensure_ascii=False, sort_keys=True) + json.dumps(_used_definitions(strategy), ensure_ascii=False, sort_keys=True) + json.dumps(strategy.청산, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 

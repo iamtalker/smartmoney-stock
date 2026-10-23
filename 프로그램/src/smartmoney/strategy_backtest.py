@@ -52,6 +52,63 @@ def available_days() -> tuple[list[str], list[str]]:
     return usable, skipped
 
 
+PARALLEL_MIN_DAYS = 6   # 새로 계산할 기준일이 이보다 적으면 프로세스를 띄우는 비용이 더 큼
+PARALLEL_WORKERS = 4    # 재 본 값(2026-10-23, 12코어): 1개 44초·4개 24.7초·8개 27.8초·12개 43.4초 — 프로세스마다 캐시를 따로 적재해 많으면 경합
+
+
+def _day_picks(strategy: S.Strategy, day: str) -> pd.DataFrame | None:
+    """한 기준일의 추천(없으면 None)."""
+    valuation = pd.read_excel(result_file(day), sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
+    try:
+        supply = pd.read_excel(result_file(day), sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
+    except (ValueError, OSError):
+        supply = None
+    ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date(), supply=supply)
+    result = S.run(strategy, ctx)
+    result = result.head(strategy.최대) if len(result) else result
+    if not len(result):
+        return None
+    frame = pd.DataFrame({
+        "기준일": day, "종목코드": result["종목코드"], "종목명": result["종목명"], "시장": result["시장"],
+        "기준가(원)": result["현재가"], "목표주가(원)": result["목표주가"],
+    })
+    for i in range(1, len(strategy.매도) + 1):
+        frame[f"매도{i}"] = result[f"매도{i}"].values
+    return frame
+
+
+def _day_picks_from_dict(data: dict, day: str) -> tuple[str, pd.DataFrame | None]:
+    return day, _day_picks(S.Strategy.from_dict(data), day)
+
+
+def _compute_days(strategy: S.Strategy, todo: list[str], progress, offset: int):
+    """(기준일, 추천 또는 None)을 기준일마다. 많으면 프로세스 여러 개로 나눠 계산하고, 풀을 못 만들면 차례로 계산한다."""
+    total = offset + len(todo)
+    if len(todo) >= PARALLEL_MIN_DAYS and PARALLEL_WORKERS > 1:
+        results: dict[str, pd.DataFrame | None] = {}
+        try:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+            from concurrent.futures.process import BrokenProcessPool
+
+            data = strategy.to_dict()
+            with ProcessPoolExecutor(max_workers=min(PARALLEL_WORKERS, len(todo))) as pool:
+                futures = [pool.submit(_day_picks_from_dict, data, day) for day in todo]
+                for number, future in enumerate(as_completed(futures), 1):
+                    day, frame = future.result()
+                    results[day] = frame
+                    if progress:
+                        progress(offset + number, total, day)
+            return [(day, results[day]) for day in todo]
+        except (BrokenProcessPool, OSError, ImportError, PermissionError):
+            pass  # 병렬을 못 쓰는 환경 — 아래에서 차례로
+    out = []
+    for number, day in enumerate(todo, 1):
+        if progress:
+            progress(offset + number, total, day)
+        out.append((day, _day_picks(strategy, day)))
+    return out
+
+
 def picks_by_day(strategy: S.Strategy, days: list[str], progress=None, use_cache: bool = True) -> pd.DataFrame:
     """날마다 전략을 돌린 추천(기준일, 종목코드, 종목명, 시장, 기준가, 목표주가, 매도선들). 같은 전략 내용이면 저장해 둔 결과를 씀."""
     key = _signature(strategy)
@@ -62,30 +119,15 @@ def picks_by_day(strategy: S.Strategy, days: list[str], progress=None, use_cache
     empty = set(_empty_days(path)) if use_cache else set()
     finished = (set(done["기준일"].unique()) if len(done) else set()) | empty
     rows = [done] if len(done) else []
-    for number, day in enumerate(days, 1):
-        if progress:
-            progress(number, len(days), day)
-        if day in finished:
-            continue
-        valuation = pd.read_excel(result_file(day), sheet_name="가치평가 전체", header=1, dtype={"종목코드": str, "업종코드": str})
-        try:
-            supply = pd.read_excel(result_file(day), sheet_name="수급 전체 분석", header=0, dtype={"종목코드": str})
-        except (ValueError, OSError):
-            supply = None
-        ctx = S.make_context(valuation, datetime.strptime(day, "%Y-%m-%d").date(), supply=supply)
-        result = S.run(strategy, ctx)
-        result = result.head(strategy.최대) if len(result) else result
-        if not len(result):
+    todo = [d for d in days if d not in finished]
+    for day, frame in _compute_days(strategy, todo, progress, len(days) - len(todo)):
+        if frame is None:
             empty.add(day)
-            continue
-        frame = pd.DataFrame({
-            "기준일": day, "종목코드": result["종목코드"], "종목명": result["종목명"], "시장": result["시장"],
-            "기준가(원)": result["현재가"], "목표주가(원)": result["목표주가"],
-        })
-        for i in range(1, len(strategy.매도) + 1):
-            frame[f"매도{i}"] = result[f"매도{i}"].values
-        rows.append(frame)
+        else:
+            rows.append(frame)
     out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    if len(out):
+        out = out.sort_values("기준일", kind="stable").reset_index(drop=True)  # 병렬로 받아도 날짜 순 유지
     if use_cache and (len(out) or empty):
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         out.to_csv(path, index=False, encoding="utf-8-sig")
