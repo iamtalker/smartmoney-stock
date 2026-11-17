@@ -576,6 +576,12 @@ def _drawdown(value: pd.Series, flows: pd.Series) -> dict:
     }
 
 
+
+def portfolio_reinvest(days, picks, indexes, price_cache, start, n, installment=False):
+    """v9 sale proceeds reinvestment simulation (optional analysis mode)."""
+    from smartmoney.portfolio_reinvest import portfolio_reinvest as run
+    return run(days, picks, indexes, price_cache, start, n, installment)
+
 def main() -> None:
     name, full = latest_detail()
     detail = full[(full["기준일"] >= FIRST) & (full["기준일"] <= LAST)]
