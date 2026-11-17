@@ -10,7 +10,6 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from smartmoney import strategy as S
 from smartmoney.analysis.tracking import _closes
-from smartmoney.make_strategies import SPECS
 from smartmoney.strategy_backtest import available_days, picks_by_day
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,9 +18,12 @@ OUT = ROOT / "output" / "전략검증" / "하락종목"
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    strategy = next(s for s in SPECS if s.이름 == "v9 가치")
+    # SPECS contains generation templates, not the persisted executable strategy.
+    # Using its template signature loaded a stale 750-row cache (10 picks on all 75 days).
+    strategy = S.load("v9 가치")
     days, skipped = available_days()
     picks = picks_by_day(strategy, days)
+    picks = picks[picks["기준일"].isin(days)].copy()
     prices = {}
     rows = []
     for _, row in picks.iterrows():
