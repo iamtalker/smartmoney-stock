@@ -46,17 +46,24 @@ def main() -> None:
     indexes = {name: series.loc[series.index <= AS_OF] for name, series in index_series().items()}
     cache: dict = {}
     output = []
+    day_counts = []
     for label, (first, last) in PERIODS.items():
         bs.FIRST, bs.LAST = first, "2026-09-30"
         period_days = [d for d in days if first <= d <= last]
         part = picks[(picks["기준일"] >= first) & (picks["기준일"] <= last)].reset_index(drop=True)
         buy_days = sorted(part["기준일"].unique())
+        day_counts.append(f"{label.split()[0]}: {len(period_days)}개 중 {len(buy_days)}개 매수")
         sample_days = buy_days if args.v9_buy_days else period_days
         all_frame = equal[equal["기준일"].isin(sample_days)].reset_index(drop=True)
         eq = portfolio(all_frame, indexes, cache, method="끝까지 보유(참고)")
         p = eq["포트폴리오"]
         output.append({"전략": "동일가중 시장", "구간": label.split()[0], "누적%": p["누적 수익%(지금까지)"],
                        "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일": len(sample_days), "종목건수": len(all_frame)})
+        market_same = portfolio(part, indexes, cache, method="끝까지 보유(참고)")["시장"]
+        output.append({"전략": "시장(지수, 같은 날)", "구간": label.split()[0],
+                       "누적%": market_same["누적 수익%(지금까지)"],
+                       "최대 낙폭%": market_same["최대 낙폭%(지금까지)"],
+                       "기준일": len(buy_days), "종목건수": None})
         for name, mode, kwargs in (
             ("v9 S0 현금", "현금", {}),
             ("v9 S0 지수", "지수", {}),
@@ -66,11 +73,6 @@ def main() -> None:
             row = table[(table["전략"] == strategy.이름) & table["구간"].str.startswith(label.split()[0])].iloc[0]
             output.append({"전략": name, "구간": label.split()[0], "누적%": row["누적%"],
                            "최대 낙폭%": row["최대 낙폭%"], "기준일": len(sample_days), "종목건수": row["추천 건수"]})
-            if name == "v9 S0 지수":
-                market = table[table["전략"].str.startswith("시장(같은 날") & table["구간"].str.startswith(label.split()[0])].iloc[0]
-                output.append({"전략": "시장(지수, 같은 날)", "구간": label.split()[0],
-                               "누적%": market["누적%"], "최대 낙폭%": market["최대 낙폭%"],
-                               "기준일": len(sample_days), "종목건수": None})
         print(f"완료 {label}", flush=True)
     raw = pd.DataFrame(output)
     table = raw.pivot(index="전략", columns="구간", values="누적%").reindex(
@@ -89,6 +91,7 @@ def main() -> None:
     table = pd.concat([table, pd.DataFrame(deltas)], ignore_index=True)
     text = "동일가중 비교: 거래 가능한 전 종목(시총 1,000억↑·20일 평균 거래대금 5억↑), 각 기준일 같은 금액 매수·끝까지 보유. 가격 없음·분할 제외, 0.25% 매수 비용 포함.\n"
     text += f"기준일 {len(days)}개; {'v9 매수 기준일만 사용' if args.v9_buy_days else '전체 기준일 사용'}; 지수 자료 대조 결과에 따라 시장 지수 행 해석.\n\n"
+    text += "구간별 전체/매수 기준일: " + ", ".join(day_counts) + f" (합계 {sum(int(x.split(': ')[1].split('개')[0]) for x in day_counts)}개/{sum(int(x.split('중 ')[1].split('개')[0]) for x in day_counts)}개 매수)\n\n"
     text += table.to_string(index=False, na_rep="") + "\n"
     suffix = "_v9매수일" if args.v9_buy_days else ""
     path = ROOT / "기록" / "검증기록" / "오늘_실행로그" / f"동일가중_지수비교{suffix}_2026-11-17.txt"
