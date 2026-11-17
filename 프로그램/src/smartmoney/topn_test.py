@@ -73,7 +73,8 @@ def rebalance(frame, days, indexes, cache, after_sale):
                 series=pd.Series({pd.Timestamp(d):c for d,c in closes}).sort_index()
                 targets[code]=series
             new={c:1/len(targets) for c in targets} if targets else {}
-            delta=sum(abs(new.get(c,0)-weights.get(c,0)) for c in set(new)|set(weights))/2
+            # 회전율은 신규 매수 금액 기준(초기 투입도 포트폴리오 100% 매수로 계산).
+            delta=sum(max(new.get(c,0)-weights.get(c,0),0) for c in set(new)|set(weights))
             turnover+=delta; nav.loc[dt:]*=(1-0.0025*delta)
             held,weights=targets,new; obs.append(len(held))
             daily_counts.append(len(held))
