@@ -14,8 +14,8 @@ from smartmoney.strategy_exit import sale_index
 ROOT=Path(__file__).resolve().parents[2]
 
 def holdings_stats(picks, days, indexes, cache, strategy):
-    cal=indexes['코스pi'].index if '코스pi' in indexes else indexes['코스피'].index
-    allrows=[]; prev=set(); overlaps=[]
+    cal=indexes['코스피'].index
+    allrows=[]; prev=set(); overlaps=[]; open_lots=[]
     for day,g in picks.groupby('기준일',sort=True):
         now=set(g['종목코드'].astype(str).str.zfill(6))
         if prev: overlaps.append(len(now & prev)/len(now) if now else 0)
@@ -31,26 +31,31 @@ def holdings_stats(picks, days, indexes, cache, strategy):
             series=pd.Series({pd.Timestamp(d):c for d,c in closes}).sort_index().reindex(cal,method='ffill')
             entry=cal[cal>=start]
             if not len(entry): continue
-            endidx=len(cal)-1
+            base=float(r['기준가(원)'])
+            prices=series.loc[entry[0]:].values
+            # sale_index compares absolute close prices; pass the absolute sell price,
+            # not a sell-price/base ratio.
+            exit_indexes=[]
             for i in (1,2):
                 line=r.get(f'매도{i}')
-                ratio=(line/float(r['기준가(원)'])) if pd.notna(line) else None
-                ix=sale_index(series.loc[entry[0]:].values,1.0,ratio,strategy.청산 or {})
-                if ix is not None: endidx=min(endidx, cal.get_loc(entry[0])+ix)
-            # Count until fully sold; if the two halves trigger at different times, retain until later.
-            ends=[]
-            for i in (1,2):
-                line=r.get(f'매도{i}'); ratio=(line/float(r['기준가(원)'])) if pd.notna(line) else None
-                ix=sale_index(series.loc[entry[0]:].values,1.0,ratio,strategy.청산 or {})
-                ends.append(cal.get_loc(entry[0])+ix if ix is not None else len(cal)-1)
-            starts.setdefault(code,[]).append((cal.get_loc(entry[0]),max(ends)))
+                ix=sale_index(prices,base,float(line) if pd.notna(line) else None,strategy.청산 or {})
+                exit_indexes.append(ix)
+            ends=[cal.get_loc(entry[0])+ix if ix is not None else len(cal)-1 for ix in exit_indexes]
+            final_exit=max(ends)
+            still_open=any(ix is None for ix in exit_indexes)
+            starts.setdefault(code,[]).append((cal.get_loc(entry[0]),final_exit,still_open))
+            if still_open:
+                open_lots.append((code,final_exit))
         periodcal=cal[(cal>=pd.Timestamp(first))&(cal<=pd.Timestamp('2026-09-30'))]
         counts=[]
         for d in periodcal:
             i=cal.get_loc(d)
-            counts.append(sum(1 for code,lots in starts.items() if any(a<=i<=b for a,b in lots)))
+            counts.append(sum(1 for code,lots in starts.items()
+                              if any(a<=i<b or (still_open and a<=i<=b) for a,b,still_open in lots)))
         allrows.append(dict(구간=label[0],평균=round(sum(counts)/len(counts),1) if counts else 0,최대=max(counts,default=0),마지막=counts[-1] if counts else 0))
-    return allrows,round(sum(overlaps)/len(overlaps)*100,1) if overlaps else None
+    final_i=len(cal)-1
+    final_open_codes={code for code,end in open_lots if end>=final_i}
+    return allrows,round(sum(overlaps)/len(overlaps)*100,1) if overlaps else None, final_open_codes, len(open_lots)
 
 def rebalance(frame, days, indexes, cache, after_sale):
     """매 기준일 목표 비중으로 재조정. 매매비용은 편도 0.25% × 비중 변화."""
@@ -97,9 +102,10 @@ def main():
     picks=picks.copy(); picks['종목코드']=picks['종목코드'].astype(str).str.zfill(6)
     picks['순위']=picks.groupby('기준일').cumcount()+1
     indexes={name:series.loc[series.index<=pd.Timestamp('2026-09-30')] for name,series in index_series().items()}; cache={}; out=[]
-    holdrows, overlap=holdings_stats(picks,days,indexes,cache,s)
+    holdrows, overlap, final_open_codes, final_open_lots=holdings_stats(picks,days,indexes,cache,s)
     hpath=ROOT/'기록'/'검증기록'/'오늘_실행로그'/'실제보유종목수_2026-11-17.csv'
     pd.DataFrame(holdrows).assign(연속추천겹침비율_pct=overlap).to_csv(hpath,index=False,encoding='utf-8-sig')
+    print(f'9/30 매도선 미도달 매수 건={final_open_lots}, 서로 다른 보유 종목={len(final_open_codes)}: {sorted(final_open_codes)}',flush=True)
     for label,(first,last) in PERIODS.items():
         bs.FIRST,bs.LAST=first,'2026-09-30'
         sample=[d for d in days if first<=d<=last]
@@ -109,7 +115,7 @@ def main():
         # 매도 뒤 현금·지수 모두. topn portfolio는 기준일마다 같은 총액, 분할 매도선 비중 유지.
         for n in (1,3,5,10):
             selected=part[part['순위']<=n].reset_index(drop=True)
-            n_hold,_=holdings_stats(selected,sample,indexes,cache,s)
+            n_hold,_,_,_=holdings_stats(selected,sample,indexes,cache,s)
             heldavg={r['구간']:r['평균'] for r in n_hold}
             for mode in ('현금','지수'):
                 result=portfolio(selected,indexes,cache,method=LINE_SELL,weighted_lines=[(0.5,{(r.기준일,r.종목코드):getattr(r,'매도1') for r in selected.itertuples()}),(0.5,{(r.기준일,r.종목코드):getattr(r,'매도2') for r in selected.itertuples()})],exit_rules=s.청산 or None,after_sale=mode)
