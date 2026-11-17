@@ -126,7 +126,8 @@ SELL_METHODS = (
 
 
 def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.Timestamp | None,
-              growth: float | None = None) -> pd.Series:
+              growth: float | None = None, after_sale: str = "현금",
+              index_path: pd.Series | None = None) -> pd.Series:
     """한 종목의 가치(기준가=1, 살 때·팔 때 비용 0.25%씩). 팔면 그 값으로 고정(현금 0%)."""
     keep = 1 - HALF_COST / 100
     held = path * keep
@@ -135,7 +136,11 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
 
     def sell_at(day):
         out = held.copy()
-        out.loc[day:] = path.loc[day] * keep * keep
+        sale_value = path.loc[day] * keep * keep
+        if after_sale == "지수" and index_path is not None:
+            out.loc[day:] = sale_value * index_path.loc[day:] / index_path.loc[day]
+        else:
+            out.loc[day:] = sale_value
         return out
 
     if method == "목표가 매도(v3)":
@@ -205,7 +210,8 @@ def sell_path(method: str, path: pd.Series, target: float | None, fixed_out: pd.
     return held  # 끝까지 보유
 
 
-def held_with_exit(path: pd.Series, line: float | None, base: float, rules: dict) -> pd.Series:
+def held_with_exit(path: pd.Series, line: float | None, base: float, rules: dict,
+                   after_sale: str = "현금", index_path: pd.Series | None = None) -> pd.Series:
     """한 매도 몫의 가치(기준가=1, 비용 0.25%×2): 매도선·보유일·손절·추적손절 중 가장 먼저 걸리는 날 팔고 그 값으로 고정(현금 0%)."""
     from smartmoney.strategy_exit import sale_index
 
@@ -215,7 +221,11 @@ def held_with_exit(path: pd.Series, line: float | None, base: float, rules: dict
     held = path * keep
     if idx is not None:
         held = held.copy()
-        held.iloc[idx:] = path.iloc[idx] * keep * keep
+        sale_value = path.iloc[idx] * keep * keep
+        if after_sale == "지수" and index_path is not None:
+            held.iloc[idx:] = sale_value * index_path.iloc[idx:] / index_path.iloc[idx]
+        else:
+            held.iloc[idx:] = sale_value
     return held
 
 
@@ -231,11 +241,15 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
               method: str = SELL_METHODS[0], fixed_by_day: dict[str, set[str]] | None = None,
               growth_by_pick: dict[tuple[str, str], float] | None = None,
               second_line_by_pick: dict[tuple[str, str], float] | None = None,
-              weighted_lines: list[tuple[float, dict]] | None = None, exit_rules: dict | None = None) -> dict:
-    """매달 같은 금액(1)을 그달 추천에 나눠 사고, 목표주가 도달 종가에 팔아 현금(0%)으로 둠.
+              weighted_lines: list[tuple[float, dict]] | None = None, exit_rules: dict | None = None,
+              after_sale: str = "현금") -> dict:
+    """매달 같은 금액(1)을 그달 추천에 나눠 산다. after_sale="현금"은 매도 뒤 가치 고정, "지수"는 해당 시장 지수에 재투자.
     시장 = 같은 날 같은 금액으로 종목의 시장 지수를 사서 계속 보유. 시간가중 수익률로 최대 낙폭·회복.
     second_line_by_pick을 주면(2026-10-03) 종목마다 절반은 growth_by_pick 선에서, 나머지 절반은 이 선에서 파는 것으로 셈.
-    weighted_lines를 주면(2026-10-04, 전략 엔진) [(비중, {(기준일, 종목코드): 가격}), ...]의 선마다 그 비중만큼을 그 선에 닿을 때 팖(비중의 합 1)."""
+    weighted_lines를 주면(2026-10-04, 전략 엔진) [(비중, {(기준일, 종목코드): 가격}), ...]의 선마다 그 비중만큼을 그 선에 닿을 때 팖(비중의 합 1).
+    지수 재투자 비용은 반영하지 않는다."""
+    if after_sale not in ("현금", "지수"):
+        raise ValueError("after_sale은 '현금' 또는 '지수'여야 합니다.")
     calendar = indexes["코스피"].loc[FIRST:].index
     value = pd.Series(0.0, index=calendar)
     market = pd.Series(0.0, index=calendar)
@@ -266,20 +280,28 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             target = row.target / row.base if pd.notna(row.target) else None
             out = fixed_exit(row.종목코드, day, fixed_by_day) if fixed_by_day else None
             growth = (growth_by_pick or {}).get((day, row.종목코드))
-            if exit_rules:  # 청산 규칙(보유일·손절·추적손절, 전략 엔진 2026-10-04) — 매도선이 있으면 선에 닿는 날도 후보
-                held = sum(w * held_with_exit(path, ln.get((day, row.종목코드)), row.base, exit_rules) for w, ln in (weighted_lines or [(1.0, {})]))
-            elif weighted_lines:
-                held = sum(w * sell_path(method, path, target, out, (ln.get((day, row.종목코드)) / row.base) if ln.get((day, row.종목코드)) else None)
-                           for w, ln in weighted_lines)
-            else:
-                held = sell_path(method, path, target, out, growth / row.base if growth else None)
-                second = (second_line_by_pick or {}).get((day, row.종목코드))
-                if second_line_by_pick is not None and second:
-                    held = (held + sell_path(method, path, target, out, second / row.base)) / 2
-            value.loc[first_day:] += held * share
-            finals.append(held.iloc[-1] - 1)
             index = indexes.get(INDEX_NAME.get(str(row.시장), "코스피"), indexes["코스피"])
             level = index.reindex(calendar, method="ffill").loc[first_day:]
+            if exit_rules:  # 청산 규칙(보유일·손절·추적손절, 전략 엔진 2026-10-04) — 매도선이 있으면 선에 닿는 날도 후보
+                held = sum(w * held_with_exit(path, ln.get((day, row.종목코드)), row.base, exit_rules,
+                                              after_sale, level) for w, ln in (weighted_lines or [(1.0, {})]))
+            elif weighted_lines:
+                held = 0.0
+                for w, ln, *line_method in weighted_lines:
+                    sell_method = line_method[0] if line_method else method
+                    line = ln.get((day, row.종목코드))
+                    held += w * sell_path(sell_method, path, target, out,
+                                          (line / row.base) if line else None,
+                                          after_sale, level)
+            else:
+                held = sell_path(method, path, target, out, growth / row.base if growth else None,
+                                 after_sale, level)
+                second = (second_line_by_pick or {}).get((day, row.종목코드))
+                if second_line_by_pick is not None and second:
+                    held = (held + sell_path(method, path, target, out, second / row.base,
+                                             after_sale, level)) / 2
+            value.loc[first_day:] += held * share
+            finals.append(held.iloc[-1] - 1)
             market.loc[first_day:] += level / level.iloc[0] * share
     return {"포트폴리오": _drawdown(value, flows), "시장": _drawdown(market, flows), "가격 없음·분할로 뺀 추천": skipped,
             "종목 평균 결과%(지금까지)": round(sum(finals) / len(finals) * 100, 1) if finals else None}

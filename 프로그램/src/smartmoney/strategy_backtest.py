@@ -139,7 +139,10 @@ def _empty_days(path: Path) -> list[str]:
         return []
 
 
-def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: dict, cache: dict) -> tuple[pd.DataFrame, dict]:
+def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: dict, cache: dict,
+          after_sale: str = "현금", fixed_by_day: dict[str, set[str]] | None = None,
+          weighted_lines_override: list | None = None,
+          method_override: str | None = None) -> tuple[pd.DataFrame, dict]:
     """구간별 누적%·최대 낙폭%·기준일당 종목 수와 시장 비교표."""
     weights = [float(m.get("비중", 0)) for m in strategy.매도] or [100.0]
     total = sum(weights) or 100.0
@@ -152,9 +155,11 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
             rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": None, "최대 낙폭%": None, "기준일당 종목": 0.0,
                          "추천 건수": 0, "매수 기준일": 0})
             continue
-        lines = [(w / total, {(r.기준일, r.종목코드): getattr(r, f"매도{i}") for r in frame.itertuples() if pd.notna(getattr(r, f"매도{i}"))})
-                 for i, w in enumerate(weights, 1)] if strategy.매도 else None
-        result = portfolio(frame.reset_index(drop=True), indexes, cache, LINE_SELL, None, None, None, lines, strategy.청산 or None)
+        lines = weighted_lines_override if weighted_lines_override is not None else ([(w / total, {(r.기준일, r.종목코드): getattr(r, f"매도{i}") for r in frame.itertuples() if pd.notna(getattr(r, f"매도{i}"))})
+                 for i, w in enumerate(weights, 1)] if strategy.매도 else None)
+        result = portfolio(frame.reset_index(drop=True), indexes, cache, method_override or LINE_SELL,
+                           fixed_by_day, None, None,
+                           lines, strategy.청산 or None, after_sale)
         p, m = result["포트폴리오"], result["시장"]
         rows.append({"구간": f"{period} (기준일 {len(part_days)}개)", "전략": strategy.이름, "누적%": p["누적 수익%(지금까지)"],
                      "최대 낙폭%": p["최대 낙폭%(2023년 말까지)"], "기준일당 종목": round(len(frame) / max(len(part_days), 1), 1),
