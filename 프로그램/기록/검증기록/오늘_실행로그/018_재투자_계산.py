@@ -33,15 +33,16 @@ def load_016():
     return module
 
 
-def business_survivors(cond: dict) -> dict:
+def business_survivors(cond: dict, candidates: set) -> dict:
     out = {}
     for day, item in cond.items():
         if not item["universe"]:
             continue   # 자료가 없는 날은 빼서, 전부 탈락으로 팔리는 일을 막는다.
         bad = set()
         for letter in BUSINESS:
+            # 값이 있는 거짓만 매도 신호. 결측(unknown)은 보유한다.
             bad |= set(item["cond"][letter]["fail"])
-        out[day] = set(item["universe"]) - bad
+        out[day] = candidates - bad
     return out
 
 
@@ -49,6 +50,55 @@ def run_cell(m, inputs, business, start, n, installment, mode):
     days, picks, indexes, cache, survivors = inputs
     return bear_score.portfolio_reinvest(days, picks, indexes, cache, start, n, installment,
                                          sell_mode=mode, survivors=survivors, business_survivors=business)
+
+
+def compare_a_016(m, rows, ref):
+    current = pd.DataFrame(rows)
+    keys = ["시작일", "N", "방식", "매도방식"]
+    previous = ref.loc[ref["매도방식"] == "A"]
+    merged = current.merge(previous, on=keys, suffixes=("", "_016"), validate="one_to_one")
+    failures = {}
+    for col in current.columns.difference(keys):
+        actual, expected = merged[col], merged[f"{col}_016"]
+        diff = (actual - expected).abs()
+        count = int((~(diff.le(1e-6) | (actual.isna() & expected.isna()))).sum())
+        if count:
+            failures[col] = {"건수": count, "최대 차이": float(diff.max()) if diff.notna().any() else None}
+    result = json.loads((LOG / "016_재투자_결과.json").read_text(encoding="utf-8"))
+    mismatched = []
+    for entry in result["summary"]:
+        if entry["매도방식"] != "A":
+            continue
+        group = current[(current["N"] == entry["N"]) & (current["방식"] == entry["방식"])]
+        if (m.median_stats(group["CAGR%"]) != entry["CAGR 중앙값%"]
+                or m.median_stats(group["MDD%"]) != entry["MDD 중앙값%"]):
+            mismatched.append([entry["N"], entry["방식"]])
+    info = {"현재/기준/일치 행수": [len(current), len(previous), len(merged)],
+            "불일치 항목": failures, "요약 CAGR/MDD 불일치": mismatched}
+    return info, len(current) != len(merged) or len(previous) != len(merged) or bool(failures or mismatched)
+
+
+def business_unknown_counts(cond, days, picks):
+    first_seen = picks.groupby("종목코드")["기준일"].min().to_dict()
+    counts = {"자료 없음 기준일": 0, "판정 불가 종목이 있는 기준일": 0, "판정 불가 종목·기준일 조합": 0}
+    for day in days:
+        eligible = {code for code, first in first_seen.items() if first < day}
+        if not eligible:
+            continue
+        item = cond.get(day)
+        if not item or not item["universe"]:
+            counts["자료 없음 기준일"] += 1
+            undetermined = eligible
+        else:
+            unknown = eligible - set(item["universe"])
+            failed = set()
+            for letter in BUSINESS:
+                unknown.update(item["cond"][letter]["unknown"])
+                failed.update(item["cond"][letter]["fail"])
+            undetermined = (unknown & eligible) - failed
+        counts["판정 불가 종목이 있는 기준일"] += bool(undetermined)
+        counts["판정 불가 종목·기준일 조합"] += len(undetermined)
+    return counts
 
 
 def judge18(table):
@@ -115,7 +165,7 @@ def main():
     m = load_016()
     days, picks, indexes, cache, survivors = m.fixed_inputs()
     cond = json.loads(COND_CACHE.read_text(encoding="utf-8"))
-    business = business_survivors(cond)
+    business = business_survivors(cond, set(picks["종목코드"]))
     inputs = (days, picks, indexes, cache, survivors)
     starts = days[:57]
     assert len(starts) == 57
@@ -140,8 +190,13 @@ def main():
     if failed:
         raise SystemExit("A가 013과 다릅니다. 계산을 중단합니다.")
 
-    # 2단계: B·C(N=3)는 016 결과와 같은지, 탈락 원인 분해용 매도 기록을 모은다.
     ref016 = pd.read_csv(LOG / "016_재투자_시작점별.csv", dtype={"시작일": str, "방식": str}, encoding="utf-8-sig")
+    check016, failed = compare_a_016(m, rows, ref016)
+    print("016 대조(A):", json.dumps(check016, ensure_ascii=False, indent=2), flush=True)
+    if failed:
+        raise SystemExit("A가 016과 다릅니다. 계산을 중단합니다.")
+
+    # 2단계: B·C(N=3)는 016 결과와 같은지, 탈락 원인 분해용 매도 기록을 모은다.
     b_c_rows = []
     for mode in ("B", "C"):
         for start in starts:
@@ -158,11 +213,12 @@ def main():
         print(f"{mode} 완료", flush=True)
     b_c = pd.DataFrame(b_c_rows)
     prev = ref016[ref016["매도방식"].isin(["B", "C"]) & (ref016["N"] == 3)]
-    merged = b_c.merge(prev, on=["시작일", "N", "방식", "매도방식"], suffixes=("", "_016"))
+    merged = b_c.merge(prev, on=["시작일", "N", "방식", "매도방식"], suffixes=("", "_016"),
+                       validate="one_to_one")
     same_b_c = {col: round(float((merged[col] - merged[f"{col}_016"]).abs().max()), 9)
                 for col in ("CAGR%", "MDD%", "평균 보유 종목 수", "현금 비중 평균%")}
     print("B·C(N=3) 016 대조 최대 차이:", same_b_c, flush=True)
-    if any(v > 1e-6 for v in same_b_c.values()):
+    if len(merged) != len(b_c) or len(merged) != len(prev) or any(not v <= 1e-6 for v in same_b_c.values()):
         raise SystemExit("B·C 결과가 016과 다릅니다. 계산을 중단합니다.")
 
     # 3단계: E·F·G (N=3, N=5).
@@ -246,13 +302,15 @@ def main():
     gap_df = pd.DataFrame(gap)
     gap_df.to_csv(LOG / "018_공백_조건별.csv", index=False, encoding="utf-8-sig")
 
-    payload = {"A 재현(013·016 대조)": check, "B·C(N=3) 016 대조 최대 차이": same_b_c,
+    payload = {"A 재현(013 대조)": check, "A 재현(016 대조)": check016,
+               "B·C(N=3) 016 대조 최대 차이": same_b_c,
                "판정 기준": "N=3·N=5 일시금·적립식 네 칸 모두: 기준1(CAGR 중앙값 A보다 +1.0%p 이상), "
                           "기준2(MDD 중앙값 A보다 3%p 넘게 나쁘지 않고 -30%보다 나쁘지 않음), "
                           "기준3(세 묶음 중 2개 이상에서 묶음별 CAGR 중앙값이 A보다 높음)",
                "판정": judgment, "통과(네 칸 모두)": passing,
                "summary": summary, "2021-04 이후 시작점 공정 비교": fair,
-               "기준일 수": len(days), "시작점 수": len(starts), "사업 조건 명단 기준일 수": len(business)}
+               "기준일 수": len(days), "시작점 수": len(starts), "사업 조건 명단 기준일 수": len(business),
+               "사업 조건 자료 부족": business_unknown_counts(cond, days, picks)}
     (LOG / "018_재투자_결과.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                                               encoding="utf-8")
     print(json.dumps({"판정": [(r["N"], r["방식"], r["매도방식"], r["CAGR 중앙값"], r["기준1"], r["기준2"], r["기준3"],
