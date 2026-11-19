@@ -1,0 +1,56 @@
+[
+  {
+    "sha256": "0957877d85819fb71bb39f6c68d35d9691b732d0aea4c32a8c286c6213a0d4d4",
+    "model": "gpt-5.6-luna",
+    "bytes": 1340,
+    "file": "027_business_gpt-5.6-luna.json"
+  },
+  {
+    "sha256": "12a18eec5222b8f461c59e40a92886d6fc3369434da51f7c7129655d17152fbe",
+    "model": "gpt-6-luna",
+    "bytes": 1763,
+    "file": "027_business_gpt-6-luna.json"
+  },
+  {
+    "sha256": "0f6ad6550f2a78500ca8e301d56d9dd2e4b1a5db76f3e064840274e7013e92c0",
+    "model": "gpt-6.1-terra",
+    "bytes": 1899,
+    "file": "027_business_gpt-6.1-terra.json"
+  },
+  {
+    "sha256": "704b4754747e8b7ae8046742c2c2a4f3615e2fda13fdb891efbdf71c84965022",
+    "model": "gpt-5.6-luna",
+    "bytes": 1139,
+    "file": "027_d2_gpt-5.6-luna.json"
+  },
+  {
+    "sha256": "322b29d0982d7b1836ef394554005bd32172492c8b264321bdf3f1eba65a0a97",
+    "model": "gpt-6-luna",
+    "bytes": 1216,
+    "file": "027_d2_gpt-6-luna.json"
+  },
+  {
+    "sha256": "a7356f7ba07d2c3b86284443ee0dc9c9ab23c141a636abbcd8d633c1f8031ac1",
+    "model": "gpt-6.1-terra",
+    "bytes": 1149,
+    "file": "027_d2_gpt-6.1-terra.json"
+  },
+  {
+    "sha256": "2868e8e74f796561f539489502df7e6e7704f2f8f1338a440e1cb6d2ded610ef",
+    "model": "gpt-5.6-luna",
+    "bytes": 1382,
+    "file": "027_direct_gpt-5.6-luna.json"
+  },
+  {
+    "sha256": "aed50eab1b964b91e1026a50a5d70ea860a21fb3d71b7f8dfbd30dfd43cf8486",
+    "model": "gpt-6-luna",
+    "bytes": 1571,
+    "file": "027_direct_gpt-6-luna.json"
+  },
+  {
+    "sha256": "76c6c2047f5c98cfbbd7692185eb1187e5948672ee544036d072b109ae121479",
+    "model": "gpt-6.1-terra",
+    "bytes": 1549,
+    "file": "027_direct_gpt-6.1-terra.json"
+  }
+]

@@ -1,0 +1,259 @@
+{
+  "freeze_kst": "2026-11-20T01:31:27.059511+09:00",
+  "freeze_utc": "2026-11-19T16:31:27.059511+00:00",
+  "manifest_sha256": "f981fd936483b1c9171fbfdb753b4f4092de9ef627d294271198e8a2443ef2b4",
+  "arms": {
+    "business": {
+      "valid_models": 3,
+      "models": [
+        {
+          "model_slot": 1,
+          "input_sha256": "12a18eec5222b8f461c59e40a92886d6fc3369434da51f7c7129655d17152fbe",
+          "ranks": {
+            "P06": 1,
+            "P02": 2,
+            "P10": 3,
+            "P05": 4,
+            "P03": 5,
+            "P08": 6,
+            "P09": 7,
+            "P07": 8,
+            "P04": 9,
+            "P01": 10
+          },
+          "factors": {
+            "P01": "Positive margins, but small and highly variable revenue with repeated YoY declines; weak consistency across the period.",
+            "P02": "Most stable revenue, positive operating income throughout, and margins mostly held in a mid-teens to low-20s range; recent revenue growth improved.",
+            "P03": "Revenue grew consistently and income remained positive, but margins fell from the mid-teens to roughly 12\u201313%, indicating deterioration.",
+            "P04": "Large positive revenue base, but YoY revenue weakened and operating margin fell from about 11% to 4.5%, with income declining sharply.",
+            "P05": "Strong recent revenue growth and substantial positive operating income, offset by volatile margins and a loss-making quarter in 2024-Q4.",
+            "P06": "Consistently positive revenue growth in recent quarters and high margins around 26\u201330% after an earlier dip; strongest recurring operating profitability.",
+            "P07": "Previously high margins and growing revenue, but recent revenue YoY turned sharply negative and margins dropped from about 26\u201329% to 12\u201314%.",
+            "P08": "Revenue broadly range-bound and operating income positive; margins improved recently, though they remain modest and YoY revenue is uneven.",
+            "P09": "Revenue YoY stayed positive from 2025 onward and income remained positive, but margin performance fluctuated and the latest margin spike is uncertain as a durability signal.",
+            "P10": "Very large revenue and operating income with sustained YoY growth; margins recovered strongly after 2024 volatility, though they eased in 2026."
+          }
+        },
+        {
+          "model_slot": 2,
+          "input_sha256": "0957877d85819fb71bb39f6c68d35d9691b732d0aea4c32a8c286c6213a0d4d4",
+          "ranks": {
+            "P06": 1,
+            "P10": 2,
+            "P02": 3,
+            "P05": 4,
+            "P09": 5,
+            "P03": 6,
+            "P08": 7,
+            "P04": 8,
+            "P01": 9,
+            "P07": 10
+          },
+          "factors": {
+            "P01": "Positive operating income but highly volatile revenue and margins, with repeated revenue declines.",
+            "P02": "Most consistent revenue and positive operating income; moderate margins but some deterioration and variability.",
+            "P03": "Strong, consistently growing revenue, but operating margins and income show sustained weakening.",
+            "P04": "Positive income but revenue weakened and operating margin deteriorated sharply to 4.5%.",
+            "P05": "Strongest recent cash generation and revenue growth, offset by a prior operating loss and volatility.",
+            "P06": "High margins, consistently positive income, and sustained revenue growth with limited recent deterioration.",
+            "P07": "Previously strong margins deteriorated severely alongside persistent revenue declines.",
+            "P08": "Positive and relatively stable income with improving margins, but low margins and uneven revenue.",
+            "P09": "Consistent positive income and revenue growth; margins are volatile but recently improved sharply.",
+            "P10": "Large, consistently positive operating income and sustained revenue growth; margins remain strong after earlier volatility."
+          }
+        },
+        {
+          "model_slot": 3,
+          "input_sha256": "0f6ad6550f2a78500ca8e301d56d9dd2e4b1a5db76f3e064840274e7013e92c0",
+          "ranks": {
+            "P06": 1,
+            "P02": 2,
+            "P10": 3,
+            "P03": 4,
+            "P09": 5,
+            "P08": 6,
+            "P05": 7,
+            "P07": 8,
+            "P01": 9,
+            "P04": 10
+          },
+          "factors": {
+            "P01": "Profitable throughout, but revenue and margins fluctuate sharply; recent recovery follows several year-over-year declines. Cash flow is unavailable.",
+            "P02": "Exceptionally consistent revenue and positive margins, with recent growth and margin recovery despite earlier compression. Cash flow is unavailable.",
+            "P03": "Consistent revenue growth and positive operating income, tempered by declining margins. Cash flow is unavailable.",
+            "P04": "Relatively stable revenue and positive operating income, but recent margin deterioration is pronounced, reaching 4.5%. Cash flow is unavailable.",
+            "P05": "Consistent year-over-year revenue growth and recent margin recovery, but a prior operating loss and substantial quarterly variation weaken consistency. Cash flow is unavailable.",
+            "P06": "Growing revenue and generally high, sustained margins; one earlier margin dip and recent slight year-over-year compression add uncertainty. Cash flow is unavailable.",
+            "P07": "Historically high margins and positive operating income, but recent revenue declines and steep margin compression materially weaken durability. Cash flow is unavailable.",
+            "P08": "Fairly stable revenue and consistently positive margins, with recent margin improvement; margins remain relatively thin and growth uneven. Cash flow is unavailable.",
+            "P09": "Generally growing revenue and consistently positive margins, though margins fluctuate and the latest improvement has limited history. Cash flow is unavailable.",
+            "P10": "Consistent year-over-year revenue growth and positive operating income, with recently improved margins; quarterly revenue and margins still fluctuate. Cash flow is unavailable."
+          }
+        }
+      ],
+      "mean_rank": {
+        "P01": 9.333333333333334,
+        "P02": 2.3333333333333335,
+        "P03": 5.0,
+        "P04": 9.0,
+        "P05": 5.0,
+        "P06": 1.0,
+        "P07": 8.666666666666666,
+        "P08": 6.333333333333333,
+        "P09": 5.666666666666667,
+        "P10": 2.6666666666666665
+      },
+      "aggregate_order": [
+        "P06",
+        "P02",
+        "P10",
+        "P03",
+        "P05",
+        "P09",
+        "P08",
+        "P07",
+        "P04",
+        "P01"
+      ],
+      "top3": [
+        "P06",
+        "P02",
+        "P10"
+      ],
+      "top5": [
+        "P06",
+        "P02",
+        "P10",
+        "P03",
+        "P05"
+      ],
+      "tie_break": "anonymous ID ascending"
+    },
+    "direct": {
+      "valid_models": 3,
+      "models": [
+        {
+          "model_slot": 1,
+          "input_sha256": "322b29d0982d7b1836ef394554005bd32172492c8b264321bdf3f1eba65a0a97",
+          "ranks": {
+            "P05": 1,
+            "P06": 2,
+            "P02": 3,
+            "P10": 4,
+            "P08": 5,
+            "P03": 6,
+            "P09": 7,
+            "P01": 8,
+            "P07": 9,
+            "P04": 10
+          },
+          "factors": {
+            "P01": "Low PER, but revenue and margins have been volatile and recently mostly declining.",
+            "P02": "Lowest PER with solid ROE, steady revenue, and consistently strong operating margins.",
+            "P03": "Strong revenue growth and reasonable valuation, tempered by falling margins and moderate ROE.",
+            "P04": "Revenue remains weak and operating margin has fallen sharply; ROE is lowest.",
+            "P05": "Strong recent revenue growth, recovering high margins, and attractive PER with solid ROE.",
+            "P06": "Exceptionally high, resilient margins and solid ROE at a moderate PER; revenue growth has eased.",
+            "P07": "Attractive PER and highest ROE, but recent revenue contraction and sharp margin deterioration weigh heavily.",
+            "P08": "Low PER and solid ROE, with margins improving; revenue growth remains modest and uneven.",
+            "P09": "Revenue growth and latest margin rebound are positive, but ROE is comparatively low.",
+            "P10": "Strong scale, growth, and margin recovery with solid ROE and an attractive PER."
+          }
+        },
+        {
+          "model_slot": 2,
+          "input_sha256": "704b4754747e8b7ae8046742c2c2a4f3615e2fda13fdb891efbdf71c84965022",
+          "ranks": {
+            "P10": 1,
+            "P05": 2,
+            "P06": 3,
+            "P02": 4,
+            "P08": 5,
+            "P03": 6,
+            "P09": 7,
+            "P07": 8,
+            "P01": 9,
+            "P04": 10
+          },
+          "factors": {
+            "P01": "Low PER but volatile results, mostly declining revenue, and modest ROE",
+            "P02": "Lowest PER with stable profitability, improving recent growth, and solid ROE",
+            "P03": "Strong sustained revenue growth, but margins and ROE are moderate and declining",
+            "P04": "Weakest recent margins, declining profitability, low ROE, and relatively high PER",
+            "P05": "Strong growth, high and improving profitability, solid ROE, and reasonable PER",
+            "P06": "Very high margins with consistent growth and solid ROE, though PER is higher",
+            "P07": "High historical margins and ROE, but sharp recent revenue and profit deterioration",
+            "P08": "Good ROE and improving margins at a low PER, offset by weak recent revenue growth",
+            "P09": "Strong latest margin and growth rebound, but lower ROE and uneven prior profitability",
+            "P10": "Best combination of growth, scale, strong margins, consistent profitability, and reasonable PER"
+          }
+        },
+        {
+          "model_slot": 3,
+          "input_sha256": "a7356f7ba07d2c3b86284443ee0dc9c9ab23c141a636abbcd8d633c1f8031ac1",
+          "ranks": {
+            "P10": 1,
+            "P05": 2,
+            "P06": 3,
+            "P02": 4,
+            "P03": 5,
+            "P08": 6,
+            "P09": 7,
+            "P01": 8,
+            "P07": 9,
+            "P04": 10
+          },
+          "factors": {
+            "P01": "PER 7.07; latest revenue rebounded 22.3%, but earlier declines and volatile margins temper preference.",
+            "P02": "PER 4.35, ROE 11.8%, and latest revenue growth of 9.7% with a 17.2% margin.",
+            "P03": "PER 6.08 and sustained double-digit revenue growth, though operating margins have narrowed.",
+            "P04": "PER 7.49 and ROE 5.9%; latest operating margin fell to 4.5%.",
+            "P05": "PER 5.96, ROE 11.5%, and strong revenue growth with improving recent margins.",
+            "P06": "PER 6.51 with high operating margins near 29% and consistent recent revenue growth.",
+            "P07": "PER 5.45 and ROE 13.9%, but recent revenue and operating margins deteriorated sharply.",
+            "P08": "PER 5.64 and ROE 12.9%, with improving margins despite uneven revenue growth.",
+            "P09": "PER 6.13 and a strong latest quarter, tempered by ROE of 7.6% and uneven margins.",
+            "P10": "PER 5.73, ROE 12.0%, and sustained revenue growth with recent margin improvement."
+          }
+        }
+      ],
+      "mean_rank": {
+        "P01": 8.333333333333334,
+        "P02": 3.6666666666666665,
+        "P03": 5.666666666666667,
+        "P04": 10.0,
+        "P05": 1.6666666666666667,
+        "P06": 2.6666666666666665,
+        "P07": 8.666666666666666,
+        "P08": 5.333333333333333,
+        "P09": 7.0,
+        "P10": 2.0
+      },
+      "aggregate_order": [
+        "P05",
+        "P10",
+        "P06",
+        "P02",
+        "P08",
+        "P03",
+        "P09",
+        "P01",
+        "P07",
+        "P04"
+      ],
+      "top3": [
+        "P05",
+        "P10",
+        "P06"
+      ],
+      "top5": [
+        "P05",
+        "P10",
+        "P06",
+        "P02",
+        "P08"
+      ],
+      "tie_break": "anonymous ID ascending"
+    }
+  }
+}
