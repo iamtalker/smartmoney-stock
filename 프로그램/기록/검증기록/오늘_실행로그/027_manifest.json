@@ -1,0 +1,91 @@
+{
+  "snapshot": "2026-11-16_v9.csv",
+  "snapshot_sha256": "40fb158ce5bf3efe23e7a6850ca481bf10e0f3c222f8d6af62d0f9eb0da10848",
+  "ledger_sha256": "40fb158ce5bf3efe23e7a6850ca481bf10e0f3c222f8d6af62d0f9eb0da10848",
+  "rows": 10,
+  "as_of": "2026-11-16",
+  "receipt_rule": "valid 14-digit receipt_no; every row in filing has one identical receipt; receipt date strictly before 2026-11-16",
+  "period_rule": "latest eligible year-quarter; one CFS/OFS basis; eight consecutive periods via year*4+quarter-1; Q4 annual less same-basis Q3 cumulative",
+  "ids": {
+    "P02": "0bf81f4892f590cb2f6fcd4f8f843ad78803755380c7d9dbb8e3d66c26b7a1dd",
+    "P08": "7aacd4bb671efacb6aa81b212e7cd0c665e35a37f172d23d81d1fdc1ea9f955a",
+    "P10": "f99b5aa8a8f97213c2b5a1936479ddb93bed0b502bb07eca55940e003b3b212a",
+    "P05": "3069aac7757a187aed09532751af0b3f60dcf3518839b7e089545d7ae99794d3",
+    "P06": "72dd03946f8db1251ecf757b258b2e843e019b495057545ae4e42e15c9fbec4e",
+    "P03": "18ad5190522175631ecc94aca6c3edb0b749b633be35dfc50d3580088a8fb54f",
+    "P09": "a45dbb5ed78304c9e8d6e1ae37adf3352d06e5e157a6657deb332f3d95eb5371",
+    "P01": "086ee1e6059dbb09dbc7d743772d0fce97ed17e15fbd561d0f06d6fbf46ba168",
+    "P04": "1b988581e32eb52537656baa4a7cf43bf81edefc8a7c01a82a62e7ae74948199",
+    "P07": "793d8d52eb1b2e5add579d1616ab40df432e7b4051272b300567dad0d4ee410b"
+  },
+  "input_order": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "P05",
+    "P06",
+    "P07",
+    "P08",
+    "P09",
+    "P10"
+  ],
+  "usable_quarters": {
+    "P02": 8,
+    "P08": 8,
+    "P10": 8,
+    "P05": 8,
+    "P06": 8,
+    "P03": 8,
+    "P09": 8,
+    "P01": 8,
+    "P04": 8,
+    "P07": 8
+  },
+  "enough_observations": {
+    "P02": true,
+    "P08": true,
+    "P10": true,
+    "P05": true,
+    "P06": true,
+    "P03": true,
+    "P09": true,
+    "P01": true,
+    "P04": true,
+    "P07": true
+  },
+  "classification_source": "026_\ucd94\ucc9c\ubcc4_\uc2e0\ud638\uc131\uacfc.csv; exact date/ticker known rows only; archive-backed 026 classification",
+  "soop_illustration": {
+    "issuer": "SOOP",
+    "source": "https://corp.sooplive.com/download.php/?filename=SOOP_3Q26_Earnings_Release.pdf",
+    "published": "2026-10-30",
+    "pages": "3, 6",
+    "platform_revenue_mn_krw": {
+      "2025_Q2": 84540,
+      "2026_Q2": 74128,
+      "2025_Q3": 84067,
+      "2026_Q3": 66125
+    },
+    "platform_operating_margin_pct": {
+      "2025_Q2": 25.7,
+      "2026_Q2": 12.2,
+      "2025_Q3": 28.8,
+      "2026_Q3": 13.7
+    },
+    "note": "Official dated platform-segment illustration; excluded from both model packets because peers lack comparable segment series."
+  },
+  "pilot_scope": "numeric-only; comparable segment facts unavailable for peers",
+  "valuation_coverage": "unavailable: archived recommendation sheet has no exact dated PER/PBR/ROE rows for all ten tickers; PBR snapshot columns are empty",
+  "packet_sha256": {
+    "business": "bb177406df21146cacd511980fe69a2b630ae3cd0be48e9482e0e9f1da2fb4f3",
+    "direct": "f495ae4f8d6e190541f651ae7fa6e2c4442bf29362f2f6f5e03c818b34ec6e4f"
+  },
+  "prompt_packet_snapshot_sha256": {
+    "business": "9dc02a9d9d639110007d86b78d19ec0fa9b8da60898b0532ffb9e496cbe7eb84",
+    "direct": "0e0569f0429fb07eb76f26ecb377d966e52b975e9389eaa11a53401c534da22b"
+  },
+  "prompt_sha256": {
+    "027_business_prompt.txt": "eb5173b50b763b87a817f278220518d3e5281dc922b0eda3f6f1beea38ab6f6e",
+    "027_direct_prompt.txt": "1b17ec4ed4ead5717f7dc7ba3e63f962f07485cd016976c2673a1c98a20346bb"
+  }
+}
