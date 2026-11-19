@@ -26,8 +26,8 @@
   ],
   "business_packet_sha256": "8ee4a79e87b0898359d07f1433b33cf7b069b1af41e8531ee6d036ec7dbe9220",
   "packet_sha256": "625bc18ffde90a4f5be3e9ab2da37bdc45e3743e19f02aecb85ef6cf953171c5",
-  "prompt_sha256": "e51d7fda1c5ccb23171bee31932b409385bd03e15eaef989e43c7731474c832d",
-  "input_sha256": "96657eaf3c5cc7725ef35f4c1d5572ce850bd6924587871e9ca93e90e2505d92",
+  "prompt_sha256": "90e9b1064c10cc000d2ac01d5691f95f4b6d293f0eb93be35edd5d23342a50d1",
+  "input_sha256": "90e9b1064c10cc000d2ac01d5691f95f4b6d293f0eb93be35edd5d23342a50d1",
   "coverage": {
     "matched_rows": 10,
     "positive_per": 10,
@@ -115,5 +115,6 @@
       "name": "\uc601\uc6d0\ubb34\uc5ed\ud640\ub529\uc2a4"
     }
   ],
-  "relationship": "D2 remedies missing valuation discovered after D0 pilot. D0 remains archived exploratory and is not the official direct comparator. B inputs unchanged."
+  "relationship": "D2 remedies missing valuation discovered after D0 pilot. D0 remains archived exploratory and is not the official direct comparator. B inputs unchanged.",
+  "input_hash_scope": "Exact UTF-8 bytes of self-contained evaluator prompt, including the embedded immutable packet."
 }
