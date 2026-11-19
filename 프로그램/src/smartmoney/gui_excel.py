@@ -1053,6 +1053,22 @@ def write_analysis_report(
                     (v4_all.head(v4rule.MAX_PICKS)[columns], None) if len(v4_all)
                     else (pd.DataFrame({"안내": ["v9: 고정 통과 중 PER이 양수이고, 해외 법인·중국 기업이 아니며, 영업이익이 계속 줄어들지 않는 종목이 없습니다 — 사지 않고 기다립니다."]}), None)
                 ), **fixed_sheets}
+                # Display-only warning: evaluate only the selected picks in the friendly workbook.
+                if friendly and len(v4_all):
+                    try:
+                        from smartmoney.analysis.earnings_warning import read_corp_map, warning_text
+
+                        v9_picks = fixed_sheets[v4rule.SHEET][0].copy()
+                        corp_map = read_corp_map()
+                        reports_cache: dict = {}
+                        v9_picks["실적 경고"] = [
+                            warning_text(code, end, corp_map=corp_map, reports_cache=reports_cache)
+                            for code in v9_picks["종목코드"].astype(str)
+                        ]
+                        fixed_sheets[v4rule.SHEET] = (v9_picks, None)
+                    except Exception:
+                        # The informational display must never block workbook generation.
+                        pass
                 metadata = {**metadata, "v9 가치 추천 시트": v4rule.GUIDE}
             except Exception as exc:  # v9 is a candidate; never cost the user the v3 report
                 metadata = {**metadata, "v9 가치 추천 시트": f"이번 실행에서는 만들지 못했습니다: {exc}"}
@@ -1155,6 +1171,13 @@ def write_analysis_report(
                 _style_guide(writer.sheets[name])
                 continue
             _style_sheet(writer.sheets[name], groups, formats)
+            if friendly and name == "v9 가치 추천" and "실적 경고" in frame.columns:
+                warning_column = frame.columns.get_loc("실적 경고") + 1
+                warning_letter = writer.sheets[name].cell(row=1, column=warning_column).column_letter
+                writer.sheets[name].column_dimensions[warning_letter].width = 42
+                for row in writer.sheets[name].iter_rows(min_row=2 if groups else 1, min_col=warning_column,
+                                                         max_col=warning_column):
+                    row[0].alignment = Alignment(wrap_text=True, vertical="top")
         if excluded_list is not None and "본질 통과" in writer.sheets:  # 추천 엑셀은 v9 시트만 남기므로(2026-10-04) 없을 수 있음
             _append_excluded(writer.sheets["본질 통과"], excluded_list, small_caps)
     try:
@@ -1295,6 +1318,7 @@ def _v9_guide() -> pd.DataFrame:
         ("", "사는 선 · 파는 선", "사는 선 = 두 감정사 중 낮은 쪽 적정가(목표주가, 넘으면 추가 매수 중단). 1차 매도가 = 10년 평균 오너어닝 × 14.7 + 순현금(절반 매도), 2차 매도가 = 오너어닝 수익률 4%(25배) 가격(나머지 절반 매도). 고정 조건이 깨지면 남은 것도 판다"),
         ("열", "", ""),
         ("", "영업이익 증가율(%)", "올해 누적 영업이익 ÷ 작년 같은 기간 − 1. −20% 이하면 텔레그램 추천에 경고(⚠)가 붙음 — 연간 재무에는 아직 반영되지 않은 최근 실적 급감 확인용"),
+        ("", "실적 경고", "추천일 이전 공개된 연결재무 기준 최근 두 분기 연속 매출과 영업이익률이 전년 동기보다 모두 낮으면 참고 표시. 자료 부족이면 그렇게 표시하며 매수·순위 판단에는 쓰지 않음."),
         ("", "1차·2차 매도가까지(%)", "현재가에서 그 가격까지 오르거나 내려야 하는 비율"),
         ("주의", "", ""),
         ("", "추정치", "적정가는 과거 10년 현금흐름에 가정을 얹은 추정. 자세한 사용법은 사용법.md, 규칙·검증 기록은 README.md·HISTORY.md"),
