@@ -8,6 +8,7 @@ import pandas as pd
 
 BUY_COST = 0.0025
 SELL_COST = 0.0025
+SELL_MODES = ("A", "B", "C", "D")
 
 
 @dataclass
@@ -18,6 +19,9 @@ class Lot:
     line2: float
     sold1: bool = False
     sold2: bool = False
+    bought: str = ""
+    entry: float = float("nan")
+    dropped: bool = False
 
 
 def _series(closes) -> pd.Series:
@@ -37,10 +41,35 @@ def _drawdown(nav: pd.Series) -> float:
     return float(((nav / nav.cummax()) - 1).min() * 100)
 
 
+def _sell_event(events: list, lot: Lot, kind: str, session, price: float, fraction: float) -> float:
+    """Record one sale tranche and return its cash proceeds after the sell cost."""
+    proceeds = lot.units * fraction * price
+    events.append({"종류": kind, "매도일": str(pd.Timestamp(session).date()), "종목코드": lot.code,
+                   "보유일수": (pd.Timestamp(session) - pd.Timestamp(lot.bought)).days,
+                   "진입가": lot.entry, "매도가": price,
+                   "수익률%": (price / lot.entry - 1) * 100, "매도금액": proceeds})
+    return proceeds * (1 - SELL_COST)
+
+
 def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series],
               price_cache: dict, start: str, n: int, installment: bool = False,
-              index_mode: bool = False) -> dict:
-    """daily close model; one account unit for lump sum, TWR units for installments."""
+              index_mode: bool = False, sell_mode: str = "A",
+              survivors: dict | None = None) -> dict:
+    """daily close model; one account unit for lump sum, TWR units for installments.
+
+    sell_mode: A = 매도1 50% + 매도2 50% (기본, 기존 동작과 같음)
+               B = 매도1 50%, 나머지는 거르기 탈락 때만 전량
+               C = 가격으로 팔지 않고 거르기 탈락 때만 전량
+               D = C + 매도2에 닿으면 50%, 나머지는 탈락 때만 전량
+    survivors: {기준일: 거르기 생존 종목코드 set} — B, C, D에 필요.
+    """
+    if sell_mode not in SELL_MODES:
+        raise ValueError("sell_mode는 A, B, C, D 중 하나여야 합니다.")
+    if sell_mode != "A" and survivors is None:
+        raise ValueError("B, C, D 방식은 survivors(거르기 생존 명단)가 필요합니다.")
+    line1_on = sell_mode in ("A", "B")
+    line2_on = sell_mode in ("A", "D")
+    drop_on = sell_mode in ("B", "C", "D")
     calendar = indexes["코스피"].loc[pd.Timestamp(start):].index
     if not len(calendar):
         return {}
@@ -61,6 +90,7 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
 
     cash = 0.0 if installment else 1.0
     lots: list[Lot] = []
+    events: list[dict] = []
     nav_unit = 1.0
     nav_points, gross_values, cash_values, holdings_counts = [], [], [], []
     buy_count = 0
@@ -74,11 +104,34 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
             price = float(series[session_idx]) if series is not None else float("nan")
             if not math.isfinite(price) or price <= 0:
                 continue
-            if not lot.sold1 and price >= lot.line1:
-                cash += lot.units * 0.5 * price * (1 - SELL_COST)
+            if line1_on and not lot.sold1 and price >= lot.line1:
+                cash += _sell_event(events, lot, "매도1", session, price, 0.5)
                 lot.sold1 = True
-            if not lot.sold2 and price >= lot.line2:
-                cash += lot.units * 0.5 * price * (1 - SELL_COST)
+            if line2_on and not lot.sold2 and price >= lot.line2:
+                cash += _sell_event(events, lot, "매도2", session, price, 0.5)
+                lot.sold2 = True
+
+        # Filter dropout: a lot whose stock is missing from a later base-date survivor list is marked.
+        if drop_on and session in session_refs:
+            for day in session_refs[session]:
+                if day not in survivors:
+                    continue
+                alive = survivors[day]
+                for lot in lots:
+                    if lot.bought < day and lot.code not in alive:
+                        lot.dropped = True
+        # A marked lot is sold entirely at the first session with a valid price.
+        if drop_on:
+            for lot in lots:
+                if not lot.dropped or (lot.sold1 and lot.sold2):
+                    continue
+                series = paths.get(lot.code)
+                price = float(series[session_idx]) if series is not None else float("nan")
+                if not math.isfinite(price) or price <= 0:
+                    continue
+                remaining = (0.5 if not lot.sold1 else 0.0) + (0.5 if not lot.sold2 else 0.0)
+                cash += _sell_event(events, lot, "탈락", session, price, remaining)
+                lot.sold1 = True
                 lot.sold2 = True
 
         # Account value before today's new contribution or buys; this drives TWR.
@@ -121,7 +174,7 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
                     base = float(row["기준가_원"])
                     lot_units = amount_each * (1 - BUY_COST) / price
                     lots.append(Lot(code, lot_units, float(row["매도1"]),
-                                    float(row["매도2"])))
+                                    float(row["매도2"]), bought=day, entry=price))
                     buy_count += 1
 
         total = cash
@@ -169,18 +222,23 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
         "최종 TWR 배수": float(nav.iloc[-1]),
         "매수 건수": buy_count,
         "최종 보유 코드": sorted({lot.code for lot in lots if not (lot.sold1 and lot.sold2)}),
+        "평균 평가액": float(values.mean()),
+        "경과일": elapsed,
+        "매도 기록": events,
         "nav": nav,
     }
 
 
 def portfolio_reinvest(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series],
                        price_cache: dict, start: str, n: int,
-                       installment: bool = False) -> dict:
+                       installment: bool = False, sell_mode: str = "A",
+                       survivors: dict | None = None) -> dict:
     """Run v9 50/50 sale-line reinvestment; adds the specified amount monthly if installment."""
     frame = picks.copy()
     frame["종목코드"] = frame["종목코드"].astype(str).str.zfill(6)
     frame = frame.rename(columns={"기준가(원)": "기준가_원"})
-    return _simulate(days, frame, indexes, price_cache, start, n, installment)
+    return _simulate(days, frame, indexes, price_cache, start, n, installment,
+                     sell_mode=sell_mode, survivors=survivors)
 
 
 def index_hold(days: list[str], indexes: dict[str, pd.Series], start: str,
