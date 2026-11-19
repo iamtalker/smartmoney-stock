@@ -577,10 +577,10 @@ def _drawdown(value: pd.Series, flows: pd.Series) -> dict:
 
 
 
-def portfolio_reinvest(days, picks, indexes, price_cache, start, n, installment=False, sell_mode="A", survivors=None):
+def portfolio_reinvest(days, picks, indexes, price_cache, start, n, installment=False, sell_mode="A", survivors=None, business_survivors=None):
     """v9 sale proceeds reinvestment simulation (optional analysis mode)."""
     from smartmoney.portfolio_reinvest import portfolio_reinvest as run
-    return run(days, picks, indexes, price_cache, start, n, installment, sell_mode=sell_mode, survivors=survivors)
+    return run(days, picks, indexes, price_cache, start, n, installment, sell_mode=sell_mode, survivors=survivors, business_survivors=business_survivors)
 
 def main() -> None:
     name, full = latest_detail()
