@@ -17,7 +17,7 @@ import pandas as pd
 PROVIDERS = ("Codex", "Claude Code")
 MODELS = {
     "Codex": {"GPT-6 Luna": "gpt-6-luna", "GPT-5.6 Luna": "gpt-5.6-luna", "GPT-6.1 Terra": "gpt-6.1-terra", "GPT-6.2 Sol": "gpt-6.2-sol"},
-    "Claude Code": {"Haiku": "haiku", "Sonnet": "sonnet", "Opus": "opus"},
+    "Claude Code": {"Haiku 5.5": "claude-haiku-5-5", "Sonnet 5.5": "claude-sonnet-5-5", "Opus 5.5": "claude-opus-5-5"},
 }
 _CACHE: dict[tuple[str, str, str], list[dict]] = {}
 TIMEOUT_SECONDS = 150
@@ -31,6 +31,12 @@ REVIEW_AREAS = (
 
 class ReviewError(RuntimeError):
     pass
+
+
+def ai_file_suffix(provider: str, model: str) -> str:
+    """Return the shared filename suffix for an AI-reviewed workbook."""
+    prefix = "claude-" if provider == "Claude Code" and not model.startswith("claude-") else ""
+    return f"_AI-{prefix}{model}"
 
 
 def clean_env() -> dict[str, str]:
@@ -469,6 +475,7 @@ def _write_review_sheets(output: Path, summary, detail_frame, provider="", model
     fd, temp_name = tempfile.mkstemp(prefix=f".{output.stem}-", suffix=".xlsx", dir=output.parent)
     os.close(fd)
     temp_path = Path(temp_name)
+    wb = None
     try:
         shutil.copy2(output, temp_path)
         with pd.ExcelWriter(temp_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
@@ -538,8 +545,10 @@ def _write_review_sheets(output: Path, summary, detail_frame, provider="", model
             if verdict in status_fills:
                 detail_sheet.cell(row, 5).fill = PatternFill("solid", fgColor=status_fills[verdict])
         _write_main_review_columns(wb, summary)
-        wb.save(temp_path)
-        wb.close()
+        try:
+            wb.save(temp_path)
+        finally:
+            wb.close()
         try:
             os.replace(temp_path, output)
         except PermissionError as exc:
@@ -548,12 +557,14 @@ def _write_review_sheets(output: Path, summary, detail_frame, provider="", model
                 "엑셀 파일을 닫고 다시 실행하세요."
             ) from exc
     finally:
+        if wb is not None:
+            wb.close()
         temp_path.unlink(missing_ok=True)
 
 
 def _write_main_review_columns(workbook, summary) -> None:
     """Refresh AI columns by code while preserving the main recommendation rows."""
-    from openpyxl.styles import Alignment, PatternFill
+    from openpyxl.styles import Alignment, Font, PatternFill
     if "v9 가치 추천" in workbook.sheetnames:
         sheet = workbook["v9 가치 추천"]
         headers = {str(sheet.cell(1, col).value): col for col in range(1, sheet.max_column + 1)}
@@ -584,9 +595,17 @@ def _write_main_review_columns(workbook, summary) -> None:
                     if color:
                         sheet.cell(row, verdict_col).fill = PatternFill("solid", fgColor=color)
             sheet.column_dimensions[sheet.cell(1, verdict_col).column_letter].width = 14
-            sheet.column_dimensions[sheet.cell(1, line_col).column_letter].width = 48
+            sheet.column_dimensions[sheet.cell(1, line_col).column_letter].width = 50
+            for col in (verdict_col, line_col):
+                header = sheet.cell(1, col)
+                header.font = Font(bold=True)
+                header.fill = PatternFill("solid", fgColor="E7E6E6")
+                header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            sheet.row_dimensions[1].height = 32
             for row in range(2, sheet.max_row + 1):
-                sheet.cell(row, line_col).alignment = Alignment(wrap_text=True, vertical="top")
+                sheet.cell(row, verdict_col).alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+                sheet.cell(row, line_col).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+                sheet.row_dimensions[row].height = 18
 
     # The single-stock workbook has a compact conclusion row instead of recommendation rows.
     if "진단 요약" in workbook.sheetnames and len(summary) == 1:
@@ -606,14 +625,12 @@ def _write_main_review_columns(workbook, summary) -> None:
                          "주의": "FFF2CC", "자료 부족": "E7E6E6"}.get(item.get("판정"))
                 if color:
                     sheet.cell(row, verdict_col).fill = PatternFill("solid", fgColor=color)
-                sheet.cell(row, line_col).alignment = Alignment(wrap_text=True, vertical="top")
-                old_height = sheet.row_dimensions[row].height or 15
-                sheet.row_dimensions[row].height = max(
-                    old_height, _estimated_row_height([item.get("판정"), item.get("요약")], [14, 48])
-                )
+                sheet.cell(row, verdict_col).alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+                sheet.cell(row, line_col).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+                sheet.row_dimensions[row].height = 18
                 break
         sheet.column_dimensions[sheet.cell(1, verdict_col).column_letter].width = 14
-        sheet.column_dimensions[sheet.cell(1, line_col).column_letter].width = 48
+        sheet.column_dimensions[sheet.cell(1, line_col).column_letter].width = 50
 
 
 PUBLIC_FACTS = {

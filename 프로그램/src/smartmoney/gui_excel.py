@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 import tkinter as tk
+import unicodedata
 from tkinter import messagebox, ttk
 
 from openpyxl.formatting.rule import ColorScaleRule
@@ -710,13 +711,12 @@ NUMBER_FORMATS = {
 }
 # The 0–100 columns that decide the ranking: a yellow header and white→green shading by value.
 HIGHLIGHT_COLUMNS = ("최종점수", "수급백분위", "가치백분위")
-HIGHLIGHT_HEADER = "FFD966"
 GROUP_COLORS = {"종합": "D9D9D9", "종목": "D9D9D9", "수급": "DDEBF7", "가치평가": "E2EFDA", "조회 정보": "F2F2F2",
                 "촉매": "FFF2CC", "차트": "FCE4D6"}
 
 
 def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dict[str, str]) -> None:
-    """Group-header row, frozen panes, filter, number formats and widths for one sheet."""
+    """Apply readable headers, number formats, widths and one-line data rows."""
     header_row = 2 if groups else 1
     if groups:
         column = 1
@@ -736,15 +736,53 @@ def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dic
     else:
         sheet.freeze_panes = "C2" if sheet.max_column > 4 else "A2"
     sheet.auto_filter.ref = f"A{header_row}:{sheet.cell(row=sheet.max_row, column=sheet.max_column).coordinate}"
+
+    def display_width(value) -> int:
+        return sum(2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+                   for char in str(value or ""))
+
+    def inferred_format(header) -> str | None:
+        name = str(header or "")
+        if name.endswith("(%)") or name.endswith(", %)"):
+            return "0.0"
+        if name.endswith("(배)") or name == "PER" or name.startswith("PER("):
+            return "0.00"
+        if name.endswith("(원)") or name.endswith("(억원)"):
+            return "#,##0"
+        if "변동계수" in name:
+            return "0.00"
+        if any(token in name for token in ("순위", "합계", "합계금액")) or name in {"순위", "합"}:
+            return "0"
+        return None
+
     for cells in sheet.iter_cols(min_row=header_row):
-        number_format = formats.get(cells[0].value)
+        header = cells[0]
+        number_format = formats.get(header.value) or inferred_format(header.value)
         if number_format:
             for cell in cells[1:]:
-                cell.number_format = number_format
-        width = max(len(str(cell.value or "")) for cell in cells)
-        sheet.column_dimensions[cells[0].column_letter].width = min(max(width + 2, 10), 40)
+                if cell.number_format in {"General", ""}:
+                    cell.number_format = number_format
+                cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=False)
+        elif header.value:
+            for cell in cells[1:]:
+                if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                    cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=False)
+                else:
+                    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        width = max(display_width(cell.value) for cell in cells)
+        sheet.column_dimensions[header.column_letter].width = min(max(width + 3, 8), 40)
+        header.font = Font(bold=True)
+        header.fill = PatternFill("solid", fgColor="E7E6E6")
+        header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        if str(header.value) == "실적 경고":
+            sheet.column_dimensions[header.column_letter].width = 40
+            for cell in cells[1:]:
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        if str(header.value) == "AI 한줄":
+            sheet.column_dimensions[header.column_letter].width = 50
+            for cell in cells[1:]:
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
         if cells[0].value in HIGHLIGHT_COLUMNS and sheet.max_row > header_row:
-            cells[0].fill = PatternFill("solid", fgColor=HIGHLIGHT_HEADER)
             cells[0].font = Font(bold=True)
             letter = cells[0].column_letter
             sheet.conditional_formatting.add(
@@ -752,6 +790,9 @@ def _style_sheet(sheet, groups: list[tuple[str, list[str]]] | None, formats: dic
                 ColorScaleRule(start_type="num", start_value=0, start_color="FFFFFF",
                                end_type="num", end_value=100, end_color="63BE7B"),
             )
+    sheet.row_dimensions[header_row].height = 32
+    for row in range(header_row + 1, sheet.max_row + 1):
+        sheet.row_dimensions[row].height = 18
 
 
 def write_analysis_report(
@@ -1174,10 +1215,10 @@ def write_analysis_report(
             if friendly and name == "v9 가치 추천" and "실적 경고" in frame.columns:
                 warning_column = frame.columns.get_loc("실적 경고") + 1
                 warning_letter = writer.sheets[name].cell(row=1, column=warning_column).column_letter
-                writer.sheets[name].column_dimensions[warning_letter].width = 42
+                writer.sheets[name].column_dimensions[warning_letter].width = 40
                 for row in writer.sheets[name].iter_rows(min_row=2 if groups else 1, min_col=warning_column,
                                                          max_col=warning_column):
-                    row[0].alignment = Alignment(wrap_text=True, vertical="top")
+                    row[0].alignment = Alignment(horizontal="left", wrap_text=False, vertical="center")
         if excluded_list is not None and "본질 통과" in writer.sheets:  # 추천 엑셀은 v9 시트만 남기므로(2026-10-04) 없을 수 있음
             _append_excluded(writer.sheets["본질 통과"], excluded_list, small_caps)
     try:
@@ -1477,7 +1518,11 @@ def current_results() -> dict[str, Path]:
             try:  # a run cut short by the OpenDART limit has no valuation — not reusable
                 from openpyxl import load_workbook
 
-                current = "가치평가 전체" in load_workbook(path, read_only=True).sheetnames
+                workbook = load_workbook(path, read_only=True)
+                try:
+                    current = "가치평가 전체" in workbook.sheetnames
+                finally:
+                    workbook.close()
             except Exception:  # still being written, or damaged
                 current = False
         if current:
@@ -1580,15 +1625,30 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
     return out
 
 
-def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation, progress=None) -> str:
+def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation, progress=None) -> tuple[str, Path]:
     """Append detailed, evidence-backed financial checks to the friendly v9 workbook."""
     source = None
     provider = model_label = model = None
+
+    def renamed_path() -> Path:
+        from smartmoney.ai_review import ai_file_suffix
+        target = output.with_name(f"{output.stem}{ai_file_suffix(provider, model)}{output.suffix}")
+        if target != output:
+            os.replace(output, target)
+        return target
+
+    def rename_failure(note: str, exc: BaseException) -> tuple[str, Path]:
+        message = "파일 이름에 AI 모델을 붙이지 못했습니다. 엑셀 파일을 닫고 다시 실행하세요."
+        log_error("AI 파일 이름 변경", RuntimeError(f"{message}: {exc}"))
+        return f"{note} {message}: {exc}", output
+
     try:
         from smartmoney.ai_review import MODELS, append_review_sheet
         provider, model_label = ai_options
-        model = MODELS[provider][model_label]
-        source = pd.read_excel(output, sheet_name="v9 가치 추천", dtype={"종목코드": str})
+        models = MODELS[provider]
+        model = models.get(model_label, next(iter(models.values())))
+        with pd.ExcelFile(output) as workbook:
+            source = pd.read_excel(workbook, sheet_name="v9 가치 추천", dtype={"종목코드": str})
         source["기준일"] = f"{end:%Y-%m-%d}" if end else "자료 없음"
         if valuation is not None and {"종목코드", "재무제표 기준"}.issubset(valuation.columns):
             valuation = valuation.copy()
@@ -1652,23 +1712,32 @@ def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuatio
         if failures:
             note = f"AI 검토 일부 실패: {len(failures)}개 종목을 자료 부족으로 표시했습니다."
             log_error("AI 검토 일부 묶음", RuntimeError(note + "\n" + "\n".join(failures)))
-            return note
-        return "AI 검토 시트를 추가했습니다."
+        else:
+            note = "AI 검토 시트를 추가했습니다."
+        try:
+            return note, renamed_path()
+        except OSError as exc:
+            return rename_failure(note, exc)
     except Exception as exc:
         log_error("AI 검토", exc)
         if isinstance(exc, PermissionError):
-            return f"엑셀 파일을 닫고 다시 실행하세요. AI 검토 시트를 저장하지 못했습니다. ({exc})"
+            message = "엑셀 파일을 닫고 다시 실행하세요. AI 검토 시트를 저장하지 못했습니다."
+            return f"{message} ({exc})", output
         if source is not None and provider and model:
             try:
                 from smartmoney.ai_review import append_review_sheet
                 append_review_sheet(output, source, provider, model,
                                     failure_reason=f"{type(exc).__name__}: {exc}")
-                return ("AI 검토 호출 또는 응답 검증에 실패했습니다. 원인은 AI 검토 시트에 표시했습니다. "
+                note = ("AI 검토 호출 또는 응답 검증에 실패했습니다. 원인은 AI 검토 시트에 표시했습니다. "
                         f"({type(exc).__name__}: {exc})")
+                try:
+                    return note, renamed_path()
+                except OSError as rename_exc:
+                    return rename_failure(note, rename_exc)
             except Exception as sheet_exc:
                 log_error("AI 검토 실패 안내 시트", sheet_exc)
-                return f"AI 검토 실패: {type(exc).__name__}: {exc} / 상태 시트 기록 실패: {type(sheet_exc).__name__}: {sheet_exc}"
-        return f"AI 검토 실패: {type(exc).__name__}: {exc}"
+                return (f"AI 검토 실패: {type(exc).__name__}: {exc} / 상태 시트 기록 실패: {type(sheet_exc).__name__}: {sheet_exc}", output)
+        return f"AI 검토 실패: {type(exc).__name__}: {exc}", output
 
 
 class App:
@@ -2156,7 +2225,12 @@ class App:
             if not accepted:
                 return ("skip", "")
             self.ai_provider_confirmed.add(provider)
-        return provider, self.ai_model.get()
+        from smartmoney.ai_review import MODELS
+        label = self.ai_model.get()
+        if label not in MODELS[provider]:
+            label = next(iter(MODELS[provider]))
+            self.ai_model.set(label)
+        return provider, label
 
     def recommend(self) -> None:
         day = self._day()
@@ -2488,7 +2562,7 @@ class App:
                         ai_note = "AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
                     else:
                         self.events.put(("status", "추천 저장 완료 — AI 검토 묶음을 준비하고 있습니다..."))
-                        ai_note = post_save_ai_review(
+                        ai_note, output = post_save_ai_review(
                             output, ai_options, review_day, valuation,
                             progress=lambda message: self.events.put(("status", message)),
                         )

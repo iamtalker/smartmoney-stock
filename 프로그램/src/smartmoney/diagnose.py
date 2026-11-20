@@ -202,16 +202,18 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
     stocks, latest = g.kis_stocks_and_day()
     end = as_of or datetime.strptime(latest, "%Y%m%d").date()
     made = g.DIAGNOSE_DIR / f"{name}_{end:%Y-%m-%d}기준.xlsx"
+    reviewed = sorted(g.DIAGNOSE_DIR.glob(f"{made.stem}_AI-*.xlsx"), key=lambda path: path.stat().st_mtime)
+    reusable = reviewed[-1] if reviewed and not ai_options else made
     # 같은 종목·같은 날 파일이 있으면 그대로 열되, 그 뒤에 프로그램(분석 코드)이 바뀌었으면 새로 만듦(2026-09-27)
     from smartmoney import v4 as v4rule
     code_time = max(Path(__file__).stat().st_mtime, (Path(__file__).parent / "v4.py").stat().st_mtime,
                     *([v4rule.TAG_PATH.stat().st_mtime] if v4rule.TAG_PATH.exists() else []))  # 태그 파일을 고쳐도 새로 만듦
-    if made.exists() and made.stat().st_mtime >= code_time:  # analysed already with this code: open that, fetch nothing
+    if reusable.exists() and reusable.stat().st_mtime >= code_time:  # analysed already with this code: open that, fetch nothing
         try:
-            verdict = str(pd.read_excel(made, "진단 요약").iloc[0]["값"])
+            verdict = str(pd.read_excel(reusable, "진단 요약").iloc[0]["값"])
         except Exception:
             verdict = ""
-        return made, [f"{name}({code}) {end:%Y-%m-%d} — 이미 만든 결과를 엽니다", verdict]
+        return reusable, [f"{name}({code}) {end:%Y-%m-%d} — 이미 만든 결과를 엽니다", verdict]
     start = _subtract_months(end, 3)
     key, secret = kis.load_keys()
     if not key:
@@ -410,10 +412,11 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
             lines.append("AI 조언은 이번 종목 분석에서 건너뛰었습니다.")
         else:
             try:
-                from smartmoney.ai_review import MODELS, append_review_sheet
+                from smartmoney.ai_review import MODELS, ai_file_suffix, append_review_sheet
 
                 provider, model_label = ai_options
-                model = MODELS[provider][model_label]
+                models = MODELS[provider]
+                model = models.get(model_label, next(iter(models.values())))
                 ai_source = row.to_dict()
                 ai_source.update({"종목명": name, "종목코드": code, "기준일": f"{end:%Y-%m-%d}"})
                 diagnostic_facts = {}
@@ -440,6 +443,16 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
                         annual_rows.append(fact)
                 ai_source["검토용 연도별 재무"] = annual_rows
                 failures = append_review_sheet(out, pd.DataFrame([ai_source]), provider, model)
+                renamed = out.with_name(f"{out.stem}{ai_file_suffix(provider, model)}{out.suffix}")
+                if renamed != out:
+                    import os
+                    try:
+                        os.replace(out, renamed)
+                        out = renamed
+                    except OSError as rename_exc:
+                        message = f"파일 이름에 AI 모델을 붙이지 못했습니다. 엑셀 파일을 닫고 다시 실행하세요: {rename_exc}"
+                        g.log_error("종목 분석 AI 파일 이름 변경", RuntimeError(message))
+                        lines.append(message)
                 if failures:
                     lines.append(f"AI 조언 일부 실패: {len(failures)}건을 자료 부족으로 표시했습니다 ({provider} · {model_label}).")
                 else:

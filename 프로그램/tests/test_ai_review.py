@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from openpyxl import Workbook
 
 from smartmoney import ai_review
 from smartmoney import gui_excel
@@ -110,17 +111,20 @@ class ReviewTests(unittest.TestCase):
                 ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
             from openpyxl import load_workbook
             wb = load_workbook(path, data_only=True)
-            detail = wb["AI 검토 상세"]
-            names = [detail.cell(row, 2).value for row in range(3, detail.max_row + 1)]
-            codes = [detail.cell(row, 3).value for row in range(3, detail.max_row + 1)]
-            self.assertEqual(names.count("짧은 회사"), 1)
-            self.assertEqual(names.count("긴 회사"), 1)
-            self.assertEqual(codes.count("000001"), 1)
-            ranks = [detail.cell(row, 1).value for row in range(3, detail.max_row + 1)]
-            self.assertEqual(ranks.count(1), 1)
-            self.assertLess(detail.row_dimensions[3].height, 120)
-            self.assertGreater(detail.row_dimensions[8].height, detail.row_dimensions[3].height)
-            self.assertEqual(detail.cell(3, 5).fill.fgColor.rgb[-6:], "DDEBF7")
+            try:
+                detail = wb["AI 검토 상세"]
+                names = [detail.cell(row, 2).value for row in range(3, detail.max_row + 1)]
+                codes = [detail.cell(row, 3).value for row in range(3, detail.max_row + 1)]
+                self.assertEqual(names.count("짧은 회사"), 1)
+                self.assertEqual(names.count("긴 회사"), 1)
+                self.assertEqual(codes.count("000001"), 1)
+                ranks = [detail.cell(row, 1).value for row in range(3, detail.max_row + 1)]
+                self.assertEqual(ranks.count(1), 1)
+                self.assertLess(detail.row_dimensions[3].height, 120)
+                self.assertGreater(detail.row_dimensions[8].height, detail.row_dimensions[3].height)
+                self.assertEqual(detail.cell(3, 5).fill.fgColor.rgb[-6:], "DDEBF7")
+            finally:
+                wb.close()
             main = wb["v9 가치 추천"]
             headers = [main.cell(1, col).value for col in range(1, main.max_column + 1)]
             self.assertEqual(headers.count("AI 판정"), 1)
@@ -157,9 +161,18 @@ class ReviewTests(unittest.TestCase):
 
     def test_provider_model_mapping(self):
         self.assertEqual(ai_review.MODELS["Codex"]["GPT-6 Luna"], "gpt-6-luna")
-        self.assertEqual(ai_review.MODELS["Claude Code"]["Haiku"], "haiku")
+        self.assertEqual(ai_review.MODELS["Claude Code"]["Haiku 5.5"], "claude-haiku-5-5")
+        self.assertEqual(ai_review.ai_file_suffix("Codex", "gpt-6-luna"), "_AI-gpt-6-luna")
+        self.assertEqual(ai_review.ai_file_suffix("Claude Code", "haiku"), "_AI-claude-haiku")
+        self.assertEqual(ai_review.ai_file_suffix("Claude Code", "claude-haiku-5-5"), "_AI-claude-haiku-5-5")
         with self.assertRaises(ai_review.ReviewError):
             ai_review.review_rows([], "Claude Code", "gpt-6-luna")
+
+    def test_ai_filename_keeps_recommendation_day_readable(self):
+        self.assertEqual(
+            gui_excel.result_day(Path("추천종목_2026-11-18기준_AI-gpt-6-luna.xlsx")),
+            "20261118",
+        )
 
     @patch.object(ai_review, "_run", return_value='{"loggedIn":false,"authMethod":"claude.ai","apiProvider":"firstParty"}')
     @patch.object(ai_review, "cli_path", return_value="claude.exe")
@@ -219,8 +232,11 @@ class ReviewTests(unittest.TestCase):
             path = Path(temp) / "v9.xlsx"
             pd.DataFrame([{"추천순위": 1, "종목명": "A", "종목코드": "033270", "ROE(%)": 12}]).to_excel(
                 path, sheet_name="v9 가치 추천", index=False)
-            note = gui_excel.post_save_ai_review(path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None)
+            note, renamed = gui_excel.post_save_ai_review(path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None)
             self.assertEqual(note, "AI 검토 시트를 추가했습니다.")
+            self.assertEqual(renamed.name, "v9_AI-gpt-6-luna.xlsx")
+            self.assertTrue(renamed.exists())
+            self.assertFalse(path.exists())
             args = append.call_args.args
             self.assertEqual(args[2:], ("Codex", "gpt-6-luna"))
             self.assertEqual(args[1].iloc[0]["기준일"], "2026-11-20")
@@ -238,12 +254,32 @@ class ReviewTests(unittest.TestCase):
             pd.DataFrame([{
                 "추천순위": 1, "종목명": "A", "종목코드": "033270", "ROE(%)": 12,
             }]).to_excel(path, sheet_name="v9 가치 추천", index=False)
-            note = gui_excel.post_save_ai_review(
+            note, renamed = gui_excel.post_save_ai_review(
                 path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
             )
             self.assertEqual(note, "AI 검토 시트를 추가했습니다.")
-            with pd.ExcelFile(path) as book:
+            with pd.ExcelFile(renamed) as book:
                 self.assertEqual(book.sheet_names, ["v9 가치 추천", "AI 검토", "AI 검토 상세"])
+            self.assertFalse(path.exists())
+
+    @patch.object(ai_review, "review_rows", return_value=[{
+        "종목코드": "033270", "AI 검토": "통과", "검토 이유": "근거 확인",
+        "긍정 요인": "", "위험·확인 사항": "", "다음 점검 조언": "", "근거": "", "상세 검토": [],
+    }])
+    def test_ai_rename_replaces_existing_model_filename(self, _review):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "v9.xlsx"
+            target = Path(temp) / "v9_AI-gpt-6-luna.xlsx"
+            pd.DataFrame([{"종목명": "A", "종목코드": "033270"}]).to_excel(path, sheet_name="v9 가치 추천", index=False)
+            target.write_text("old", encoding="utf-8")
+            note, renamed = gui_excel.post_save_ai_review(
+                path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
+            )
+            self.assertEqual(renamed, target)
+            self.assertEqual(note, "AI 검토 시트를 추가했습니다.")
+            self.assertFalse(path.exists())
+            with pd.ExcelFile(target) as workbook:
+                self.assertIn("AI 검토", workbook.sheet_names)
 
     def test_failure_reason_writes_real_review_sheet(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -270,14 +306,50 @@ class ReviewTests(unittest.TestCase):
                 "긍정 요인": "", "위험·확인 사항": "", "다음 점검 조언": "", "근거": "",
                 "상세 검토": [],
             }]), patch.object(ai_review.os, "replace", side_effect=PermissionError("locked")):
-                note = gui_excel.post_save_ai_review(
+                note, renamed = gui_excel.post_save_ai_review(
                     path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
                 )
             self.assertIn("엑셀 파일을 닫고 다시 실행", note)
+            self.assertNotIn("파일 이름에 AI 모델을 붙이지 못했습니다", note)
+            self.assertEqual(renamed, path)
             log_error.assert_called_once()
             self.assertIn("엑셀 파일을 닫고 다시 실행", str(log_error.call_args.args[1]))
 
-    @patch.object(gui_excel, "post_save_ai_review", return_value="AI 검토 시트를 추가했습니다.")
+    @patch.object(gui_excel, "log_error")
+    @patch.object(ai_review, "append_review_sheet", side_effect=PermissionError("locked"))
+    def test_sheet_save_permission_error_keeps_original_filename(self, _append, log_error):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "v9.xlsx"
+            pd.DataFrame([{"종목명": "A", "종목코드": "033270"}]).to_excel(
+                path, sheet_name="v9 가치 추천", index=False,
+            )
+            note, returned = gui_excel.post_save_ai_review(
+                path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
+            )
+            self.assertIn("저장하지 못했습니다", note)
+            self.assertEqual(returned, path)
+            self.assertTrue(path.exists())
+            self.assertFalse((Path(temp) / "v9_AI-gpt-6-luna.xlsx").exists())
+            log_error.assert_called_once()
+
+    @patch.object(gui_excel, "log_error")
+    @patch.object(gui_excel.os, "replace", side_effect=PermissionError("locked"))
+    @patch.object(ai_review, "append_review_sheet", return_value=[])
+    def test_rename_permission_error_has_model_filename_message(self, _append, _replace, log_error):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "v9.xlsx"
+            pd.DataFrame([{"종목명": "A", "종목코드": "033270"}]).to_excel(
+                path, sheet_name="v9 가치 추천", index=False,
+            )
+            note, returned = gui_excel.post_save_ai_review(
+                path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
+            )
+            self.assertIn("파일 이름에 AI 모델을 붙이지 못했습니다", note)
+            self.assertNotIn("저장하지 못했습니다", note)
+            self.assertEqual(returned, path)
+            log_error.assert_called_once()
+
+    @patch.object(gui_excel, "post_save_ai_review", return_value=("AI 검토 시트를 추가했습니다.", Path("renamed.xlsx")))
     @patch.object(gui_excel, "write_analysis_report")
     @patch.object(gui_excel, "missing_data_warnings", return_value=[])
     @patch.object(gui_excel, "analyze_prices")
@@ -299,6 +371,8 @@ class ReviewTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "추천종목_2026-11-20기준.xlsx"
+            renamed_output = output.with_name("추천종목_2026-11-20기준_AI-gpt-6-luna.xlsx")
+            review.return_value = ("AI 검토 시트를 추가했습니다.", renamed_output)
             write_report.return_value = output
             app = gui_excel.App.__new__(gui_excel.App)
             app.events = queue.Queue()
@@ -317,6 +391,7 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("progress", review.call_args.kwargs)
             events = list(app.events.queue)
             self.assertEqual(events[-1][0], "done")
+            self.assertEqual(events[-1][1], str(renamed_output.resolve()))
             self.assertEqual(events[-1][-1], "AI 검토 시트를 추가했습니다.")
 
     def test_ui_provider_switch_and_readonly_states(self):
@@ -341,12 +416,54 @@ class ReviewTests(unittest.TestCase):
         app.ai_provider.set("Claude Code")
         app._ai_provider_changed()
         self.assertEqual(app.ai_model_box.options["values"], tuple(ai_review.MODELS["Claude Code"]))
-        self.assertEqual(app.ai_model.get(), "Haiku")
+        self.assertEqual(app.ai_model.get(), "Haiku 5.5")
         app.strategy.set("custom")
         app._update_ai_controls()
         self.assertEqual(app.ai_provider_box.options["state"], "readonly")
         self.assertEqual(app.ai_model_box.options["state"], "readonly")
         self.assertEqual(app.ai_review_check.options["state"], "normal")
+
+    def test_stale_model_label_falls_back_to_provider_default(self):
+        class Var:
+            def __init__(self, value): self.value = value
+            def get(self): return self.value
+            def set(self, value): self.value = value
+        app = gui_excel.App.__new__(gui_excel.App)
+        app.ai_review = Var(True)
+        app.ai_provider = Var("Claude Code")
+        app.ai_model = Var("Haiku")
+        app.ai_provider_confirmed = {"Claude Code"}
+        with patch("smartmoney.gui_excel.messagebox.askyesno", return_value=True):
+            self.assertEqual(app._ai_options_for_action("추천"), ("Claude Code", "Haiku 5.5"))
+        self.assertEqual(app.ai_model.get(), "Haiku 5.5")
+
+    def test_recommendation_sheet_style_uses_wide_korean_and_compact_rows(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["순위", "종목명", "상승률(%)", "1차 매도가까지(%)", "PER(배)"])
+        sheet.append([1, "가나다라마", 12.345, 85.8457644613621, 8.1])
+        sheet.append([2, "삼성전자", 8.5, 34.5, 12.3])
+        gui_excel._style_sheet(sheet, None, {})
+        self.assertEqual(sheet[2][3].number_format, "0.0")
+        self.assertGreaterEqual(sheet.column_dimensions["B"].width, len("가나다라마") * 2 + 3)
+        self.assertEqual(sheet.row_dimensions[2].height, 18)
+        self.assertEqual(sheet.freeze_panes, "C2")
+        workbook.close()
+
+    def test_ai_columns_stay_single_line_on_recommendation_sheet(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "v9 가치 추천"
+        sheet.append(["순위", "종목명", "종목코드", "실적 경고"])
+        sheet.append([1, "가나다", "000001", "긴 실적 경고" * 30])
+        gui_excel._style_sheet(sheet, None, {})
+        summary = pd.DataFrame([{"코드": "000001", "판정": "통과", "요약": "긴 AI 요약" * 30}])
+        ai_review._write_main_review_columns(workbook, summary)
+        self.assertFalse(sheet.cell(2, 5).alignment.wrap_text)
+        self.assertFalse(sheet.cell(2, 6).alignment.wrap_text)
+        self.assertEqual(sheet.row_dimensions[2].height, 18)
+        self.assertFalse(sheet.cell(2, 4).alignment.wrap_text)
+        workbook.close()
 
     @patch.object(ai_review, "_auth")
     @patch.object(ai_review, "_run", side_effect=ai_review.ReviewError("CLI 인증·실행 실패"))

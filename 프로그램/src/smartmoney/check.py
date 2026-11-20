@@ -11,6 +11,7 @@ from __future__ import annotations
 import compileall
 import gc
 import queue
+import re
 import sys
 import threading
 import time
@@ -83,12 +84,13 @@ def diagnose_reuse():
     import smartmoney.diagnose as d
     code_time = max(Path(d.__file__).stat().st_mtime, (Path(d.__file__).parent / "v4.py").stat().st_mtime)
     # 분석 코드보다 오래된 파일은 다시 만들어지므로(2026-09-27) 재사용 확인에는 코드보다 새 파일만 씀
-    made = sorted((p for p in g.DIAGNOSE_DIR.glob("*기준.xlsx") if p.stat().st_mtime >= code_time), key=lambda p: p.stat().st_mtime)
+    made = sorted((p for p in g.DIAGNOSE_DIR.glob("*기준*.xlsx") if p.stat().st_mtime >= code_time), key=lambda p: p.stat().st_mtime)
     if not made:
         return "코드를 고친 뒤 만든 종목분석 파일이 없어 건너뜀"
-    name = made[-1].name.rsplit("_", 1)[0]
+    name = re.sub(r"_\d{4}-\d{2}-\d{2}기준(?:_AI-.+)?\.xlsx$", "", made[-1].name)
     started = time.time()
-    out, lines = diagnose(name, datetime.strptime(made[-1].name.rsplit("_", 1)[1][:10], "%Y-%m-%d").date())
+    day = re.search(r"_(\d{4}-\d{2}-\d{2})기준", made[-1].name).group(1)
+    out, lines = diagnose(name, datetime.strptime(day, "%Y-%m-%d").date())
     if out != made[-1] or time.time() - started > 10:
         raise RuntimeError("같은 날 종목 분석이 기존 파일을 열지 않음")
     return f"{name} 기존 파일을 바로 엶"
