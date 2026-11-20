@@ -1656,6 +1656,8 @@ def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuatio
         return "AI 검토 시트를 추가했습니다."
     except Exception as exc:
         log_error("AI 검토", exc)
+        if isinstance(exc, PermissionError):
+            return f"엑셀 파일을 닫고 다시 실행하세요. AI 검토 시트를 저장하지 못했습니다. ({exc})"
         if source is not None and provider and model:
             try:
                 from smartmoney.ai_review import append_review_sheet
@@ -2166,7 +2168,9 @@ class App:
             messagebox.showerror("사용자 조건", str(exc))
             return
         ai_options = None
-        if self.ai_review.get() and self.strategy.get() == DEFAULT_STRATEGY:
+        if self.ai_review.get() and self.strategy.get() != DEFAULT_STRATEGY:
+            ai_options = ("unsupported", "")
+        elif self.ai_review.get():
             provider = self.ai_provider.get()
             if provider not in self.ai_provider_confirmed:
                 accepted = messagebox.askyesno("AI 사용량 확인",
@@ -2476,15 +2480,18 @@ class App:
                         review_day = datetime.strptime(match.group(1), "%Y-%m-%d").date()
                     except ValueError:
                         pass
-            if ai_options and result_dir is None and getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY:
-                if ai_options[0] == "skip":
-                    ai_note = "AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
-                else:
-                    self.events.put(("status", "추천 저장 완료 — AI 검토 묶음을 준비하고 있습니다..."))
-                    ai_note = post_save_ai_review(
-                        output, ai_options, review_day, valuation,
-                        progress=lambda message: self.events.put(("status", message)),
-                    )
+            if ai_options and result_dir is None:
+                if ai_options[0] == "unsupported":
+                    ai_note = "AI 검토는 v9 추천에서만 됩니다. 선택한 전략의 추천은 저장했습니다."
+                elif getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY:
+                    if ai_options[0] == "skip":
+                        ai_note = "AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
+                    else:
+                        self.events.put(("status", "추천 저장 완료 — AI 검토 묶음을 준비하고 있습니다..."))
+                        ai_note = post_save_ai_review(
+                            output, ai_options, review_day, valuation,
+                            progress=lambda message: self.events.put(("status", message)),
+                        )
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
             period = re.search(r"(\d{8})~(\d{8})", output.name)
@@ -2552,7 +2559,8 @@ class App:
                 elif kind == "done":  # 추천
                     _, output, scored, per_count, errors, skipped, warnings, *ai_status = event
                     self._busy(False)
-                    self.status.set("추천 완료")
+                    ai_note = ai_status[0] if ai_status else ""
+                    self.status.set(ai_note if ai_note and ("실패" in ai_note or "닫고 다시" in ai_note or "v9 추천에서만" in ai_note) else "추천 완료")
                     if ai_status and ai_status[0]:
                         skipped = (skipped + "\n" if skipped else "") + ai_status[0]
                     self._show_picks(Path(output), skipped, warnings)

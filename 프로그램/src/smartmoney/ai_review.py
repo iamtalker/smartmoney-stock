@@ -12,6 +12,8 @@ import tempfile
 from numbers import Number
 from pathlib import Path
 
+import pandas as pd
+
 PROVIDERS = ("Codex", "Claude Code")
 MODELS = {
     "Codex": {"GPT-6 Luna": "gpt-6-luna", "GPT-5.6 Luna": "gpt-5.6-luna", "GPT-6.1 Terra": "gpt-6.1-terra", "GPT-6.2 Sol": "gpt-6.2-sol"},
@@ -214,8 +216,11 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
 
 def _insufficient_review(stock: dict, reason: str) -> dict:
     note = _safe(reason, 500)
+    code = stock.get("code", stock.get("종목코드"))
+    if code is None:
+        raise ReviewError("자료 부족 결과의 종목코드가 없습니다")
     return {
-        "종목코드": stock["code"],
+        "종목코드": code,
         "AI 검토": "자료 부족",
         "검토 이유": f"AI 응답을 검증하지 못해 이 종목의 조언을 만들지 못했습니다. {note}",
         "긍정 요인": "검증된 AI 응답이 없어 긍정 요인을 판단하지 않았습니다.",
@@ -287,8 +292,6 @@ def append_review_sheet(
     output: Path, source, provider: str, model: str, *, failure_reason: str | None = None, progress=None,
 ) -> list[str]:
     """Append an executive review and an evidence-by-area detail sheet."""
-    import pandas as pd
-
     if not {"종목명", "종목코드"}.issubset(source.columns):
         raise ReviewError("v9 추천 자료가 없습니다")
     source = source.copy()
@@ -396,7 +399,13 @@ def _write_review_sheets(output: Path, summary, detail_frame) -> None:
                     for cell in row:
                         cell.alignment = Alignment(wrap_text=True, vertical="top")
                     sheet.row_dimensions[row[0].row].height = 120 if sheet_name == "AI 검토" else 135
-        os.replace(temp_path, output)
+        try:
+            os.replace(temp_path, output)
+        except PermissionError as exc:
+            raise PermissionError(
+                "엑셀 파일이 열려 있어 AI 검토 시트를 저장하지 못했습니다. "
+                "엑셀 파일을 닫고 다시 실행하세요."
+            ) from exc
     finally:
         temp_path.unlink(missing_ok=True)
 

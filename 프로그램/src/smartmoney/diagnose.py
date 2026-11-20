@@ -445,6 +445,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
                 else:
                     lines.append(f"AI 조언 시트를 추가했습니다 ({provider} · {model_label}).")
             except Exception as exc:
+                g.log_error("종목 분석 AI 검토", exc)
                 lines.append(f"AI 조언 생략: {type(exc).__name__}: {exc}")
     return out, lines
 

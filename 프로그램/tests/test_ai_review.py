@@ -23,6 +23,24 @@ class ReviewTests(unittest.TestCase):
         target.write_text(json.dumps([{"code": "005930", "status": "통과", "reason": "ROE 확인", "evidence": ["ROE"]}], ensure_ascii=False), encoding="utf-8")
         return ""
 
+    def test_append_preserves_successful_batch_when_later_batch_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "batches.xlsx"
+            source = pd.DataFrame([
+                {"추천순위": rank, "종목명": f"종목{rank}", "종목코드": f"{rank:06d}", "ROE(%)": rank}
+                for rank in range(1, 5)
+            ])
+            source.to_excel(path, sheet_name="v9 가치 추천", index=False)
+            first_batch = [
+                {"종목코드": f"{rank:06d}", "AI 검토": "통과", "검토 이유": "정상 검토", "긍정 요인": "", "위험·확인 사항": "", "다음 점검 조언": "", "근거": "ROE", "상세 검토": []}
+                for rank in range(1, 4)
+            ]
+            with patch.object(ai_review, "review_rows", side_effect=[first_batch, ai_review.ReviewError("묶음 시간 초과")]):
+                ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
+            result = pd.read_excel(path, sheet_name="AI 검토", dtype={"종목코드": str})
+            self.assertEqual(result["종목코드"].tolist(), ["000001", "000002", "000003", "000004"])
+            self.assertEqual(result["AI 검토"].tolist(), ["통과", "통과", "통과", "자료 부족"])
+
     @patch.object(ai_review, "_auth")
     @patch.object(ai_review, "_run")
     @patch.object(ai_review, "cli_path", return_value="codex.exe")
@@ -97,9 +115,18 @@ class ReviewTests(unittest.TestCase):
                 self.assertNotIn("메모", stocks[1])
             original = path.read_bytes()
             with patch.object(ai_review, "review_rows", side_effect=ai_review.ReviewError("bad")):
-                with self.assertRaises(ai_review.ReviewError):
-                    ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
-            self.assertEqual(path.read_bytes(), original)
+                failure_notes = ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
+            self.assertTrue(failure_notes)
+            with pd.ExcelFile(path) as book:
+                self.assertIn("AI 검토", book.sheet_names)
+                self.assertIn("v9 가치 추천", book.sheet_names)
+            result = pd.read_excel(path, sheet_name="AI 검토")
+            self.assertEqual(result.iloc[0]["AI 검토"], "자료 부족")
+            self.assertEqual(result.iloc[1]["AI 검토"], "자료 부족")
+            self.assertIn("033270", " ".join(failure_notes))
+            self.assertIn("009970", " ".join(failure_notes))
+            preserved = pd.read_excel(path, sheet_name="v9 가치 추천")
+            pd.testing.assert_frame_equal(preserved, source)
             self.assertEqual(list(Path(temp).glob("*.xlsx")), [path])
 
     @patch.object(ai_review, "append_review_sheet", return_value=[])
@@ -113,6 +140,58 @@ class ReviewTests(unittest.TestCase):
             args = append.call_args.args
             self.assertEqual(args[2:], ("Codex", "gpt-6-luna"))
             self.assertEqual(args[1].iloc[0]["기준일"], "2026-11-20")
+
+    @patch.object(ai_review, "review_rows", return_value=[{
+        "종목코드": "033270", "AI 검토": "통과", "검토 이유": "근거 확인",
+        "긍정 요인": "", "위험·확인 사항": "", "다음 점검 조언": "",
+        "근거": "ROE(%)=12", "상세 검토": [{
+            "검토 영역": "수익성·현금흐름", "항목 판정": "통과", "분석": "ROE 확인", "근거": "ROE(%)=12",
+        }],
+    }])
+    def test_post_save_writes_real_review_sheets(self, _review):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "v9.xlsx"
+            pd.DataFrame([{
+                "추천순위": 1, "종목명": "A", "종목코드": "033270", "ROE(%)": 12,
+            }]).to_excel(path, sheet_name="v9 가치 추천", index=False)
+            note = gui_excel.post_save_ai_review(
+                path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
+            )
+            self.assertEqual(note, "AI 검토 시트를 추가했습니다.")
+            with pd.ExcelFile(path) as book:
+                self.assertEqual(book.sheet_names, ["v9 가치 추천", "AI 검토", "AI 검토 상세"])
+
+    def test_failure_reason_writes_real_review_sheet(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "failure.xlsx"
+            source = pd.DataFrame([{"종목명": "A", "종목코드": "033270"}])
+            source.to_excel(path, sheet_name="진단 요약", index=False)
+            ai_review.append_review_sheet(
+                path, source, "Codex", "gpt-6-luna", failure_reason="테스트 실패",
+            )
+            with pd.ExcelFile(path) as book:
+                self.assertEqual(book.sheet_names, ["진단 요약", "AI 검토", "AI 검토 상세"])
+            result = pd.read_excel(path, sheet_name="AI 검토")
+            self.assertEqual(result.iloc[0]["AI 검토"], "자료 부족")
+
+    @patch.object(gui_excel, "log_error")
+    def test_open_workbook_permission_error_is_actionable(self, log_error):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "v9.xlsx"
+            pd.DataFrame([{"종목명": "A", "종목코드": "033270", "ROE(%)": 12}]).to_excel(
+                path, sheet_name="v9 가치 추천", index=False,
+            )
+            with patch.object(ai_review, "review_rows", return_value=[{
+                "종목코드": "033270", "AI 검토": "통과", "검토 이유": "ok",
+                "긍정 요인": "", "위험·확인 사항": "", "다음 점검 조언": "", "근거": "",
+                "상세 검토": [],
+            }]), patch.object(ai_review.os, "replace", side_effect=PermissionError("locked")):
+                note = gui_excel.post_save_ai_review(
+                    path, ("Codex", "GPT-6 Luna"), pd.Timestamp("2026-11-20").date(), None,
+                )
+            self.assertIn("엑셀 파일을 닫고 다시 실행", note)
+            log_error.assert_called_once()
+            self.assertIn("엑셀 파일을 닫고 다시 실행", str(log_error.call_args.args[1]))
 
     @patch.object(gui_excel, "post_save_ai_review", return_value="AI 검토 시트를 추가했습니다.")
     @patch.object(gui_excel, "write_analysis_report")
@@ -181,8 +260,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(app.ai_model.get(), "Haiku")
         app.strategy.set("custom")
         app._update_ai_controls()
-        self.assertEqual(app.ai_provider_box.options["state"], "disabled")
-        self.assertEqual(app.ai_review_check.options["state"], "disabled")
+        self.assertEqual(app.ai_provider_box.options["state"], "readonly")
+        self.assertEqual(app.ai_model_box.options["state"], "readonly")
+        self.assertEqual(app.ai_review_check.options["state"], "normal")
 
     @patch.object(ai_review, "_auth")
     @patch.object(ai_review, "_run", side_effect=ai_review.ReviewError("CLI 인증·실행 실패"))
