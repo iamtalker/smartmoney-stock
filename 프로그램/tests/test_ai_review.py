@@ -17,6 +17,88 @@ class ReviewTests(unittest.TestCase):
     def setUp(self):
         ai_review._CACHE.clear()
 
+    @staticmethod
+    def _stock(ops=(100, 100, 100), *, net=40, cash=30, owner=5, margins=(10, 10, 10),
+               roe=12, debt=80, net_cash=20):
+        years = (2023, 2024, 2025)
+        annual = []
+        for year, op, margin in zip(years, ops, margins):
+            annual.append({"사업연도": year, f"{year} 영업이익(억원)": op,
+                           f"{year} 순이익(억원)": net, f"{year} 영업활동현금흐름(억원)": cash,
+                           f"{year} 오너어닝(억원)": owner, f"{year} 영업이익률(%)": margin,
+                           f"{year} ROE(%)": roe})
+        return {"facts": {"부채비율(%)": debt, "순현금(억원)": net_cash,
+                          "최근 ROE(연간, %)": roe, "10년 평균 ROE(%)": 12},
+                "annual_financials": annual}
+
+    def test_numeric_rule_boundaries(self):
+        def ids(stock):
+            return [rule["id"] for rule in ai_review.compute_verdict(stock)["rules"]]
+
+        self.assertIn("R1", ids(self._stock(ops=(100, 100, 70))))
+        self.assertIn("O1", ids(self._stock(ops=(100, 100, 71))))
+        self.assertNotIn("O1", ids(self._stock()))
+        self.assertIn("R2", ids(self._stock(ops=(120, 110, 100))))
+        self.assertIn("R3", ids(self._stock(ops=(100, 100, 0))))
+        self.assertNotIn("R3", ids(self._stock()))
+        self.assertNotIn("R4", ids(self._stock(net=40, cash=20)))
+        self.assertIn("R4", ids(self._stock(net=40, cash=19.9)))
+        self.assertNotIn("R5", ids(self._stock(owner=0)))
+        self.assertIn("R5", ids(self._stock(owner=-0.1)))
+        self.assertNotIn("R6", ids(self._stock(debt=200, net_cash=-1)))
+        self.assertIn("R6", ids(self._stock(debt=200.1, net_cash=-1)))
+        self.assertNotIn("O2", ids(self._stock(margins=(10, 10, 7))))
+        self.assertIn("O2", ids(self._stock(margins=(10, 10, 6.9))))
+        self.assertNotIn("O3", ids(self._stock(roe=12)))
+        self.assertIn("O3", ids(self._stock(roe=11)))
+        for debt, expected in ((99.9, False), (100, True), (200, True), (200.1, False)):
+            self.assertEqual("O4" in ids(self._stock(debt=debt)), expected)
+
+    def test_insufficient_data_conditions(self):
+        stock = self._stock()
+        stock["annual_financials"] = stock["annual_financials"][:2]
+        self.assertEqual(ai_review.compute_verdict(stock)["status"], "자료 부족")
+        stock = self._stock()
+        stock["annual_financials"][-2]["2024 영업이익(억원)"] = None
+        stock["annual_financials"][-1]["2025 영업이익(억원)"] = None
+        self.assertEqual(ai_review.compute_verdict(stock)["status"], "자료 부족")
+
+    def test_ai_status_cannot_override_numeric_verdict(self):
+        stock = self._stock(ops=(120, 110, 70))
+        stock.update({"code": "005930", "name": "A"})
+        item = {"status": "통과", "summary": "설명", "findings": [
+            {"area": area, "status": "양호", "reason": "설명", "evidence": ["2025 영업이익(억원)"]}
+            for area in ai_review.REVIEW_AREAS]}
+        result = ai_review._validate_review_item(item, stock)
+        self.assertEqual(result["AI 검토"], "주의")
+        self.assertEqual(result["상세 검토"][0]["항목 판정"], "주의")
+
+    def test_ai_failure_keeps_numeric_verdict_and_basis(self):
+        result = ai_review._insufficient_review({"종목명": "A", "종목코드": "005930",
+            "검토용 연도별 재무": self._stock(ops=(120, 110, 70))["annual_financials"],
+            "검토용 추가 사실": {"부채비율(%)": 80, "순현금(억원)": 20,
+                                "최근 ROE(연간, %)": 12, "10년 평균 ROE(%)": 12}}, "오류")
+        self.assertEqual(result["AI 검토"], "주의")
+        self.assertIn("R1", result["판정 근거"])
+        self.assertEqual(result["검토 이유"], "AI 설명 없음")
+        self.assertEqual(result["상세 검토"][0]["항목 판정"], "주의")
+
+    def test_ai_failure_writes_numeric_verdict_to_workbook(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "failed.xlsx"
+            stock = self._stock(ops=(120, 110, 70))
+            source = pd.DataFrame([{"종목명": "A", "종목코드": "005930",
+                "검토용 연도별 재무": stock["annual_financials"],
+                "검토용 추가 사실": stock["facts"]}])
+            source.to_excel(path, sheet_name="v9 가치 추천", index=False)
+            ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna", failure_reason="호출 실패")
+            summary = pd.read_excel(path, sheet_name="AI 검토", header=1)
+            details = pd.read_excel(path, sheet_name="AI 검토 상세", header=1)
+            self.assertEqual(summary.loc[0, "판정"], "주의")
+            self.assertIn("R1", summary.loc[0, "판정 근거"])
+            self.assertEqual(summary.loc[0, "요약"], "AI 설명 없음")
+            self.assertEqual(details.loc[0, "판정"], "주의")
+
     def _mock_run(self, args, **kwargs):
         if args[1:3] == ["login", "status"]:
             return "Logged in using ChatGPT"
@@ -49,7 +131,7 @@ class ReviewTests(unittest.TestCase):
         run.side_effect = self._mock_run
         rows = [{"추천순위": 1, "종목명": "삼성전자", "종목코드": "005930", "ROE": 12}]
         result = ai_review.review_rows(rows, "Codex", "gpt-6-luna")
-        self.assertEqual(result[0]["AI 검토"], "통과")
+        self.assertEqual(result[0]["AI 검토"], "자료 부족")
         run.reset_mock()
         self.assertEqual(ai_review.review_rows(rows, "Codex", "gpt-6-luna"), result)
         run.assert_not_called()
@@ -137,8 +219,8 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(main.cell(2, headers.index("AI 판정") + 1).fill.fgColor.rgb[-6:], "E2F0D9")
             review = wb["AI 검토"]
             self.assertEqual(review.freeze_panes, "A3")
-            self.assertEqual([review.cell(2, col).value for col in range(4, 10)],
-                             ["판정", "요약", "좋은 점", "걱정되는 점", "다음에 볼 것", "근거"])
+            self.assertEqual([review.cell(2, col).value for col in range(4, 11)],
+                             ["판정", "판정 근거", "요약", "좋은 점", "걱정되는 점", "다음에 볼 것", "근거"])
             self.assertIn("Codex · gpt-6-luna", review.cell(1, 1).value)
             wb.close()
 

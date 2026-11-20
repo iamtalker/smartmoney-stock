@@ -27,6 +27,140 @@ MAX_PROMPT_CHARS = 40000
 REVIEW_AREAS = (
     "매출·영업이익 흐름", "수익성·현금흐름", "재무 안정성", "가치 산정 점검", "자료 범위·한계",
 )
+EARNINGS_DROP_WARN_PCT = 30.0
+MARGIN_DROP_OBSERVE_PP = 2.0
+DEBT_OBSERVE_PCT = 100.0
+DEBT_WARN_PCT = 200.0
+OWNER_EARNINGS_WARN = 0.0
+
+
+def compute_verdict(stock: dict) -> dict:
+    """Compute the review verdict from rounded facts and annual financial rows."""
+    facts = stock.get("facts", {}) if isinstance(stock.get("facts", {}), dict) else {}
+    annual = stock.get("annual_financials", [])
+    annual = [row for row in annual if isinstance(row, dict)] if isinstance(annual, list) else []
+    by_year: dict[int, dict] = {}
+    for row in annual:
+        year_value = row.get("사업연도")
+        if isinstance(year_value, Number) and not isinstance(year_value, bool):
+            year = int(year_value)
+        else:
+            year = None
+            for key in row:
+                match = re.match(r"^(\d{4})\s+", str(key))
+                if match:
+                    year = int(match.group(1))
+                    break
+        if year:
+            by_year[year] = row
+
+    def annual_value(year: int | None, name: str):
+        if year is None or year not in by_year:
+            return None
+        row = by_year[year]
+        value = row.get(f"{year} {name}", row.get(name))
+        return float(value) if isinstance(value, Number) and not isinstance(value, bool) else None
+
+    def fact_value(*names):
+        for name in names:
+            value = facts.get(name)
+            if isinstance(value, Number) and not isinstance(value, bool):
+                return float(value)
+        return None
+
+    years = sorted(by_year)
+    y = years[-1] if years else None
+    op_y, op_y1, op_y2 = (annual_value(year, "영업이익(억원)") for year in
+                           (y, y - 1 if y else None, y - 2 if y else None))
+    net_y = annual_value(y, "순이익(억원)")
+    cash_y = annual_value(y, "영업활동현금흐름(억원)")
+    owner_y = annual_value(y, "오너어닝(억원)")
+    debt = fact_value("부채비율(%)")
+    net_cash = fact_value("순현금(억원)")
+    rules: list[dict] = []
+
+    def add(rule_id, text, evidence, area, kind):
+        rules.append({"id": rule_id, "text": text, "evidence": evidence,
+                      "area": area, "kind": kind})
+
+    if op_y is not None and op_y1 is not None and op_y1 > 0:
+        change = (op_y - op_y1) / op_y1 * 100
+        if change <= -EARNINGS_DROP_WARN_PCT:
+            add("R1", f"영업이익 {change:+.0f}% (R1)",
+                f"{y}년 {op_y:,.1f}억원, {y-1}년 {op_y1:,.1f}억원", REVIEW_AREAS[0], "주의")
+        elif change < 0:
+            add("O1", f"영업이익 {change:+.0f}% (O1)",
+                f"{y}년 {op_y:,.1f}억원, {y-1}년 {op_y1:,.1f}억원", REVIEW_AREAS[0], "관찰")
+    if op_y2 is not None and op_y1 is not None and op_y is not None and op_y2 > op_y1 > op_y:
+        add("R2", f"영업이익 {op_y2:,.1f}→{op_y1:,.1f}→{op_y:,.1f}억원 (R2)",
+            f"{y-2}년 {op_y2:,.1f}억원 → {y-1}년 {op_y1:,.1f}억원 → {y}년 {op_y:,.1f}억원", REVIEW_AREAS[0], "주의")
+    if op_y is not None and op_y <= 0:
+        add("R3", f"영업이익 {op_y:,.1f}억원 (R3)", f"{y}년 영업이익 {op_y:,.1f}억원", REVIEW_AREAS[0], "주의")
+    if net_y is not None and cash_y is not None and net_y > 0 and cash_y < net_y * 0.5:
+        ratio = cash_y / net_y * 100
+        add("R4", f"현금흐름/순이익 {ratio:.0f}% (R4)",
+            f"현금흐름 {cash_y:,.1f}억원 / 순이익 {net_y:,.1f}억원", REVIEW_AREAS[1], "주의")
+    owner_latest = owner_y if owner_y is not None else fact_value("오너어닝(최근 1년, 억원)")
+    if owner_latest is not None and owner_latest < OWNER_EARNINGS_WARN:
+        add("R5", f"오너어닝 {owner_latest:,.1f}억원 (R5)",
+            f"최근 오너어닝 {owner_latest:,.1f}억원", REVIEW_AREAS[1], "주의")
+    if debt is not None and net_cash is not None and debt > DEBT_WARN_PCT and net_cash < 0:
+        add("R6", f"부채비율 {debt:.1f}%, 순현금 {net_cash:,.1f}억원 (R6)",
+            f"부채비율 {debt:.1f}%, 순현금 {net_cash:,.1f}억원", REVIEW_AREAS[2], "주의")
+
+    margins = [(year, annual_value(year, "영업이익률(%)")) for year in years]
+    margins = [(year, value) for year, value in margins if value is not None]
+    margin_y = annual_value(y, "영업이익률(%)")
+    if margin_y is not None and margins:
+        average = sum(value for _, value in margins) / len(margins)
+        if average - margin_y > MARGIN_DROP_OBSERVE_PP:
+            add("O2", f"영업이익률 평균보다 {average-margin_y:.1f}%p 낮음 (O2)",
+                f"최근 {margin_y:.1f}%, 최근 자료 평균 {average:.1f}%", REVIEW_AREAS[1], "관찰")
+    roe_latest = fact_value("최근 ROE(연간, %)")
+    if roe_latest is None:
+        roe_latest = annual_value(y, "ROE(%)")
+    roe_average = fact_value("10년 평균 ROE(%)")
+    if roe_latest is not None and roe_average is not None and roe_latest < roe_average:
+        add("O3", f"최근 ROE {roe_latest:.1f}% < 10년 평균 {roe_average:.1f}% (O3)",
+            f"최근 ROE {roe_latest:.1f}%, 10년 평균 {roe_average:.1f}%", REVIEW_AREAS[1], "관찰")
+    if debt is not None and DEBT_OBSERVE_PCT <= debt <= DEBT_WARN_PCT:
+        add("O4", f"부채비율 {debt:.1f}% (O4)", f"부채비율 {debt:.1f}%", REVIEW_AREAS[2], "관찰")
+
+    missing_core = op_y is None and op_y1 is None
+    insufficient = missing_core or len(years) < 3
+    required_missing = {
+        REVIEW_AREAS[0]: op_y is None or op_y1 is None or op_y2 is None,
+        REVIEW_AREAS[1]: (net_y is None or cash_y is None or owner_latest is None
+                          or margin_y is None or roe_latest is None or roe_average is None),
+        REVIEW_AREAS[2]: debt is None or net_cash is None,
+        REVIEW_AREAS[3]: op_y is None or op_y1 is None,
+        REVIEW_AREAS[4]: len(years) < 5 or missing_core,
+    }
+    required_missing[REVIEW_AREAS[4]] = (len(years) < 5 or
+                                          any(required_missing[area] for area in REVIEW_AREAS[:4]))
+    warning = any(rule["kind"] == "주의" for rule in rules)
+    overall = "자료 부족" if insufficient else ("주의" if warning else "통과")
+    area_status = {}
+    for area in REVIEW_AREAS:
+        area_rules = [rule for rule in rules if rule["area"] == area]
+        if area == REVIEW_AREAS[3] and any(rule["id"] in {"R1", "R3"} for rule in rules):
+            area_status[area] = "관찰"
+        elif area == REVIEW_AREAS[2] and debt is not None and net_cash is not None and debt < 100 and net_cash > 0:
+            area_status[area] = "양호"
+        elif any(rule["kind"] == "주의" for rule in area_rules):
+            area_status[area] = "주의"
+        elif any(rule["kind"] == "관찰" for rule in area_rules):
+            area_status[area] = "관찰"
+        elif required_missing[area]:
+            area_status[area] = "자료 부족"
+        else:
+            area_status[area] = "양호"
+    if insufficient:
+        area_status[REVIEW_AREAS[4]] = "자료 부족"
+    elif required_missing[REVIEW_AREAS[4]]:
+        area_status[REVIEW_AREAS[4]] = "관찰"
+    return {"status": overall, "areas": area_status, "rules": rules,
+            "basis": " · ".join(rule["text"] for rule in rules) or "기준 이상 없음"}
 
 
 class ReviewError(RuntimeError):
@@ -178,32 +312,36 @@ def _estimated_row_height(values, widths, *, padding: float = 6) -> float:
     return lines * 15 + padding
 
 
+def _prepare_stock(row: dict) -> dict:
+    name, code = str(row.get("종목명", "")), _normalize_code(row.get("종목코드")) or ""
+    if not re.fullmatch(r"\d{6}", code):
+        raise ReviewError("종목코드를 검증하지 못했습니다")
+    facts = {k: _review_input_value(k, v, 120) for k, v in row.items()
+             if k in PUBLIC_FACTS and v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))}
+    extra_facts = row.get("검토용 추가 사실", {})
+    if isinstance(extra_facts, dict):
+        facts.update({str(k): _review_input_value(str(k), v, 160) for k, v in extra_facts.items()
+                      if v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))})
+    annual_data = []
+    annual = row.get("검토용 연도별 재무", [])
+    if isinstance(annual, list):
+        for year_row in annual[-6:]:
+            if not isinstance(year_row, dict):
+                continue
+            clean = {str(k): _review_input_value(str(k), v, 80) for k, v in year_row.items()
+                     if v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))}
+            if clean:
+                annual_data.append(clean)
+    stock = {"name": _safe(name), "code": code, "facts": facts, "annual_financials": annual_data}
+    stock["verdict"] = compute_verdict(stock)
+    return stock
+
+
 def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
     """Review supplied financial history and validate every finding against supplied evidence."""
     if provider not in MODELS or model not in MODELS[provider].values():
         raise ReviewError("선택한 제공자·모델이 올바르지 않습니다")
-    stocks = []
-    for row in rows:
-        name, code = str(row.get("종목명", "")), _normalize_code(row.get("종목코드")) or ""
-        if not re.fullmatch(r"\d{6}", code):
-            raise ReviewError("종목코드를 검증하지 못했습니다")
-        facts = {k: _review_input_value(k, v, 120) for k, v in row.items()
-                 if k in PUBLIC_FACTS and v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))}
-        extra_facts = row.get("검토용 추가 사실", {})
-        if isinstance(extra_facts, dict):
-            facts.update({str(k): _clean_text(v, 160) for k, v in extra_facts.items()
-                          if v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))})
-        annual = row.get("검토용 연도별 재무", [])
-        annual_data = []
-        if isinstance(annual, list):
-            for year_row in annual[-6:]:
-                if not isinstance(year_row, dict):
-                    continue
-                clean = {str(k): _review_input_value(str(k), v, 80) for k, v in year_row.items()
-                         if v is not None and not (isinstance(v, Number) and not math.isfinite(float(v)))}
-                if clean:
-                    annual_data.append(clean)
-        stocks.append({"name": _safe(name), "code": code, "facts": facts, "annual_financials": annual_data})
+    stocks = [_prepare_stock(row) for row in rows]
     if not stocks:
         return []
     if len(stocks) > REVIEW_BATCH_SIZE:
@@ -215,23 +353,18 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
         "각 종목에 대해 다음 5개 영역을 모두 검토하세요: " + " / ".join(REVIEW_AREAS) + ". "
         "연도별 자료는 최근 흐름을 비교하고, 단일 연도 급증·급락은 사실과 해석을 구분하세요. "
         "매출·영업이익의 방향, 영업이익률과 순이익 대비 영업현금흐름·오너어닝의 차이, 부채·순현금, "
-        "주어진 PER·가치 산정 입력과 최근 이익 흐름의 불일치 가능성을 점검하세요. 자료가 없으면 추정하지 말고 자료 부족으로 표시하세요. "
-        "종합 판정 기준: '주의'는 최근 연도 영업이익이 전년 대비 30% 넘게 감소했거나, 2년 연속 감소했거나, "
-        "영업현금흐름이 순이익의 50% 미만이거나 오너어닝이 음수이거나, 부채비율이 200% 초과이면서 순현금이 음수이거나, "
-        "가치 산정 입력과 최근 이익 사이에 큰 불일치가 있을 때만 사용하세요. 이 중 실질적 이상이 없으면 종합은 '통과'로 두세요. "
-        "단순한 한 해 이익의 소폭 감소나 장기 평균보다 조금 낮은 ROE는 '관찰' 수준이며 종합 '주의' 사유가 아닙니다. "
-        "관찰할 점은 해당 finding에 표시하되, 확인된 큰 이상이 없으면 종합은 통과입니다. "
+        "주어진 PER·가치 산정 입력과 최근 이익 흐름의 불일치 가능성을 점검하세요. 자료가 없으면 추정하지 말고 설명에서 자료 부족을 밝혀 주세요. "
+        "각 종목에 코드가 계산한 종합 판정, 영역별 판정, 판정 규칙과 근거 숫자가 함께 제공됩니다. 판정은 주어진 값을 그대로 따르고 변경하지 마세요. "
+        "설명은 제공된 사실을 요약하고 positive·risks·advice 및 각 영역의 reason에만 작성하세요. "
         "응답은 간결하게 작성하세요: summary는 1문장, positive·risks·advice는 각각 1문장, "
         "각 finding의 reason은 수치나 변화 방향을 포함한 한 문장(최대 45자)으로 제한하세요. "
         "근거는 입력에 있는 정확한 필드명(연도 접두사 포함) 중 핵심 1~2개만 나열하세요. "
         "advice는 다음 실적에서 확인할 지표 한 가지로 제한하고 매수·매도·보유 행동은 권하지 마세요. "
-        "종합 status는 통과|주의|자료 부족 중 하나입니다. 통과는 제공 자료에서 위 기준의 실질적 이상을 찾지 못했다는 뜻이지 투자 승인이나 추천이 아닙니다. "
-        "주의는 위에 열거한 중대한 이상 중 하나 이상이 근거로 확인될 때만 사용하세요. 핵심 영역 두 개 이상이 판단 불가면 종합 자료 부족으로 하세요. "
         "반드시 아래 구조의 JSON 배열만 반환하세요(코드 펜스 없이). 모든 종목에 5개 finding을 영역 순서대로 하나씩 포함하세요: "
-        '{"code":"6 digits","status":"통과|주의|자료 부족","summary":"핵심 판단 2~4문장",'
+        '{"code":"6 digits","summary":"핵심 판단 2~4문장",'
         '"positive":"수치로 뒷받침되는 긍정 요인", "risks":"확인할 위험 또는 확인되지 않은 점",'
         '"advice":"다음 공시에서 확인할 구체 지표",'
-        '"findings":[{"area":"정해진 영역명","status":"양호|관찰|주의|자료 부족",'
+        '"findings":[{"area":"정해진 영역명",'
         '"reason":"구체적인 근거를 든 설명", "evidence":["정확한 제공 필드명"]}]}. Data: '
         + json.dumps(stocks, ensure_ascii=False)
     )
@@ -298,28 +431,32 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
 
 def _insufficient_review(stock: dict, reason: str) -> dict:
     note = _safe(reason, 500)
+    if "annual_financials" not in stock or "facts" not in stock:
+        stock = _prepare_stock(stock)
+    verdict = stock.get("verdict") or compute_verdict(stock)
     code = stock.get("code", stock.get("종목코드"))
     if code is None:
         raise ReviewError("자료 부족 결과의 종목코드가 없습니다")
     return {
         "종목코드": code,
-        "AI 검토": "자료 부족",
-        "검토 이유": f"AI 응답을 검증하지 못해 이 종목의 조언을 만들지 못했습니다. {note}",
-        "긍정 요인": "검증된 AI 응답이 없어 긍정 요인을 판단하지 않았습니다.",
-        "위험·확인 사항": "이 종목의 AI 검토가 완료되지 않았습니다. 원자료와 다음 공시를 확인하세요.",
-        "다음 점검 조언": "AI 조언이 생성되지 않았습니다. 재무제표 원문에서 매출·영업이익·현금흐름을 확인하세요.",
-        "근거": "검증된 AI 근거 없음",
-        "상세 검토": [{"검토 영역": area, "항목 판정": "자료 부족",
-                        "분석": f"AI 검토 결과가 유효하지 않습니다. {note}", "근거": ""}
+        "AI 검토": verdict["status"],
+        "판정 근거": verdict["basis"],
+        "검토 이유": "AI 설명 없음",
+        "긍정 요인": "AI 설명 없음",
+        "위험·확인 사항": "AI 설명 없음",
+        "다음 점검 조언": "AI 설명 없음",
+        "근거": "AI 설명 없음",
+        "내부 실패 사유": note,
+        "상세 검토": [{"검토 영역": area, "항목 판정": verdict["areas"][area],
+                        "분석": "AI 설명 없음", "근거": ""}
                        for area in REVIEW_AREAS],
     }
 
 
 def _validate_review_item(item: dict, stock: dict) -> dict:
     code = stock["code"]
-    status, findings = item.get("status"), item.get("findings")
-    if status not in {"통과", "주의", "자료 부족"}:
-        raise ReviewError("AI 응답의 종합 판정을 검증하지 못했습니다")
+    verdict = stock.get("verdict") or compute_verdict(stock)
+    findings = item.get("findings")
     source_values = dict(stock["facts"])
     for year_row in stock["annual_financials"]:
         source_values.update(year_row)
@@ -342,9 +479,8 @@ def _validate_review_item(item: dict, stock: dict) -> dict:
     for finding in findings:
         if not isinstance(finding, dict):
             raise ReviewError("AI 세부 검토 형식이 잘못됐습니다")
-        area, finding_status, evidence = finding.get("area"), finding.get("status"), finding.get("evidence")
+        area, evidence = finding.get("area"), finding.get("evidence")
         if (area not in areas or area in seen_areas
-                or finding_status not in {"양호", "관찰", "주의", "자료 부족"}
                 or not isinstance(evidence, list)):
             raise ReviewError("AI 세부 검토를 검증하지 못했습니다")
         if any(not isinstance(ref, str) or ref not in source_fields for ref in evidence):
@@ -352,19 +488,19 @@ def _validate_review_item(item: dict, stock: dict) -> dict:
         reason = _safe(finding.get("reason", ""), 700)
         if not reason:
             raise ReviewError("AI 세부 검토 사유가 비었습니다")
-        if finding_status != "자료 부족" and not evidence:
+        if verdict["areas"].get(area) != "자료 부족" and not evidence:
             raise ReviewError("AI 세부 검토에 뒷받침 근거가 없습니다")
         seen_areas.add(area)
         cited_fields.extend(ref for ref in evidence if ref not in cited_fields)
         evidence_text = " · ".join(_evidence_label_value(ref, source_values[ref]) for ref in evidence)
-        checked_findings.append({"검토 영역": area, "항목 판정": finding_status, "분석": reason,
+        checked_findings.append({"검토 영역": area, "항목 판정": verdict["areas"][area], "분석": reason,
                                  "근거": _safe(evidence_text, 1800)})
     if seen_areas != areas:
         raise ReviewError("AI 검토 영역이 누락됐습니다")
     summary = _safe(item.get("summary", item.get("reason", "")), 1200)
     if not summary:
         raise ReviewError("AI 응답 사유가 비었습니다")
-    return {"종목코드": code, "AI 검토": status, "검토 이유": summary,
+    return {"종목코드": code, "AI 검토": verdict["status"], "판정 근거": verdict["basis"], "검토 이유": summary,
         "긍정 요인": _safe(item.get("positive", ""), 700) or "제공 자료에서 뚜렷한 긍정 요인을 특정하지 못했습니다.",
         "위험·확인 사항": _safe(item.get("risks", ""), 900) or "추가 확인 사항이 없다고 단정할 수 없습니다.",
         "다음 점검 조언": _safe(item.get("advice", ""), 700) or "다음 분기 매출·영업이익·현금흐름의 추이를 확인하세요.",
@@ -406,10 +542,10 @@ def append_review_sheet(
     failure_notes: list[str] = []
 
     def save_progress() -> None:
-        review_frame = pd.DataFrame(completed).drop(columns="상세 검토", errors="ignore")
-        if review_frame.empty:
-            review_frame = pd.DataFrame(columns=["종목코드", "AI 검토", "검토 이유", "긍정 요인",
-                                                 "위험·확인 사항", "다음 점검 조언", "근거"])
+        review_frame = pd.DataFrame(completed).drop(columns=["상세 검토", "내부 실패 사유"], errors="ignore")
+        review_columns = ["종목코드", "AI 검토", "판정 근거", "검토 이유", "긍정 요인",
+                          "위험·확인 사항", "다음 점검 조언", "근거"]
+        review_frame = review_frame.reindex(columns=review_columns)
         summary = source[leading].merge(review_frame, on="종목코드", how="left", validate="one_to_one")
         summary = summary.rename(columns={
             "추천순위": "순위", "종목코드": "코드",
@@ -435,7 +571,7 @@ def append_review_sheet(
     batches = [rows[start:start + REVIEW_BATCH_SIZE] for start in range(0, len(rows), REVIEW_BATCH_SIZE)]
     if failure_reason:
         batches = []
-        completed = [_insufficient_review({"code": row["종목코드"]}, failure_reason) for row in rows]
+        completed = [_insufficient_review(row, failure_reason) for row in rows]
         failure_notes.extend(f"{row['종목코드']}: {failure_reason}" for row in rows)
         save_progress()
     else:
@@ -455,8 +591,8 @@ def append_review_sheet(
                 )):
                     systemic_error = reason
             completed.extend(batch_review)
-            failure_notes.extend(f"{item['종목코드']}: {item['검토 이유']}" for item in batch_review
-                                 if item["검토 이유"].startswith("AI 응답을 검증하지 못해"))
+            failure_notes.extend(f"{item['종목코드']}: {item['내부 실패 사유']}" for item in batch_review
+                                 if item.get("내부 실패 사유"))
             save_progress()
             report_progress(f"{label} 저장 완료 ({len(completed)}/{len(rows)}종목)")
             if systemic_error:
@@ -520,7 +656,7 @@ def _write_review_sheets(output: Path, summary, detail_frame, provider="", model
 
         note = (f"AI 검토 — {provider} · {model} · 기준일 {asof} · "
                 "재무제표 기준은 종목별 상세 참조 · 참고 의견이며 순위·가격에 반영하지 않음")
-        width_by_header = {"순위": 8, "종목명": 20, "코드": 12, "판정": 12,
+        width_by_header = {"순위": 8, "종목명": 20, "코드": 12, "판정": 12, "판정 근거": 48,
                            "요약": 44, "좋은 점": 34, "걱정되는 점": 38, "다음에 볼 것": 38, "근거": 55}
         summary_widths = [width_by_header.get(column, 24) for column in summary.columns]
         summary_sheet = wb["AI 검토"]
