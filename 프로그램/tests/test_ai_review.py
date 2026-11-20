@@ -37,9 +37,9 @@ class ReviewTests(unittest.TestCase):
             ]
             with patch.object(ai_review, "review_rows", side_effect=[first_batch, ai_review.ReviewError("묶음 시간 초과")]):
                 ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
-            result = pd.read_excel(path, sheet_name="AI 검토", dtype={"종목코드": str})
-            self.assertEqual(result["종목코드"].tolist(), ["000001", "000002", "000003", "000004"])
-            self.assertEqual(result["AI 검토"].tolist(), ["통과", "통과", "통과", "자료 부족"])
+            result = pd.read_excel(path, sheet_name="AI 검토", header=1, dtype={"코드": str})
+            self.assertEqual(result["코드"].tolist(), ["000001", "000002", "000003", "000004"])
+            self.assertEqual(result["판정"].tolist(), ["통과", "통과", "통과", "자료 부족"])
 
     @patch.object(ai_review, "_auth")
     @patch.object(ai_review, "_run")
@@ -53,6 +53,90 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(ai_review.review_rows(rows, "Codex", "gpt-6-luna"), result)
         run.assert_not_called()
         self.assertEqual(ai_review._safe("=1+1"), "'=1+1")
+
+    @patch.object(ai_review, "_auth")
+    @patch.object(ai_review, "_run")
+    @patch.object(ai_review, "cli_path", return_value="codex.exe")
+    def test_review_inputs_round_and_evidence_uses_same_values(self, _cli, run, _auth):
+        refs = ["부채비율(%)", "순현금(억원)", "2025 영업이익(억원)", "2025 영업이익률(%)", "PER(배)"]
+        def respond(args, **kwargs):
+            item = {"code": "005930", "status": "통과", "summary": "큰 이상 없음", "positive": "현금흐름 양호",
+                    "risks": "추가 확인", "advice": "다음 분기 이익 확인",
+                    "findings": [{"area": area, "status": "관찰", "reason": "제공값 확인", "evidence": [refs[i]]}
+                                 for i, area in enumerate(ai_review.REVIEW_AREAS)]}
+            Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps([item], ensure_ascii=False), encoding="utf-8")
+            return ""
+        run.side_effect = respond
+        row = {"종목명": "삼성전자", "종목코드": "005930", "기준일": "2026-11-18", "재무제표 기준": "연결",
+               "부채비율(%)": 15.118604, "순현금(억원)": 202.181014, "PER(배)": 8.146,
+               "검토용 연도별 재무": [{"사업연도": 2025, "2025 영업이익(억원)": 496.487, "2025 영업이익률(%)": 17.1714}]}
+        result = ai_review.review_rows([row], "Codex", "gpt-6-luna")[0]
+        prompt = run.call_args.kwargs["input_text"]
+        self.assertLessEqual(len(prompt), ai_review.MAX_PROMPT_CHARS)
+        self.assertIn('"부채비율(%)": 15.1', prompt)
+        self.assertIn('"순현금(억원)": 202', prompt)
+        self.assertIn('"2025 영업이익(억원)": 496', prompt)
+        self.assertIn('"2025 영업이익률(%)": 17.2', prompt)
+        self.assertIn('"PER(배)": 8.1', prompt)
+        self.assertEqual(result["상세 검토"][0]["근거"], "부채비율 15.1%")
+        self.assertEqual(result["상세 검토"][1]["근거"], "순현금 202억원")
+        self.assertEqual(result["상세 검토"][2]["근거"], "2025 영업이익 496억원")
+        self.assertEqual(result["상세 검토"][3]["근거"], "2025 영업이익률 17.2%")
+        self.assertEqual(result["상세 검토"][4]["근거"], "PER 8.1배")
+        self.assertNotIn("기준일", result["근거"])
+        self.assertNotIn("재무제표 기준", result["근거"])
+        self.assertEqual(ai_review._round_review_value("오너어닝(억원)", 9.84), 9.8)
+        self.assertEqual(ai_review._evidence_label_value("매출(억원)", 12345), "매출 12,345억원")
+
+    def test_adaptive_heights_grouped_details_and_idempotent_main_columns(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "formatted.xlsx"
+            source = pd.DataFrame([
+                {"추천순위": 1, "종목명": "짧은 회사", "종목코드": "000001", "실적 경고": "없음", "원래 값": "유지"},
+                {"추천순위": 2, "종목명": "긴 회사", "종목코드": "000002", "실적 경고": "있음", "원래 값": "유지2"},
+            ])
+            source.to_excel(path, sheet_name="v9 가치 추천", index=False)
+            details = []
+            for code, name, rank, reason in (
+                ("000001", "짧은 회사", 1, "확인"),
+                ("000002", "긴 회사", 2, "영업이익과 현금흐름의 최근 변화 및 재무 안정성을 다음 공시에서 자세히 확인해야 합니다." * 3),
+            ):
+                details.append({"종목코드": code, "AI 검토": "통과", "검토 이유": reason, "긍정 요인": "", "위험·확인 사항": "",
+                                "다음 점검 조언": "", "근거": "", "상세 검토": [
+                                    {"검토 영역": area, "항목 판정": "관찰", "분석": reason, "근거": "ROE 12.3%"}
+                                    for area in ai_review.REVIEW_AREAS]})
+            with patch.object(ai_review, "review_rows", return_value=details):
+                ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
+                ai_review.append_review_sheet(path, source, "Codex", "gpt-6-luna")
+            from openpyxl import load_workbook
+            wb = load_workbook(path, data_only=True)
+            detail = wb["AI 검토 상세"]
+            names = [detail.cell(row, 2).value for row in range(3, detail.max_row + 1)]
+            codes = [detail.cell(row, 3).value for row in range(3, detail.max_row + 1)]
+            self.assertEqual(names.count("짧은 회사"), 1)
+            self.assertEqual(names.count("긴 회사"), 1)
+            self.assertEqual(codes.count("000001"), 1)
+            ranks = [detail.cell(row, 1).value for row in range(3, detail.max_row + 1)]
+            self.assertEqual(ranks.count(1), 1)
+            self.assertLess(detail.row_dimensions[3].height, 120)
+            self.assertGreater(detail.row_dimensions[8].height, detail.row_dimensions[3].height)
+            self.assertEqual(detail.cell(3, 5).fill.fgColor.rgb[-6:], "DDEBF7")
+            main = wb["v9 가치 추천"]
+            headers = [main.cell(1, col).value for col in range(1, main.max_column + 1)]
+            self.assertEqual(headers.count("AI 판정"), 1)
+            self.assertEqual(headers.count("AI 한줄"), 1)
+            self.assertEqual(headers[-3:], ["원래 값", "AI 판정", "AI 한줄"])
+            self.assertEqual([main.cell(row, 1).value for row in (2, 3)], [1, 2])
+            self.assertEqual([main.cell(row, 2).value for row in (2, 3)], ["짧은 회사", "긴 회사"])
+            self.assertEqual([main.cell(row, 4).value for row in (2, 3)], ["없음", "있음"])
+            self.assertEqual([main.cell(row, 5).value for row in (2, 3)], ["유지", "유지2"])
+            self.assertEqual(main.cell(2, headers.index("AI 판정") + 1).fill.fgColor.rgb[-6:], "E2F0D9")
+            review = wb["AI 검토"]
+            self.assertEqual(review.freeze_panes, "A3")
+            self.assertEqual([review.cell(2, col).value for col in range(4, 10)],
+                             ["판정", "요약", "좋은 점", "걱정되는 점", "다음에 볼 것", "근거"])
+            self.assertIn("Codex · gpt-6-luna", review.cell(1, 1).value)
+            wb.close()
 
     @patch.object(ai_review, "_auth")
     @patch.object(ai_review, "_run")
@@ -120,13 +204,13 @@ class ReviewTests(unittest.TestCase):
             with pd.ExcelFile(path) as book:
                 self.assertIn("AI 검토", book.sheet_names)
                 self.assertIn("v9 가치 추천", book.sheet_names)
-            result = pd.read_excel(path, sheet_name="AI 검토")
-            self.assertEqual(result.iloc[0]["AI 검토"], "자료 부족")
-            self.assertEqual(result.iloc[1]["AI 검토"], "자료 부족")
+            result = pd.read_excel(path, sheet_name="AI 검토", header=1)
+            self.assertEqual(result.iloc[0]["판정"], "자료 부족")
+            self.assertEqual(result.iloc[1]["판정"], "자료 부족")
             self.assertIn("033270", " ".join(failure_notes))
             self.assertIn("009970", " ".join(failure_notes))
-            preserved = pd.read_excel(path, sheet_name="v9 가치 추천")
-            pd.testing.assert_frame_equal(preserved, source)
+            preserved = pd.read_excel(path, sheet_name="v9 가치 추천", dtype={"종목코드": str})
+            pd.testing.assert_frame_equal(preserved[source.columns], source.astype({"종목코드": str}))
             self.assertEqual(list(Path(temp).glob("*.xlsx")), [path])
 
     @patch.object(ai_review, "append_review_sheet", return_value=[])
@@ -171,8 +255,8 @@ class ReviewTests(unittest.TestCase):
             )
             with pd.ExcelFile(path) as book:
                 self.assertEqual(book.sheet_names, ["진단 요약", "AI 검토", "AI 검토 상세"])
-            result = pd.read_excel(path, sheet_name="AI 검토")
-            self.assertEqual(result.iloc[0]["AI 검토"], "자료 부족")
+            result = pd.read_excel(path, sheet_name="AI 검토", header=1)
+            self.assertEqual(result.iloc[0]["판정"], "자료 부족")
 
     @patch.object(gui_excel, "log_error")
     def test_open_workbook_permission_error_is_actionable(self, log_error):
@@ -281,7 +365,7 @@ class ReviewTests(unittest.TestCase):
             with pd.ExcelFile(path) as book:
                 self.assertIn("AI 검토", book.sheet_names)
             actual = pd.read_excel(path, sheet_name="v9 가치 추천", dtype={"종목코드": str})
-            self.assertEqual(actual.to_dict(orient="records"), original.to_dict(orient="records"))
+            pd.testing.assert_frame_equal(actual.drop(columns=["AI 판정", "AI 한줄"]), original.astype({"종목코드": str}))
 
 
 if __name__ == "__main__":
