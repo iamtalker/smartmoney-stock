@@ -194,7 +194,8 @@ def implied_growth(price_value: float, start_earnings: float, rate: float = 0.10
     return middle
 
 
-def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path, list[str]]:
+def diagnose(query: str, as_of: date | None = None, progress=None,
+             ai_options: tuple[str, str] | None = None) -> tuple[Path, list[str]]:
     """Write the 종목진단 workbook and return it with a few summary lines."""
     say = progress or (lambda message: None)
     code, name = resolve(query)
@@ -404,6 +405,44 @@ def diagnose(query: str, as_of: date | None = None, progress=None) -> tuple[Path
 
     g.save_replacing(write, out)
     lines = [f"{name}({code}) {end:%Y-%m-%d}", verdict]
+    if ai_options:
+        if ai_options[0] == "skip":
+            lines.append("AI 조언은 이번 종목 분석에서 건너뛰었습니다.")
+        else:
+            try:
+                from smartmoney.ai_review import MODELS, append_review_sheet
+
+                provider, model_label = ai_options
+                model = MODELS[provider][model_label]
+                ai_source = row.to_dict()
+                ai_source.update({"종목명": name, "종목코드": code, "기준일": f"{end:%Y-%m-%d}"})
+                diagnostic_facts = {}
+                for _, check in summary.iterrows():
+                    item = str(check.get("항목") or "").strip()
+                    if not item:
+                        continue
+                    for column, label in (("기준", "기준"), ("값", "값"), ("판정", "판정")):
+                        value = check.get(column)
+                        if pd.notna(value) and str(value).strip():
+                            diagnostic_facts[f"종목 분석 · {item} · {label}"] = str(value)
+                ai_source["검토용 추가 사실"] = diagnostic_facts
+                history_fields = ("매출(억원)", "영업이익(억원)", "순이익(억원)", "영업이익률(%)", "ROE(%)",
+                                  "영업활동현금흐름(억원)", "오너어닝(억원)")
+                annual_rows = []
+                if len(statements):
+                    for _, annual_row in statements.sort_values("사업연도").tail(6).iterrows():
+                        fiscal = int(annual_row["사업연도"])
+                        fact = {"사업연도": fiscal}
+                        for field in history_fields:
+                            value = annual_row.get(field)
+                            if pd.notna(value):
+                                fact[f"{fiscal} {field}"] = round(float(value), 3)
+                        annual_rows.append(fact)
+                ai_source["검토용 연도별 재무"] = annual_rows
+                append_review_sheet(out, pd.DataFrame([ai_source]), provider, model)
+                lines.append(f"AI 조언 시트를 추가했습니다 ({provider} · {model_label}).")
+            except Exception as exc:
+                lines.append(f"AI 조언 생략: {type(exc).__name__}: {exc}")
     return out, lines
 
 

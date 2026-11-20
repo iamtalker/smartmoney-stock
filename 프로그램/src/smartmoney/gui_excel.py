@@ -1581,7 +1581,7 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
 
 
 def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation) -> str:
-    """Optionally append a public-facts review to the already saved friendly v9 workbook."""
+    """Append detailed, evidence-backed financial checks to the friendly v9 workbook."""
     try:
         from smartmoney.ai_review import MODELS, append_review_sheet
         provider, model_label = ai_options
@@ -1589,8 +1589,63 @@ def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuatio
         source = pd.read_excel(output, sheet_name="v9 가치 추천", dtype={"종목코드": str})
         source["기준일"] = f"{end:%Y-%m-%d}" if end else "자료 없음"
         if valuation is not None and {"종목코드", "재무제표 기준"}.issubset(valuation.columns):
-            basis = valuation.assign(종목코드=valuation["종목코드"].astype(str).str.zfill(6)).set_index("종목코드")["재무제표 기준"]
-            source["재무제표 기준"] = source["종목코드"].astype(str).str.zfill(6).map(basis).fillna("자료 없음")
+            valuation = valuation.copy()
+            valuation["종목코드"] = valuation["종목코드"].astype(str).str.zfill(6)
+            source["종목코드"] = source["종목코드"].astype(str).str.zfill(6)
+            by_code = valuation.drop_duplicates("종목코드").set_index("종목코드")
+            review_fields = (
+                "재무제표 기준", "사업연도", "보고서코드", "시장", "현재종가(원)", "PER(배)", "PBR(배)",
+                "ROE(%)", "5년 평균 ROE(%)", "5년 평균 영업이익률(%)", "부채비율(%)", "순현금(억원)",
+                "오너어닝(5년 평균, 억원)", "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)",
+                "10년 평균 ROE(%)", "최근 ROE(연간, %)", "10년 평균 영업이익률(%)", "영업이익 증가율(%)",
+                "현금 감정사 v3(%)", "주의 신호", "장기 연수", "장기 체크(10년)", "가치 판단",
+            )
+            for column in review_fields:
+                if column in by_code.columns:
+                    mapped = source["종목코드"].map(by_code[column])
+                    if column in source:
+                        source[column] = source[column].where(source[column].notna(), mapped)
+                    else:
+                        source[column] = mapped
+            source["재무제표 기준"] = source.get("재무제표 기준", pd.Series(index=source.index, dtype=object)).fillna("자료 없음")
+
+            # v9's ranking run has already read and cached these annual statements for its
+            # trend checks. Include the latest six available years as dated review evidence.
+            try:
+                from smartmoney.diagnose import _ten_years
+                review_key = load_api_key(DART_KEY_PATH)
+                annual_history = {}
+                fields = ("매출(억원)", "영업이익(억원)", "순이익(억원)", "영업이익률(%)", "ROE(%)",
+                          "영업활동현금흐름(억원)", "오너어닝(억원)")
+                for code in source["종목코드"]:
+                    if code not in by_code.index:
+                        continue
+                    meta = by_code.loc[code]
+                    if isinstance(meta, pd.DataFrame):
+                        meta = meta.iloc[0]
+                    try:
+                        fiscal_year = int(meta.get("사업연도"))
+                        report_value = meta.get("보고서코드")
+                        report_code = str(int(report_value)) if pd.notna(report_value) else "11011"
+                        annual_year = fiscal_year if report_code == "11011" else fiscal_year - 1
+                        basis = str(meta.get("재무제표 기준") or "")
+                        history = _ten_years(review_key, code, annual_year, basis)
+                        year_rows = []
+                        if len(history):
+                            for _, annual_row in history.sort_values("사업연도").tail(6).iterrows():
+                                year = int(annual_row["사업연도"])
+                                item = {"사업연도": year}
+                                for field in fields:
+                                    value = annual_row.get(field)
+                                    if pd.notna(value):
+                                        item[f"{year} {field}"] = round(float(value), 3)
+                                year_rows.append(item)
+                        annual_history[code] = year_rows
+                    except (KeyError, TypeError, ValueError, OSError):
+                        annual_history[code] = []
+                source["검토용 연도별 재무"] = source["종목코드"].map(annual_history).apply(lambda value: value if isinstance(value, list) else [])
+            except Exception:
+                source["검토용 연도별 재무"] = [[] for _ in range(len(source))]
         append_review_sheet(output, source, provider, model)
         return "AI 검토 시트를 추가했습니다."
     except Exception as exc:
@@ -1602,8 +1657,8 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 분석")
-        root.geometry("720x470")
-        root.minsize(680, 450)
+        root.geometry("720x510")
+        root.minsize(680, 490)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.custom_window = None
         self.rule_vars: dict[str, tk.Variable] = {}
@@ -1639,7 +1694,7 @@ class App:
         self.ai_review = tk.BooleanVar(value=False)
         self.ai_provider = tk.StringVar(value="Codex")
         self.ai_model = tk.StringVar(value="GPT-6 Luna")
-        self.ai_review_check = ttk.Checkbutton(strategy, text="AI 검토 (v9 추천만)", variable=self.ai_review,
+        self.ai_review_check = ttk.Checkbutton(strategy, text="AI 검토 (v9 추천·종목 분석)", variable=self.ai_review,
             command=self._update_ai_controls)
         self.ai_review_check.grid(row=3, column=0, sticky="w", pady=(8, 0))
         ai_controls = ttk.Frame(strategy)
@@ -2062,11 +2117,28 @@ class App:
         self.ai_model.set(labels[0])
 
     def _update_ai_controls(self, _event=None) -> None:
-        enabled = self.ai_review.get() and self.strategy.get() == DEFAULT_STRATEGY
+        enabled = self.ai_review.get()
         state = "readonly" if enabled else "disabled"
         self.ai_provider_box.configure(state=state)
         self.ai_model_box.configure(state=state)
-        self.ai_review_check.configure(state="normal" if self.strategy.get() == DEFAULT_STRATEGY else "disabled")
+        self.ai_review_check.configure(state="normal")
+
+    def _ai_options_for_action(self, action: str) -> tuple[str, str] | None:
+        if not self.ai_review.get():
+            return None
+        provider = self.ai_provider.get()
+        if provider not in self.ai_provider_confirmed:
+            accepted = messagebox.askyesno(
+                "AI 사용량 확인",
+                ("Codex 계정 설정에서 구독에 포함되지 않은 추가 사용 크레딧과 자동 충전을 모두 껐습니까?\n"
+                 if provider == "Codex" else "Claude 계정 설정에서 사용량 크레딧을 껐습니까?\n")
+                + "CLI는 계정 설정을 확인할 수 없어, 이 프로그램 실행 세션에서 제공자별로 직접 확인해야 합니다.\n\n"
+                + f"아니요를 누르면 이번 {action}에서 AI만 건너뛰고 계속합니다.",
+            )
+            if not accepted:
+                return ("skip", "")
+            self.ai_provider_confirmed.add(provider)
+        return provider, self.ai_model.get()
 
     def recommend(self) -> None:
         day = self._day()
@@ -2252,13 +2324,15 @@ class App:
                 messagebox.showinfo("종목 분석", "종목명이나 코드를 넣어 주세요.")
             return
         self._busy(True)
-        threading.Thread(target=self._diagnose, args=(self.query.get().strip(), day), daemon=True).start()
+        ai_options = self._ai_options_for_action("종목 분석")
+        threading.Thread(target=self._diagnose, args=(self.query.get().strip(), day, ai_options), daemon=True).start()
 
-    def _diagnose(self, query: str, day) -> None:
+    def _diagnose(self, query: str, day, ai_options: tuple[str, str] | None = None) -> None:
         from smartmoney.diagnose import diagnose
 
         try:
-            out, lines = diagnose(query, day, progress=lambda message: self.events.put(("status", message)))
+            out, lines = diagnose(query, day, progress=lambda message: self.events.put(("status", message)),
+                                  ai_options=ai_options)
             self.events.put(("file_done", "종목 분석", "\n".join(lines), out))
         except Exception as exc:
             self.events.put(("fail", "종목 분석 오류", str(exc)))
