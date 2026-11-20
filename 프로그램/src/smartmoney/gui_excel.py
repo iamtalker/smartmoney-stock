@@ -1580,8 +1580,10 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
     return out
 
 
-def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation) -> str:
+def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation, progress=None) -> str:
     """Append detailed, evidence-backed financial checks to the friendly v9 workbook."""
+    source = None
+    provider = model_label = model = None
     try:
         from smartmoney.ai_review import MODELS, append_review_sheet
         provider, model_label = ai_options
@@ -1646,11 +1648,25 @@ def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuatio
                 source["검토용 연도별 재무"] = source["종목코드"].map(annual_history).apply(lambda value: value if isinstance(value, list) else [])
             except Exception:
                 source["검토용 연도별 재무"] = [[] for _ in range(len(source))]
-        append_review_sheet(output, source, provider, model)
+        failures = append_review_sheet(output, source, provider, model, progress=progress)
+        if failures:
+            note = f"AI 검토 일부 실패: {len(failures)}개 종목을 자료 부족으로 표시했습니다."
+            log_error("AI 검토 일부 묶음", RuntimeError(note + "\n" + "\n".join(failures)))
+            return note
         return "AI 검토 시트를 추가했습니다."
     except Exception as exc:
-        from smartmoney.ai_review import ReviewError
-        return f"AI 검토 생략: {exc}" if isinstance(exc, ReviewError) else f"AI 검토 생략: {type(exc).__name__}"
+        log_error("AI 검토", exc)
+        if source is not None and provider and model:
+            try:
+                from smartmoney.ai_review import append_review_sheet
+                append_review_sheet(output, source, provider, model,
+                                    failure_reason=f"{type(exc).__name__}: {exc}")
+                return ("AI 검토 호출 또는 응답 검증에 실패했습니다. 원인은 AI 검토 시트에 표시했습니다. "
+                        f"({type(exc).__name__}: {exc})")
+            except Exception as sheet_exc:
+                log_error("AI 검토 실패 안내 시트", sheet_exc)
+                return f"AI 검토 실패: {type(exc).__name__}: {exc} / 상태 시트 기록 실패: {type(sheet_exc).__name__}: {sheet_exc}"
+        return f"AI 검토 실패: {type(exc).__name__}: {exc}"
 
 
 class App:
@@ -2461,8 +2477,14 @@ class App:
                     except ValueError:
                         pass
             if ai_options and result_dir is None and getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY:
-                ai_note = ("AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
-                           if ai_options[0] == "skip" else post_save_ai_review(output, ai_options, review_day, valuation))
+                if ai_options[0] == "skip":
+                    ai_note = "AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
+                else:
+                    self.events.put(("status", "추천 저장 완료 — AI 검토 묶음을 준비하고 있습니다..."))
+                    ai_note = post_save_ai_review(
+                        output, ai_options, review_day, valuation,
+                        progress=lambda message: self.events.put(("status", message)),
+                    )
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
             period = re.search(r"(\d{8})~(\d{8})", output.name)

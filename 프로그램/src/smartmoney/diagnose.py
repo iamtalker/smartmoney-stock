@@ -439,8 +439,11 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
                                 fact[f"{fiscal} {field}"] = round(float(value), 3)
                         annual_rows.append(fact)
                 ai_source["검토용 연도별 재무"] = annual_rows
-                append_review_sheet(out, pd.DataFrame([ai_source]), provider, model)
-                lines.append(f"AI 조언 시트를 추가했습니다 ({provider} · {model_label}).")
+                failures = append_review_sheet(out, pd.DataFrame([ai_source]), provider, model)
+                if failures:
+                    lines.append(f"AI 조언 일부 실패: {len(failures)}건을 자료 부족으로 표시했습니다 ({provider} · {model_label}).")
+                else:
+                    lines.append(f"AI 조언 시트를 추가했습니다 ({provider} · {model_label}).")
             except Exception as exc:
                 lines.append(f"AI 조언 생략: {type(exc).__name__}: {exc}")
     return out, lines

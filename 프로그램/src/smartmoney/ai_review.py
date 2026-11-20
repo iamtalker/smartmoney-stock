@@ -18,7 +18,8 @@ MODELS = {
     "Claude Code": {"Haiku": "haiku", "Sonnet": "sonnet", "Opus": "opus"},
 }
 _CACHE: dict[tuple[str, str, str], list[dict]] = {}
-TIMEOUT_SECONDS = 180
+TIMEOUT_SECONDS = 150
+REVIEW_BATCH_SIZE = 3
 MAX_OUTPUT_CHARS = 50000
 MAX_PROMPT_CHARS = 40000
 REVIEW_AREAS = (
@@ -59,7 +60,7 @@ def _run(args: list[str], *, input_text: str = "", timeout: int = TIMEOUT_SECOND
                 capture_output=True, timeout=timeout, cwd=work, env=clean_env(), shell=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired as exc:
-            raise ReviewError("CLI 시간이 초과됐습니다") from exc
+            raise ReviewError(f"CLI 시간이 초과됐습니다 ({timeout}초)") from exc
         if completed.returncode:
             raise ReviewError("CLI 인증·실행 실패")
         output = completed.stdout + ("\n" + completed.stderr if include_stderr else "")
@@ -126,8 +127,8 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
         stocks.append({"name": _safe(name), "code": code, "facts": facts, "annual_financials": annual_data})
     if not stocks:
         return []
-    if len(stocks) > 10:
-        raise ReviewError("v9 검토 종목 수가 허용 범위를 넘었습니다")
+    if len(stocks) > REVIEW_BATCH_SIZE:
+        raise ReviewError(f"AI 한 번 검토 가능한 종목 수({REVIEW_BATCH_SIZE})를 넘었습니다")
     allowed = {stock["code"] for stock in stocks}
     prompt = (
         "당신은 추천 순위를 정하는 역할이 아니라, 아래에 제공된 공개 재무 숫자만 독립적으로 점검하는 검수자입니다. "
@@ -136,9 +137,10 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
         "연도별 자료는 최근 흐름을 비교하고, 단일 연도 급증·급락은 사실과 해석을 구분하세요. "
         "매출·영업이익의 방향, 영업이익률과 순이익 대비 영업현금흐름·오너어닝의 차이, 부채·순현금, "
         "주어진 PER·가치 산정 입력과 최근 이익 흐름의 불일치 가능성을 점검하세요. 자료가 없으면 추정하지 말고 자료 부족으로 표시하세요. "
-        "각 영역은 근거 수치와 변화 방향을 설명하는 2~4문장으로 쓰고, 관측된 사실과 해석을 구분하세요. "
-        "근거는 입력에 있는 정확한 필드명(연도 접두사 포함)을 나열하세요. "
-        "추가로 다음 실적에서 확인할 구체적인 지표나 공시 항목을 한두 가지 조언하되, 매수·매도나 보유 행동은 권하지 마세요. "
+        "응답은 간결하게 작성하세요: summary는 1문장, positive·risks·advice는 각각 1문장, "
+        "각 finding의 reason은 수치나 변화 방향을 포함한 한 문장(최대 45자)으로 제한하세요. "
+        "근거는 입력에 있는 정확한 필드명(연도 접두사 포함) 중 핵심 1~2개만 나열하세요. "
+        "advice는 다음 실적에서 확인할 지표 한 가지로 제한하고 매수·매도·보유 행동은 권하지 마세요. "
         "종합 status는 통과|주의|자료 부족 중 하나입니다. 통과는 제공 자료에서 큰 이상을 찾지 못했다는 뜻이지 투자 승인이나 추천이 아닙니다. "
         "주의는 확인할 재무 이상이나 숫자 간 불일치가 있을 때 사용하세요. 핵심 영역 두 개 이상이 판단 불가면 종합 자료 부족으로 하세요. "
         "반드시 아래 구조의 JSON 배열만 반환하세요(코드 펜스 없이). 모든 종목에 5개 finding을 영역 순서대로 하나씩 포함하세요: "
@@ -181,76 +183,109 @@ def review_rows(rows: list[dict], provider: str, model: str) -> list[dict]:
             parsed = json.loads(raw)
         except (ValueError, TypeError) as exc:
             raise ReviewError("AI 응답 형식을 읽지 못했습니다") from exc
-        if not isinstance(parsed, list) or len(parsed) != len(allowed):
-            raise ReviewError("AI 응답 종목 수가 맞지 않습니다")
-        seen, validated = set(), []
-        areas = set(REVIEW_AREAS)
+        if not isinstance(parsed, list):
+            raise ReviewError("AI 응답 종목 목록이 아닙니다")
+        by_code: dict[str, dict] = {}
+        duplicates: set[str] = set()
         for item in parsed:
             if not isinstance(item, dict):
-                raise ReviewError("AI 응답 항목 형식이 잘못됐습니다")
+                continue
             code = _normalize_code(item.get("code")) or ""
-            status, findings = item.get("status"), item.get("findings")
-            if code not in allowed or code in seen or status not in {"통과", "주의", "자료 부족"}:
-                raise ReviewError("AI 응답을 검증하지 못했습니다")
-            stock = next(stock for stock in stocks if stock["code"] == code)
-            source_values = dict(stock["facts"])
-            for year_row in stock["annual_financials"]:
-                source_values.update(year_row)
-            source_fields = set(source_values)
-            if not isinstance(findings, list) or len(findings) != len(REVIEW_AREAS):
-                # Older mocked CLI responses are accepted for cached/offline callers, but
-                # they cannot masquerade as a full review: all detail areas remain 자료 부족.
-                legacy_evidence = item.get("evidence")
-                legacy_reason = _safe(item.get("reason", ""), 700)
-                if findings is None and isinstance(legacy_evidence, list) and legacy_reason:
-                    if any(not isinstance(ref, str) or ref not in source_fields for ref in legacy_evidence):
-                        raise ReviewError("AI 검토에 제공하지 않은 근거가 있습니다")
-                    findings = [{"area": area, "status": "자료 부족", "reason":
-                                 "이전 형식 응답에는 이 영역의 세부 검토가 없습니다. " + legacy_reason,
-                                 "evidence": legacy_evidence} for area in REVIEW_AREAS]
-                else:
-                    raise ReviewError("AI 응답의 세부 검토 영역이 맞지 않습니다")
-            checked_findings, seen_areas = [], set()
-            cited_fields = []
-            for finding in findings:
-                if not isinstance(finding, dict):
-                    raise ReviewError("AI 세부 검토 형식이 잘못됐습니다")
-                area, finding_status, evidence = finding.get("area"), finding.get("status"), finding.get("evidence")
-                if area not in areas or area in seen_areas or finding_status not in {"양호", "관찰", "주의", "자료 부족"} or not isinstance(evidence, list):
-                    raise ReviewError("AI 세부 검토를 검증하지 못했습니다")
-                if any(not isinstance(ref, str) or ref not in source_fields for ref in evidence):
-                    raise ReviewError("AI 검토에 제공하지 않은 근거가 있습니다")
-                reason = _safe(finding.get("reason", ""), 700)
-                if not reason:
-                    raise ReviewError("AI 세부 검토 사유가 비었습니다")
-                if finding_status != "자료 부족" and not evidence:
-                    raise ReviewError("AI 세부 검토에 뒷받침 근거가 없습니다")
-                seen_areas.add(area)
-                cited_fields.extend(ref for ref in evidence if ref not in cited_fields)
-                evidence_text = ", ".join(f"{ref}={source_values[ref]}" for ref in evidence)
-                checked_findings.append({"검토 영역": area, "항목 판정": finding_status, "분석": reason,
-                                         "근거": _safe(evidence_text, 1800)})
-            if seen_areas != areas:
-                raise ReviewError("AI 검토 영역이 누락됐습니다")
-            summary = _safe(item.get("summary", item.get("reason", "")), 1200)
-            positive = _safe(item.get("positive", ""), 700)
-            risks = _safe(item.get("risks", ""), 900)
-            advice = _safe(item.get("advice", ""), 700)
-            if not summary:
-                raise ReviewError("AI 응답 사유가 비었습니다")
-            seen.add(code)
-            validated.append({"종목코드": code, "AI 검토": status, "검토 이유": summary,
-                "긍정 요인": positive or "제공 자료에서 뚜렷한 긍정 요인을 특정하지 못했습니다.",
-                "위험·확인 사항": risks or "추가 확인 사항이 없다고 단정할 수 없습니다.",
-                "다음 점검 조언": advice or "다음 분기 매출·영업이익·현금흐름의 추이를 확인하세요.",
-                "근거": _safe(", ".join(f"{ref}={source_values[ref]}" for ref in cited_fields), 4000), "상세 검토": checked_findings})
-        if seen != allowed:
-            raise ReviewError("AI 응답 종목이 누락됐습니다")
+            if code not in allowed:
+                continue
+            if code in by_code:
+                duplicates.add(code)
+            else:
+                by_code[code] = item
+        validated = []
+        for stock in stocks:
+            code = stock["code"]
+            if code in duplicates:
+                validated.append(_insufficient_review(stock, "AI가 이 종목을 중복 응답했습니다"))
+                continue
+            item = by_code.get(code)
+            if item is None:
+                validated.append(_insufficient_review(stock, "AI 응답에서 이 종목을 누락했습니다"))
+                continue
+            validated.append(_validate_review_item(item, stock))
         _CACHE[key] = validated
     return [dict(row) for row in _CACHE[key]]
 
 
-def append_review_sheet(output: Path, source, provider: str, model: str) -> None:
+def _insufficient_review(stock: dict, reason: str) -> dict:
+    note = _safe(reason, 500)
+    return {
+        "종목코드": stock["code"],
+        "AI 검토": "자료 부족",
+        "검토 이유": f"AI 응답을 검증하지 못해 이 종목의 조언을 만들지 못했습니다. {note}",
+        "긍정 요인": "검증된 AI 응답이 없어 긍정 요인을 판단하지 않았습니다.",
+        "위험·확인 사항": "이 종목의 AI 검토가 완료되지 않았습니다. 원자료와 다음 공시를 확인하세요.",
+        "다음 점검 조언": "AI 조언이 생성되지 않았습니다. 재무제표 원문에서 매출·영업이익·현금흐름을 확인하세요.",
+        "근거": "검증된 AI 근거 없음",
+        "상세 검토": [{"검토 영역": area, "항목 판정": "자료 부족",
+                        "분석": f"AI 검토 결과가 유효하지 않습니다. {note}", "근거": ""}
+                       for area in REVIEW_AREAS],
+    }
+
+
+def _validate_review_item(item: dict, stock: dict) -> dict:
+    code = stock["code"]
+    status, findings = item.get("status"), item.get("findings")
+    if status not in {"통과", "주의", "자료 부족"}:
+        raise ReviewError("AI 응답의 종합 판정을 검증하지 못했습니다")
+    source_values = dict(stock["facts"])
+    for year_row in stock["annual_financials"]:
+        source_values.update(year_row)
+    source_fields = set(source_values)
+    if not isinstance(findings, list) or len(findings) != len(REVIEW_AREAS):
+        legacy_evidence = item.get("evidence")
+        legacy_reason = _safe(item.get("reason", ""), 700)
+        if findings is None and isinstance(legacy_evidence, list) and legacy_reason:
+            if any(not isinstance(ref, str) or ref not in source_fields for ref in legacy_evidence):
+                raise ReviewError("AI 검토에 제공하지 않은 근거가 있습니다")
+            findings = [{"area": area, "status": "자료 부족", "reason":
+                         "이전 형식 응답에는 이 영역의 세부 검토가 없습니다. " + legacy_reason,
+                         "evidence": legacy_evidence} for area in REVIEW_AREAS]
+        else:
+            raise ReviewError("AI 응답의 세부 검토 영역이 맞지 않습니다")
+    checked_findings, seen_areas, cited_fields = [], set(), []
+    areas = set(REVIEW_AREAS)
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise ReviewError("AI 세부 검토 형식이 잘못됐습니다")
+        area, finding_status, evidence = finding.get("area"), finding.get("status"), finding.get("evidence")
+        if (area not in areas or area in seen_areas
+                or finding_status not in {"양호", "관찰", "주의", "자료 부족"}
+                or not isinstance(evidence, list)):
+            raise ReviewError("AI 세부 검토를 검증하지 못했습니다")
+        if any(not isinstance(ref, str) or ref not in source_fields for ref in evidence):
+            raise ReviewError("AI 검토에 제공하지 않은 근거가 있습니다")
+        reason = _safe(finding.get("reason", ""), 700)
+        if not reason:
+            raise ReviewError("AI 세부 검토 사유가 비었습니다")
+        if finding_status != "자료 부족" and not evidence:
+            raise ReviewError("AI 세부 검토에 뒷받침 근거가 없습니다")
+        seen_areas.add(area)
+        cited_fields.extend(ref for ref in evidence if ref not in cited_fields)
+        evidence_text = ", ".join(f"{ref}={source_values[ref]}" for ref in evidence)
+        checked_findings.append({"검토 영역": area, "항목 판정": finding_status, "분석": reason,
+                                 "근거": _safe(evidence_text, 1800)})
+    if seen_areas != areas:
+        raise ReviewError("AI 검토 영역이 누락됐습니다")
+    summary = _safe(item.get("summary", item.get("reason", "")), 1200)
+    if not summary:
+        raise ReviewError("AI 응답 사유가 비었습니다")
+    return {"종목코드": code, "AI 검토": status, "검토 이유": summary,
+        "긍정 요인": _safe(item.get("positive", ""), 700) or "제공 자료에서 뚜렷한 긍정 요인을 특정하지 못했습니다.",
+        "위험·확인 사항": _safe(item.get("risks", ""), 900) or "추가 확인 사항이 없다고 단정할 수 없습니다.",
+        "다음 점검 조언": _safe(item.get("advice", ""), 700) or "다음 분기 매출·영업이익·현금흐름의 추이를 확인하세요.",
+        "근거": _safe(", ".join(f"{ref}={source_values[ref]}" for ref in cited_fields), 4000),
+        "상세 검토": checked_findings}
+
+
+def append_review_sheet(
+    output: Path, source, provider: str, model: str, *, failure_reason: str | None = None, progress=None,
+) -> list[str]:
     """Append an executive review and an evidence-by-area detail sheet."""
     import pandas as pd
 
@@ -274,23 +309,71 @@ def append_review_sheet(output: Path, source, provider: str, model: str) -> None
     for row in rows:
         row["검토용 연도별 재무"] = annual_data.get(row["종목코드"], [])
         row["검토용 추가 사실"] = extra_facts.get(row["종목코드"], {})
-    reviewed = review_rows(rows, provider, model)
-    review_frame = pd.DataFrame(reviewed).drop(columns="상세 검토", errors="ignore")
     if "추천순위" in source:
         leading = ["추천순위", "종목명", "종목코드"]
     else:
         leading = ["종목명", "종목코드"]
-    summary = source[leading].merge(review_frame, on="종목코드", how="left", validate="one_to_one")
-    summary.insert(len(leading), "제공자", provider)
-    summary.insert(len(leading) + 1, "모델", model)
-    details = []
-    rank_by_code = dict(zip(source["종목코드"], source["추천순위"])) if "추천순위" in source else {}
-    name_by_code = dict(zip(source["종목코드"], source["종목명"]))
-    for item in reviewed:
-        for finding in item.get("상세 검토", []):
-            details.append({"추천순위": rank_by_code.get(item["종목코드"]), "종목명": name_by_code.get(item["종목코드"]),
-                "종목코드": item["종목코드"], **finding})
-    detail_frame = pd.DataFrame(details, columns=["추천순위", "종목명", "종목코드", "검토 영역", "항목 판정", "분석", "근거"])
+    completed: list[dict] = []
+    failure_notes: list[str] = []
+
+    def save_progress() -> None:
+        review_frame = pd.DataFrame(completed).drop(columns="상세 검토", errors="ignore")
+        if review_frame.empty:
+            review_frame = pd.DataFrame(columns=["종목코드", "AI 검토", "검토 이유", "긍정 요인",
+                                                 "위험·확인 사항", "다음 점검 조언", "근거"])
+        summary = source[leading].merge(review_frame, on="종목코드", how="left", validate="one_to_one")
+        summary.insert(len(leading), "제공자", provider)
+        summary.insert(len(leading) + 1, "모델", model)
+        details = []
+        rank_by_code = dict(zip(source["종목코드"], source["추천순위"])) if "추천순위" in source else {}
+        name_by_code = dict(zip(source["종목코드"], source["종목명"]))
+        for item in completed:
+            for finding in item.get("상세 검토", []):
+                details.append({"추천순위": rank_by_code.get(item["종목코드"]),
+                    "종목명": name_by_code.get(item["종목코드"]), "종목코드": item["종목코드"], **finding})
+        detail_frame = pd.DataFrame(details, columns=["추천순위", "종목명", "종목코드", "검토 영역", "항목 판정", "분석", "근거"])
+        _write_review_sheets(output, summary, detail_frame)
+
+    batches = [rows[start:start + REVIEW_BATCH_SIZE] for start in range(0, len(rows), REVIEW_BATCH_SIZE)]
+    if failure_reason:
+        batches = []
+        completed = [_insufficient_review({"code": row["종목코드"]}, failure_reason) for row in rows]
+        failure_notes.extend(f"{row['종목코드']}: {failure_reason}" for row in rows)
+        save_progress()
+    else:
+        report_progress = progress or (lambda _message: None)
+        for index, batch in enumerate(batches, 1):
+            label = f"AI 검토 {index}/{len(batches)} 묶음 ({len(batch)}종목)"
+            report_progress(f"{label} — 응답을 기다리는 중...")
+            systemic_error = None
+            try:
+                batch_review = review_rows(batch, provider, model)
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                batch_review = [_insufficient_review(row, reason) for row in batch]
+                if any(marker in str(exc) for marker in (
+                    "CLI 시간이 초과", "CLI 인증·실행 실패", "설치된 CLI를 찾을 수 없습니다",
+                    "구독 로그인이 확인되지 않았습니다",
+                )):
+                    systemic_error = reason
+            completed.extend(batch_review)
+            failure_notes.extend(f"{item['종목코드']}: {item['검토 이유']}" for item in batch_review
+                                 if item["검토 이유"].startswith("AI 응답을 검증하지 못해"))
+            save_progress()
+            report_progress(f"{label} 저장 완료 ({len(completed)}/{len(rows)}종목)")
+            if systemic_error:
+                for remaining in batches[index:]:
+                    reason = f"앞선 묶음의 CLI 오류로 호출을 중단했습니다: {systemic_error}"
+                    remaining_review = [_insufficient_review(row, reason) for row in remaining]
+                    completed.extend(remaining_review)
+                    failure_notes.extend(f"{item['종목코드']}: {item['검토 이유']}" for item in remaining_review)
+                save_progress()
+                report_progress("CLI 오류가 반복될 수 있어 남은 묶음 호출을 중단하고 상태를 저장했습니다.")
+                break
+    return failure_notes
+
+
+def _write_review_sheets(output: Path, summary, detail_frame) -> None:
     fd, temp_name = tempfile.mkstemp(prefix=f".{output.stem}-", suffix=".xlsx", dir=output.parent)
     os.close(fd)
     temp_path = Path(temp_name)

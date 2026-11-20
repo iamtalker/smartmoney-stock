@@ -102,7 +102,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(list(Path(temp).glob("*.xlsx")), [path])
 
-    @patch.object(ai_review, "append_review_sheet")
+    @patch.object(ai_review, "append_review_sheet", return_value=[])
     def test_post_save_review_uses_direct_options_and_asof(self, append):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "v9.xlsx"
@@ -149,7 +149,9 @@ class ReviewTests(unittest.TestCase):
             )
 
             self.assertFalse(any(event[0] == "error" for event in app.events.queue), list(app.events.queue))
-            review.assert_called_once_with(output, ("Codex", "GPT-6 Luna"), date(2026, 11, 20), None)
+            review.assert_called_once()
+            self.assertEqual(review.call_args.args, (output, ("Codex", "GPT-6 Luna"), date(2026, 11, 20), None))
+            self.assertIn("progress", review.call_args.kwargs)
             events = list(app.events.queue)
             self.assertEqual(events[-1][0], "done")
             self.assertEqual(events[-1][-1], "AI 검토 시트를 추가했습니다.")
