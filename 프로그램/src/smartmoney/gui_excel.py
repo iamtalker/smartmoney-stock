@@ -1646,7 +1646,7 @@ class App:
         ai_controls.grid(row=3, column=1, sticky="w", pady=(8, 0))
         self.ai_provider_box = ttk.Combobox(ai_controls, textvariable=self.ai_provider, values=tuple(MODELS), state="readonly", width=14)
         self.ai_provider_box.pack(side="left")
-        self.ai_model_box = ttk.Combobox(ai_controls, textvariable=self.ai_model, state="readonly", width=16)
+        self.ai_model_box = ttk.Combobox(ai_controls, textvariable=self.ai_model, values=tuple(MODELS[self.ai_provider.get()]), state="readonly", width=16)
         self.ai_model_box.pack(side="left", padx=(8, 0))
         self.ai_provider_box.bind("<<ComboboxSelected>>", self._ai_provider_changed)
         self.ai_provider_confirmed: set[str] = set()
@@ -2378,9 +2378,17 @@ class App:
                 universe=universe,
             )
             ai_note = ""
+            review_day = as_of
+            if not review_day:
+                match = re.search(r"추천종목_(\d{4}-\d{2}-\d{2})기준", output.name)
+                if match:
+                    try:
+                        review_day = datetime.strptime(match.group(1), "%Y-%m-%d").date()
+                    except ValueError:
+                        pass
             if ai_options and result_dir is None and getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY:
                 ai_note = ("AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
-                           if ai_options[0] == "skip" else post_save_ai_review(output, ai_options, end, valuation))
+                           if ai_options[0] == "skip" else post_save_ai_review(output, ai_options, review_day, valuation))
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
             period = re.search(r"(\d{8})~(\d{8})", output.name)

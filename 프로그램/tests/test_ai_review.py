@@ -2,6 +2,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+import queue
 from pathlib import Path
 from unittest.mock import patch
 
@@ -112,6 +113,46 @@ class ReviewTests(unittest.TestCase):
             args = append.call_args.args
             self.assertEqual(args[2:], ("Codex", "gpt-6-luna"))
             self.assertEqual(args[1].iloc[0]["기준일"], "2026-11-20")
+
+    @patch.object(gui_excel, "post_save_ai_review", return_value="AI 검토 시트를 추가했습니다.")
+    @patch.object(gui_excel, "write_analysis_report")
+    @patch.object(gui_excel, "missing_data_warnings", return_value=[])
+    @patch.object(gui_excel, "analyze_prices")
+    @patch.object(gui_excel, "universe_with_codes")
+    @patch.object(gui_excel, "combine_files")
+    @patch.object(gui_excel, "kis_flow_files", return_value=({"외국인": Path("fake-kis")}, ""))
+    def test_analyze_ai_review_uses_asof_and_emits_done(
+        self, _kis, combine, universe_codes, prices, _warnings, write_report, review,
+    ):
+        from datetime import date
+
+        merged = pd.DataFrame([{"종목명": "A", "수급 조건": "통과"}])
+        combine.return_value = merged
+        universe = pd.DataFrame([{"종목명": "A", "시가총액(원)": 0, "수급 조건": "통과"}])
+        universe_codes.return_value = (universe, {}, [])
+        prices.return_value = (
+            universe.assign(**{"수급 조건": "통과", "종목코드": "000001"}),
+            pd.DataFrame(columns=["종목명"]), {},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "추천종목_2026-11-20기준.xlsx"
+            write_report.return_value = output
+            app = gui_excel.App.__new__(gui_excel.App)
+            app.events = queue.Queue()
+            app.mode = (None, gui_excel.DEFAULT_STRATEGY)
+            app._engine_name = lambda _label: None
+
+            app.analyze(
+                files={"외국인": Path("input")}, months=1, api_key="", year=2025,
+                report_code="사업보고서", as_of=date(2026, 11, 20),
+                result_dir=None, ai_options=("Codex", "GPT-6 Luna"),
+            )
+
+            self.assertFalse(any(event[0] == "error" for event in app.events.queue), list(app.events.queue))
+            review.assert_called_once_with(output, ("Codex", "GPT-6 Luna"), date(2026, 11, 20), None)
+            events = list(app.events.queue)
+            self.assertEqual(events[-1][0], "done")
+            self.assertEqual(events[-1][-1], "AI 검토 시트를 추가했습니다.")
 
     def test_ui_provider_switch_and_readonly_states(self):
         class Var:
