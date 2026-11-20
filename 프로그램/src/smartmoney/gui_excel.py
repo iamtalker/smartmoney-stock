@@ -1580,12 +1580,30 @@ def validation_report(strategy: str, days: list, detail: pd.DataFrame) -> Path:
     return out
 
 
+def post_save_ai_review(output: Path, ai_options: tuple[str, str], end, valuation) -> str:
+    """Optionally append a public-facts review to the already saved friendly v9 workbook."""
+    try:
+        from smartmoney.ai_review import MODELS, append_review_sheet
+        provider, model_label = ai_options
+        model = MODELS[provider][model_label]
+        source = pd.read_excel(output, sheet_name="v9 가치 추천", dtype={"종목코드": str})
+        source["기준일"] = f"{end:%Y-%m-%d}" if end else "자료 없음"
+        if valuation is not None and {"종목코드", "재무제표 기준"}.issubset(valuation.columns):
+            basis = valuation.assign(종목코드=valuation["종목코드"].astype(str).str.zfill(6)).set_index("종목코드")["재무제표 기준"]
+            source["재무제표 기준"] = source["종목코드"].astype(str).str.zfill(6).map(basis).fillna("자료 없음")
+        append_review_sheet(output, source, provider, model)
+        return "AI 검토 시트를 추가했습니다."
+    except Exception as exc:
+        from smartmoney.ai_review import ReviewError
+        return f"AI 검토 생략: {exc}" if isinstance(exc, ReviewError) else f"AI 검토 생략: {type(exc).__name__}"
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("스마트머니 분석")
-        root.geometry("720x440")
-        root.minsize(680, 420)
+        root.geometry("720x470")
+        root.minsize(680, 450)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.custom_window = None
         self.rule_vars: dict[str, tk.Variable] = {}
@@ -1608,6 +1626,7 @@ class App:
         pick_row.grid(row=0, column=0, columnspan=2, sticky="w")
         self.strategy_box = ttk.Combobox(pick_row, textvariable=self.strategy, values=self._dropdown_values(), state="readonly", width=46)
         self.strategy_box.pack(side="left")
+        self.strategy_box.bind("<<ComboboxSelected>>", self._update_ai_controls)
         ttk.Label(pick_row, text="← v9 + 전략 관리에서 활성화한 전략들", foreground="gray").pack(side="left", padx=8)
         ttk.Button(strategy, text="전략 관리", command=self.manage_strategies).grid(row=0, column=2)
         ttk.Label(strategy, text="기준일", width=9).grid(row=1, column=0, sticky="w", pady=(10, 0))
@@ -1616,6 +1635,22 @@ class App:
         day_row.grid(row=1, column=1, sticky="w", pady=(10, 0))
         ttk.Entry(day_row, textvariable=self.as_of, width=11).pack(side="left")
         ttk.Label(day_row, text="이 날 기준으로 추천 (오늘이면 가장 최근 거래일)").pack(side="left", padx=6)
+        from smartmoney.ai_review import MODELS
+        self.ai_review = tk.BooleanVar(value=False)
+        self.ai_provider = tk.StringVar(value="Codex")
+        self.ai_model = tk.StringVar(value="GPT-6 Luna")
+        self.ai_review_check = ttk.Checkbutton(strategy, text="AI 검토 (v9 추천만)", variable=self.ai_review,
+            command=self._update_ai_controls)
+        self.ai_review_check.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        ai_controls = ttk.Frame(strategy)
+        ai_controls.grid(row=3, column=1, sticky="w", pady=(8, 0))
+        self.ai_provider_box = ttk.Combobox(ai_controls, textvariable=self.ai_provider, values=tuple(MODELS), state="readonly", width=14)
+        self.ai_provider_box.pack(side="left")
+        self.ai_model_box = ttk.Combobox(ai_controls, textvariable=self.ai_model, state="readonly", width=16)
+        self.ai_model_box.pack(side="left", padx=(8, 0))
+        self.ai_provider_box.bind("<<ComboboxSelected>>", self._ai_provider_changed)
+        self.ai_provider_confirmed: set[str] = set()
+        self._update_ai_controls()
         self.recommend_button = ttk.Button(strategy, text="추천", command=self.recommend, width=12)
         self.recommend_button.grid(row=1, column=2, pady=(10, 0))
         ttk.Label(strategy, text="검증 기간", width=9).grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -2019,6 +2054,20 @@ class App:
         return rules
 
     # ---- the four actions -----------------------------------------------------------------------
+    def _ai_provider_changed(self, _event=None) -> None:
+        from smartmoney.ai_review import MODELS
+        provider = self.ai_provider.get()
+        labels = tuple(MODELS[provider])
+        self.ai_model_box.configure(values=labels)
+        self.ai_model.set(labels[0])
+
+    def _update_ai_controls(self, _event=None) -> None:
+        enabled = self.ai_review.get() and self.strategy.get() == DEFAULT_STRATEGY
+        state = "readonly" if enabled else "disabled"
+        self.ai_provider_box.configure(state=state)
+        self.ai_model_box.configure(state=state)
+        self.ai_review_check.configure(state="normal" if self.strategy.get() == DEFAULT_STRATEGY else "disabled")
+
     def recommend(self) -> None:
         day = self._day()
         if day is False or not self._keys_ready():
@@ -2028,6 +2077,24 @@ class App:
         except ValueError as exc:
             messagebox.showerror("사용자 조건", str(exc))
             return
+        ai_options = None
+        if self.ai_review.get() and self.strategy.get() == DEFAULT_STRATEGY:
+            provider = self.ai_provider.get()
+            if provider not in self.ai_provider_confirmed:
+                accepted = messagebox.askyesno("AI 사용량 확인",
+                    ("Codex 계정 설정에서 구독에 포함되지 않은 추가 사용 크레딧과 자동 충전을 모두 껐습니까?\n"
+                     if provider == "Codex" else
+                     "Claude 계정 설정에서 사용량 크레딧 사용을 껐습니까?\n")
+                    + "CLI는 계정 설정을 확인할 수 없어, 이 프로그램 실행 세션에서 제공자별로 직접 확인해야 합니다.\n\n"
+                    "아니요를 누르면 AI 검토만 건너뛰고 v9 추천은 계속합니다.")
+                if not accepted:
+                    self.status.set("AI 검토 건너뜀 — v9 추천 계속")
+                    ai_options = ("skip", "")
+                else:
+                    self.ai_provider_confirmed.add(provider)
+                    ai_options = (provider, self.ai_model.get())
+            else:
+                ai_options = (provider, self.ai_model.get())
         self._busy(True)
         self.status.set("추천 준비 중...")
         year, report_name = latest_report_default(datetime.combine(day or datetime.now().date(), datetime.min.time()))
@@ -2035,7 +2102,7 @@ class App:
         self.run_day = day
         threading.Thread(
             target=self.analyze,
-            args=(None, rules.supply_months, load_api_key(DART_KEY_PATH), year, REPORT_CODES[report_name], day, None, rules),
+            args=(None, rules.supply_months, load_api_key(DART_KEY_PATH), year, REPORT_CODES[report_name], day, None, rules, None, ai_options),
             daemon=True,
         ).start()
 
@@ -2199,6 +2266,7 @@ class App:
     def analyze(
         self, files: dict[str, Path] | None, months: int | None, api_key: str, year: int, report_code: str,
         as_of=None, start=None, rules: RuleParams = FROZEN_RULES, result_dir: Path | None = None,
+        ai_options: tuple[str, str] | None = None,
     ) -> None:
         try:
             self.events.put(("status", "한국투자 수급 확인 중(새 날짜만 받음)..."))
@@ -2309,6 +2377,10 @@ class App:
                 rules=rules,
                 universe=universe,
             )
+            ai_note = ""
+            if ai_options and result_dir is None and getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY:
+                ai_note = ("AI 검토 건너뜀: 사용량 확인을 승인하지 않았습니다. v9 추천은 저장했습니다."
+                           if ai_options[0] == "skip" else post_save_ai_review(output, ai_options, end, valuation))
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
             period = re.search(r"(\d{8})~(\d{8})", output.name)
@@ -2321,7 +2393,7 @@ class App:
                         if warning:
                             skipped = (skipped + "\n" if skipped else "") + f"확인 필요: {warning}"
                     archive_krx_inputs(files, start, end, Path.cwd())
-            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings))
+            self.events.put(("done", str(output.resolve()), len(scores), per_count, len(errors), skipped, warnings, ai_note))
         except Exception as exc:
             self.events.put(("error", str(exc)))
 
@@ -2374,9 +2446,11 @@ class App:
                     _open(saved)
                     threading.Thread(target=self._data_status, daemon=True).start()
                 elif kind == "done":  # 추천
-                    _, output, scored, per_count, errors, skipped, warnings = event
+                    _, output, scored, per_count, errors, skipped, warnings, *ai_status = event
                     self._busy(False)
                     self.status.set("추천 완료")
+                    if ai_status and ai_status[0]:
+                        skipped = (skipped + "\n" if skipped else "") + ai_status[0]
                     self._show_picks(Path(output), skipped, warnings)
                     threading.Thread(target=self._data_status, daemon=True).start()
                 elif kind == "file_done":

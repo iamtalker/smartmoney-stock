@@ -134,3 +134,5 @@
 ## 개발 환경
 
 Windows, Python 3.10 이상. `requirements.txt`: pandas 2.x(3 미만 고정), openpyxl 3.x. `.cmd`가 프로젝트 `.venv`를 준비.
+
+선택형 AI 검토는 GUI에서 v9 추천을 직접 실행할 때만 켤 수 있다. 설치된 Codex의 ChatGPT 구독 로그인 또는 Claude Code의 Claude.ai 구독 로그인만 사용하며 API 키를 앱에서 받지 않는다. 첫 사용 전에 선택한 계정 설정에서 추가 사용량·크레딧과 자동 충전을 꺼야 한다. 자세한 사용법과 비용 한계는 [사용법.md](사용법.md)의 AI 검토 절을 참고.
