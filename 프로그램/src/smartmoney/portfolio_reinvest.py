@@ -55,7 +55,8 @@ def _sell_event(events: list, lot: Lot, kind: str, session, price: float, fracti
 def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series],
               price_cache: dict, start: str, n: int, installment: bool = False,
               index_mode: bool = False, sell_mode: str = "A",
-              survivors: dict | None = None, business_survivors: dict | None = None) -> dict:
+              survivors: dict | None = None, business_survivors: dict | None = None,
+              exec_lag: int = 0) -> dict:
     """daily close model; one account unit for lump sum, TWR units for installments.
 
     sell_mode: A = 매도1 50% + 매도2 50% (기본, 기존 동작과 같음)
@@ -70,6 +71,8 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
     """
     if sell_mode not in SELL_MODES:
         raise ValueError("sell_mode는 A, B, C, D, E, F, G 중 하나여야 합니다.")
+    if exec_lag < 0:
+        raise ValueError("exec_lag는 0 이상의 거래일 수여야 합니다.")
     if sell_mode in ("B", "C", "D") and survivors is None:
         raise ValueError("B, C, D 방식은 survivors(거르기 생존 명단)가 필요합니다.")
     if sell_mode in ("E", "F", "G") and business_survivors is None:
@@ -95,6 +98,11 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
     session_refs = {}
     for day, session in ref_sessions.items():
         session_refs.setdefault(session, []).append(day)
+    buy_session_refs = {}
+    for day, session in ref_sessions.items():
+        position = calendar.get_loc(session) + exec_lag
+        if position < len(calendar):
+            buy_session_refs.setdefault(calendar[position], []).append(day)
 
     cash = 0.0 if installment else 1.0
     lots: list[Lot] = []
@@ -102,6 +110,7 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
     nav_unit = 1.0
     nav_points, gross_values, cash_values, holdings_counts = [], [], [], []
     buy_count = 0
+    buy_amount = 0.0
     previous_total = None
     for session_idx, session in enumerate(calendar):
         # First mark and execute sell tranches at today's close.
@@ -157,11 +166,11 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
                 holdings_value += lot.units * unsold_fraction * float(series[session_idx])
         before_flow = cash + holdings_value
 
-        flow = 1.0 if installment and session in session_refs else 0.0
+        flow = 1.0 if installment and session in buy_session_refs else 0.0
         if flow:
             cash += flow
-        if session in session_refs:
-            for day in session_refs[session]:
+        if session in buy_session_refs:
+            for day in buy_session_refs[session]:
                 candidates = by_day.get(day)
                 if candidates is None or candidates.empty or cash <= 0:
                     continue
@@ -186,6 +195,7 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
                     lots.append(Lot(code, lot_units, float(row["매도1"]),
                                     float(row["매도2"]), bought=day, entry=price))
                     buy_count += 1
+                    buy_amount += amount_each
 
         total = cash
         active_codes = set()
@@ -215,14 +225,15 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
     nav = pd.Series(dict(nav_points))
     values = pd.Series(dict(gross_values))
     cash_series = pd.Series(dict(cash_values))
+    cash_share = (cash_series / values.replace(0, pd.NA)).fillna(0.0)
     count_series = pd.Series(dict(holdings_counts))
     elapsed = max(1, (calendar[-1] - pd.Timestamp(start)).days)
     if installment:
         cagr = _cagr(1.0, float(nav.iloc[-1]), elapsed)
-        average_cash = float((cash_series / values.replace(0, pd.NA)).fillna(0).mean() * 100)
+        average_cash = float(cash_share.mean() * 100)
     else:
         cagr = _cagr(1.0, float(values.iloc[-1]), elapsed)
-        average_cash = float((cash_series / values.replace(0, pd.NA)).fillna(0).mean() * 100)
+        average_cash = float(cash_share.mean() * 100)
     return {
         "CAGR%": cagr,
         "MDD%": _drawdown(nav),
@@ -233,6 +244,10 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
         "매수 건수": buy_count,
         "최종 보유 코드": sorted({lot.code for lot in lots if not (lot.sold1 and lot.sold2)}),
         "평균 평가액": float(values.mean()),
+        "매수금액 합": float(buy_amount),
+        "평균 계좌 가치": float(values.mean()),
+        "평균 주식 편입률%": float((1.0 - cash_share).mean() * 100),
+        "cash_share": cash_share,
         "경과일": elapsed,
         "매도 기록": events,
         "nav": nav,
@@ -242,13 +257,15 @@ def _simulate(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series
 def portfolio_reinvest(days: list[str], picks: pd.DataFrame, indexes: dict[str, pd.Series],
                        price_cache: dict, start: str, n: int,
                        installment: bool = False, sell_mode: str = "A",
-                       survivors: dict | None = None, business_survivors: dict | None = None) -> dict:
+                       survivors: dict | None = None, business_survivors: dict | None = None,
+                       exec_lag: int = 0) -> dict:
     """Run v9 50/50 sale-line reinvestment; adds the specified amount monthly if installment."""
     frame = picks.copy()
     frame["종목코드"] = frame["종목코드"].astype(str).str.zfill(6)
     frame = frame.rename(columns={"기준가(원)": "기준가_원"})
     return _simulate(days, frame, indexes, price_cache, start, n, installment,
-                     sell_mode=sell_mode, survivors=survivors, business_survivors=business_survivors)
+                     sell_mode=sell_mode, survivors=survivors, business_survivors=business_survivors,
+                     exec_lag=exec_lag)
 
 
 def index_hold(days: list[str], indexes: dict[str, pd.Series], start: str,
