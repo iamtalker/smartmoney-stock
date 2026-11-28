@@ -307,15 +307,20 @@ def track_performance(history_path: Path) -> tuple[pd.DataFrame, pd.DataFrame] |
     history["목표 도달일"] = [hit for hit, *_ in hits]
     history["도달까지 일수"] = [days for _, days, _, _ in hits]
     history["상태"] = [
-        "" if not has and not is_dear else "이미 비쌈(목표 없음)" if not has else "도달(매도)" if hit else "판단 불가(분할)" if worst is None else "보유 중"
-        for has, is_dear, (hit, _, _, worst) in zip(has_target, dear, hits)
+        "" if not has and not is_dear else "이미 비쌈(목표 없음)" if not has else "도달(매도)" if hit else "판단 불가(가격 없음)" if not closes else "판단 불가(분할)" if worst is None else "보유 중"
+        for has, is_dear, (hit, _, _, worst), (closes, _) in zip(
+            has_target, dear, hits, (series[str(code).zfill(6)] for code in history["종목코드"])
+        )
     ]
     history["결과 수익률(%)"] = [
         (sold / base - 1) * 100 if sold else now
         for (_, _, sold, _), base, now in zip(hits, history["기준가(원)"], history["수익률(%)"])
     ]
     history.loc[~has_target, "결과 수익률(%)"] = None
-    history["도달 전 최저(%)"] = [worst for *_, worst in hits]
+    history["도달 전 최저(%)"] = [
+        None if has and not series[str(code).zfill(6)][0] else worst
+        for code, has, (*_, worst) in zip(history["종목코드"], has_target, hits)
+    ]
 
     for months in HORIZONS:
         fixed = [

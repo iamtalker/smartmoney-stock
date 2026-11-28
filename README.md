@@ -4,6 +4,8 @@
 
 > 투자 권유가 아닙니다. 주문 기능이 없으며, 매매 결정과 그에 따른 손익은 본인 책임입니다.
 
+**다운로드:** [최신 릴리즈](https://github.com/iamtalker/smartmoney-stock/releases/latest)의 Source code (zip)
+
 - [처음 시작하기](프로그램/처음%20시작하기.md) — 설치, 인증키, 첫 실행
 - [사용법](프로그램/사용법.md)
 - [v9 조건검색 상세 조건](프로그램/v9_조건검색_상세조건.md)

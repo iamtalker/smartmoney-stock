@@ -24,10 +24,16 @@ from smartmoney.analysis.opendart import (
 )
 from smartmoney.analysis.price import _subtract_months, analyze_prices
 from smartmoney.analysis.valuation import (
-    CHECK_MARGIN, CHECK_MAX_DEBT, CHECK_ROE, LONG_MIN_YEARS, LONG_YEARS, owner_earnings,
+    CHECK_MARGIN, CHECK_MAX_DEBT, CHECK_ROE, LONG_MIN_YEARS, LONG_YEARS, is_financial as _is_financial_code, owner_earnings,
 )
 
 CHART_DAYS = 250  # about a year of trading days on the charts
+
+
+def _all_prices_rule_ok(buy, first, second, industry, years_on_file) -> bool:
+    return (not _is_financial_code(str(industry or ""))
+            and not (years_on_file is not None and years_on_file < LONG_MIN_YEARS)
+            and all(value is not None and value > 0 for value in (buy, first, second)))
 PASS, FAIL, NA = "✅ 통과", "❌ 탈락", "— 판단 불가"
 
 
@@ -249,7 +255,8 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
         value = pd.to_numeric(pd.Series([row.get(column)]), errors="coerce").iloc[0]
         return None if pd.isna(value) else float(value)
 
-    long_text = str(row.get("장기 체크(10년)") or "")
+    raw_long_text = row.get("장기 체크(10년)")
+    long_text = "" if pd.isna(raw_long_text) else str(raw_long_text)
     passed = set(re.search(r"\(([^)]*)\)", long_text).group(1).split("·")) if "(" in long_text else set()
     years_on_file = number("장기 연수")
     label = str(row.get("가치 판단") or "")
@@ -258,7 +265,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
     margin = min(cash, earn) if cash is not None and earn is not None else None
     close = number("현재종가(원)")
     target = close * (1 + margin / 100) if close and margin is not None else None
-    financial = "금융업" in long_text
+    financial = _is_financial_code(str(row.get("업종코드") or ""))
 
     def mark(ok: bool | None) -> str:
         return NA if ok is None else PASS if ok else FAIL
@@ -267,15 +274,24 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
     optional = sum(name in passed for name in ("ROE", "저부채", "마진"))
     checks = [
         ("고정", "연간 재무 자료", f"최소 {LONG_MIN_YEARS}년", f"{years_on_file:.0f}년" if years_on_file else "-", mark(enough)),
-        ("고정", "10년 영업적자 0년", "모든 해 영업이익 > 0", long_text, mark(None if financial or not enough else "영업흑자" in passed)),
-        ("고정", "오너어닝 플러스", "80% 연도 이상", f"10년 평균 {number('오너어닝(10년 평균, 억원)') or 0:,.0f}억, 최근 {number('오너어닝(최근 1년, 억원)') or 0:,.0f}억", mark(None if financial or not enough else "현금" in passed)),
+        ("고정", "10년 영업적자 0년", "모든 해 영업이익 > 0",
+         "모든 해 영업흑자" if "영업흑자" in passed else "영업적자(또는 영업이익 없는) 해 있음" if not financial and enough else "-",
+         mark(None if financial or not enough else "영업흑자" in passed)),
+        ("고정", "오너어닝 플러스", "80% 연도 이상",
+         (f"10년 평균 {number('오너어닝(10년 평균, 억원)'):,.0f}억" if number('오너어닝(10년 평균, 억원)') is not None else "10년 평균 자료 없음")
+          + (f", 최근 {number('오너어닝(최근 1년, 억원)'):,.0f}억" if number('오너어닝(최근 1년, 억원)') is not None else ", 최근 자료 없음"),
+         mark(None if financial or not enough else "현금" in passed)),
         ("고정", "선택 2개 이상", f"ROE {CHECK_ROE:g}%(80% 연도)·부채 {CHECK_MAX_DEBT:g}% 미만·10년 평균 이익률 {CHECK_MARGIN:g}%",
          f"{'☑' if 'ROE' in passed else '☐'} ① ROE는 {CHECK_ROE:g}% 이상인 해가 전체의 80% 이상이어야 합니다. {{ROE판정}}{'만족합니다' if 'ROE' in passed else '부족합니다'}. / "
-         f"{'☑' if '저부채' in passed else '☐'} ② 부채비율은 {CHECK_MAX_DEBT:g}% 미만이어야 합니다. 지금 {number('부채비율(%)') or 0:.0f}%라서 {'만족합니다' if '저부채' in passed else '부족합니다'}. / "
-         f"{'☑' if '마진' in passed else '☐'} ③ 10년 평균 영업이익률은 {CHECK_MARGIN:g}% 이상이어야 합니다. {number('10년 평균 영업이익률(%)') or 0:.1f}%라서 {'만족합니다' if '마진' in passed else '부족합니다'}.",
+         + (f"{'☑' if '저부채' in passed else '☐'} ② 부채비율은 {CHECK_MAX_DEBT:g}% 미만이어야 합니다. 지금 {number('부채비율(%)'):.0f}%라서 {'만족합니다' if '저부채' in passed else '부족합니다'}. / "
+            if number('부채비율(%)') is not None else f"{'☑' if '저부채' in passed else '☐'} ② 현재 부채비율 자료 없음. / ")
+         + (f"{'☑' if '마진' in passed else '☐'} ③ 10년 평균 영업이익률은 {CHECK_MARGIN:g}% 이상이어야 합니다. {number('10년 평균 영업이익률(%)'):.1f}%라서 {'만족합니다' if '마진' in passed else '부족합니다'}."
+            if number('10년 평균 영업이익률(%)') is not None else f"{'☑' if '마진' in passed else '☐'} ③ 10년 평균 영업이익률 자료 없음."),
          mark(None if financial or not enough else optional >= 2)),
         ("고정", "재무 주의 신호 없음", "판단불가·주의가 아님", f"{label} {row.get('주의 신호') or ''}".strip(), mark(label not in ("판단불가", "주의(일회성 의심)", "주의(데이터 확인)"))),
-        ("고정", "거래대금", f"20일 평균 {g.MIN_TRADING_VALUE / 1e8:g}억 원 이상", f"{(trading or 0) / 1e8:.1f}억 원", mark(None if trading is None else trading >= g.MIN_TRADING_VALUE)),
+        ("고정", "거래대금", f"20일 평균 {g.MIN_TRADING_VALUE / 1e8:g}억 원 이상",
+         "자료 없음" if trading is None else (f"{trading / 1e8:.1f}억 원" if trading >= 1e8 else "1억 원 미만"),
+         mark(None if trading is None else trading >= g.MIN_TRADING_VALUE)),
         ("저평가", "현금 감정사", "> 0%", f"{cash:+.1f}%" if cash is not None else "-", mark(None if cash is None else cash > 0)),
         ("저평가", "이익 감정사", "> 0%", f"{earn:+.1f}%" if earn is not None else "-", mark(None if earn is None else earn > 0)),
     ]
@@ -313,14 +329,6 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
         ("완전 정배열", 1 if aligned else 0, "10≥20≥60≥120일선" + (" 맞음" if aligned else " 아님")),
     ]
     score = sum(points for _, points, _ in catalysts)
-    failed = [f"{item}({value})" for kind, item, _, value, result in checks if result != PASS]
-    if fixed_ok:
-        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%)" + (f" · 감점: {'·'.join(tag_penalty)}" if tag_penalty else "")  # v4: 촉매 폐기(2026-09-27)
-    elif fixed_only_ok:
-        verdict = f"고정 통과, 제외 — {tag_reason}"
-    else:
-        verdict = "고정 탈락 — " + ", ".join(failed[:3])
-
     say(f"{name}: 엑셀 만드는 중...")
     annual_year = year - 1 if REPORT_CODES[report_name] != "11011" else year
     statements = _ten_years(api_key, code, annual_year, str(row.get("재무제표 기준") or ""))
@@ -329,8 +337,16 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
                 if len(roe_series) else "")
     roe_text = roe_text.replace("만 넘어서", "이 넘어서") if len(roe_series) and (roe_series >= CHECK_ROE).mean() >= 0.8 else roe_text
     if not roe_text:
-        roe_text = f"10년 평균이 {number('10년 평균 ROE(%)') or 0:.1f}%라서 "
+        roe_avg_for_text = number("10년 평균 ROE(%)")
+        roe_text = f"10년 평균이 {roe_avg_for_text:.1f}%라서 " if roe_avg_for_text is not None else "10년 평균 ROE 자료가 없어 "
     checks = [(*c[:3], c[3].replace("{ROE판정}", roe_text), *c[4:]) for c in checks]
+    failed = [f"{item}({value})" for kind, item, _, value, result in checks if result != PASS]
+    if fixed_ok:
+        verdict = f"고정 통과 — 목표주가 {target:,.0f}원(지금보다 {margin:+.1f}%)" + (f" · 감점: {'·'.join(tag_penalty)}" if tag_penalty else "")  # v4: 촉매 폐기(2026-09-27)
+    elif fixed_only_ok:
+        verdict = f"고정 통과, 제외 — {tag_reason}"
+    else:
+        verdict = "고정 탈락 — " + ", ".join(failed[:3])
     chart = _chart_table(daily, end)
 
     # 성장 감정사 — reference only (user decision 2026-09-26): what growth today's price assumes, beside
@@ -343,6 +359,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
     need_recent, need_average = implied_growth(price_value, recent_oe), implied_growth(price_value, average_oe)
     history = statements.dropna(subset=["오너어닝(억원)"]) if len(statements) else statements
     past = None
+    span = None
     if len(history) >= 3 and history["오너어닝(억원)"].iloc[0] > 0 and history["오너어닝(억원)"].iloc[-1] > 0:
         span = int(history["사업연도"].iloc[-1] - history["사업연도"].iloc[0])
         past = (history["오너어닝(억원)"].iloc[-1] / history["오너어닝(억원)"].iloc[0]) ** (1 / span) - 1 if span else None
@@ -355,7 +372,7 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
     from smartmoney.v4 import normal_fair_price, second_sell_price
     price_inputs = pd.Series({key: number(key) for key in (
         "오너어닝(10년 평균, 억원)", "오너어닝(최근 1년, 억원)", "현금 감정사 v3(%)", "시가총액(원)", "순현금(억원)",
-        "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap})
+        "현재종가(원)", "목표주가(원)")} | {"현재종가(원)": close, "시가총액(원)": cap, "목표주가(원)": target if target is not None and target > 0 else None})
     normal_price = normal_fair_price(price_inputs)  # v5 1차 매도가
     normal_margin = (normal_price / close - 1) * 100 if normal_price and close else None
     second_price = second_sell_price(price_inputs)  # v5 2차 매도가(오너어닝 수익률 4%)
@@ -376,21 +393,25 @@ def diagnose(query: str, as_of: date | None = None, progress=None,
                              "상장 자회사 시가 × 지분 + 비상장·해외 장부가 + 자체 순현금 — 비상장을 장부가로만 세어 낮게 나오기 쉬움",
                              f"{nav_price:,.0f}원 (지금보다 {(nav_price / close - 1) * 100:+.1f}%) — 상장 {nav['상장 자회사 시가'] / 1e8:,.0f}억, 비상장 {nav['비상장·해외 장부가'] / 1e8:,.0f}억, 현금 {nav['자체 순현금'] / 1e8:,.0f}억", ""))
 
+    growth_years = int(history["사업연도"].iloc[-1] - history["사업연도"].iloc[0]) if len(history) >= 2 else None
+    growth_label = f"과거 {growth_years}년 실제 성장" if past is not None and growth_years is not None else "과거 실제 성장"
+    growth_period = f"재무 자료 중 첫해→마지막 해 ({growth_years}년)" if growth_years is not None else "오너어닝 자료가 3개 연도 이상 있을 때 계산"
     growth_rows = [
-        ("참고", "과거 10년 실제 성장", "10년 재무의 오너어닝, 첫해→마지막 해",
+        ("참고", growth_label, growth_period,
          pct(past) + (f" ({int(history['사업연도'].iloc[0])}→{int(history['사업연도'].iloc[-1])})" if past is not None else ""), ""),
         ("참고", "지금 가격이 요구하는 성장", "지금 가격에 사서 연 10%를 벌려면 앞으로 10년 필요한 연 성장률",
          f"{pct(need_recent)} (작년 이익 기준)", ""),
     ]
+    price_note = " · 규칙 값(세 가격이 모두 규칙으로 나오지 않음 — 공유용 글의 설명 참고)" if not _all_prices_rule_ok(target, normal_price, second_price, row.get("업종코드"), years_on_file) else ""
     summary = pd.DataFrame(
         [("결론", "", "", verdict, ""),
          ("기준", "기준일", "", f"{end:%Y-%m-%d} (그날까지 알 수 있던 자료만)", ""),
          ("기준", "현재가", "", f"{close:,.0f}원" if close else "-", ""),
-         ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", f"{target:,.0f}원" if target else "-", ""),
+         ("기준", "목표주가(두 감정사 중 낮은 쪽) = 추가 매수 중단 선", "", (f"{target:,.0f}원" if target else "-") + price_note, ""),
          ("기준", "v9 1차 매도가(보통 적정가) = 절반 매도", "10년 평균 오너어닝 × 약 14.7(할인율 10%·성장 3%) + 순현금, 지배주주 몫 반영",
-          "-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)", ""),
+          ("-" if normal_margin is None else f"{normal_price:,.0f}원 (지금보다 {normal_margin:+.1f}%)") + price_note, ""),
          ("기준", "v9 2차 매도가(버핏 선) = 나머지 절반 매도", "10년 평균 오너어닝 × 25(오너어닝 수익률 4%, 국채 금리대) + 순현금, 지배주주 몫 반영",
-          "-" if second_margin is None else f"{second_price:,.0f}원 (지금보다 {second_margin:+.1f}%)", ""),
+          ("-" if second_margin is None else f"{second_price:,.0f}원 (지금보다 {second_margin:+.1f}%)") + price_note, ""),
          *nav_rows,
          *checks,
          *growth_rows],
@@ -546,8 +567,6 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     # 가격 세 개를 맨 위에(2026-10-03 사용자 요청): 사는 선 · 1차 매도가 · 2차 매도가
     price_lines = []
     # 금융업(증권·은행·보험 등, KSIC 64~66)은 이 방식의 평가 대상이 아님 — '자료 부족'으로 보이지 않게 이유를 밝힘(2026-10-04 SK증권)
-    from smartmoney.analysis.valuation import is_financial as _is_financial_code  # 프로그램 전체와 같은 기준(지주회사는 금융업이 아님 — 영원무역홀딩스)
-
     is_financial = _is_financial_code(str(industry or ""))
     # 3선은 통과 여부와 상관없이 항상 보여 달라(2026-10-04 사용자): 규칙대로(10년 오너어닝) 값이 없으면 ① 순이익 평균 기준 → ② 장부가(순자산) 기준 참고 값으로 채움.
     # 참고 값은 규칙 밖이고 판정·추천에는 안 씀. 순현금은 금융업만 0으로, 지배주주 몫은 100%로 가정.
@@ -567,7 +586,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
               ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", "second", second_price)]
     rule_ok = {key: not is_financial and not seven_short and fair is not None and fair > 0
                for _, key, fair in prices}
-    all_rule_ok = all(rule_ok.values())
+    all_rule_ok = _all_prices_rule_ok(target, normal_price, second_price, industry, years_on_file)
     ni_all = bool(ni_ref and all((ni_ref.get(key) or 0) > 0 for _, key, _ in prices))
     book_all = bool(book_ref and all((book_ref.get(key) or 0) > 0 for _, key, _ in prices))
     common_ref = ni_ref if ni_all else book_ref if book_all else None
@@ -629,7 +648,8 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     # 조건마다 사람 말로(2026-09-27 사용자: 통과면 통과한 이유, 탈락이면 탈락한 이유)
     plain = {
         "연간 재무 자료": ("재무 자료가 {v} 있어 충분합니다(최소 7년).", "재무 자료가 {v}뿐이라 10년을 판단할 수 없습니다(최소 7년)."),
-        "10년 영업적자 0년": ("10년 동안 영업적자가 한 번도 없었습니다.", "10년 안에 영업적자가 난 해가 있습니다."),
+        "10년 영업적자 0년": (f"{years_on_file:.0f}년 동안 영업적자가 한 번도 없었습니다." if years_on_file and years_on_file < LONG_YEARS else "10년 동안 영업적자가 한 번도 없었습니다.",
+                             f"{years_on_file:.0f}년 자료 중 영업적자가 난 해가 있습니다." if years_on_file and years_on_file < LONG_YEARS else "10년 안에 영업적자가 난 해가 있습니다."),
         "오너어닝 플러스": ("실제로 남긴 현금(오너어닝)이 거의 매년 플러스였습니다 — {v}.", "실제로 남긴 현금(오너어닝)이 마이너스인 해가 많았습니다 — {v}."),
         "선택 2개 이상": ("수익성·재무 건전성 3개 조건 중 2개 이상을 채웠습니다.\n    {v}", "수익성·재무 건전성 3개 조건 중 2개 이상을 채워야 하는데 부족합니다.\n    {v}"),
         "재무 주의 신호 없음": ("재무제표에 주의 신호가 없습니다.", "재무제표에 주의 신호가 있습니다 — {v}."),
@@ -661,6 +681,10 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
             plain["오너어닝 플러스"] = (plain["오너어닝 플러스"][0],
                 f"실제로 남긴 현금(오너어닝)을 {len(years)}년 중 {len(missing)}년({', '.join(map(str, missing))}) 공시 자료가 모자라 "
                 f"계산하지 못했습니다(규칙: 모든 해를 계산할 수 있어야 함). 계산된 {n}년은 {n - len(minus)}년 플러스.")
+    if not years_on_file:
+        plain["연간 재무 자료"] = (plain["연간 재무 자료"][0], "재무 자료가 없어 10년을 판단할 수 없습니다(최소 7년).")
+    if trading is None:
+        plain["거래대금"] = ("하루 거래대금 자료가 없습니다.", "하루 거래대금 자료가 없습니다.")
     good = [plain[item][0].format(v=value.replace(' / ', '\n    ')) for _, item, _, value, result in checks if item in plain and result == PASS]
     # 판단 불가(값을 못 셈)를 '비쌉니다'처럼 탈락 문구로 쓰지 않음(2026-09-28 명신산업 현금 감정사 '-')
     bad = [plain[item][1].format(v=value.replace(' / ', '\n    ')) if result == FAIL else f"{item}: 자료가 모자라 계산하지 못했습니다."
@@ -698,7 +722,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     else:
         lines.append("- PER·PBR 자료가 없습니다.")
     oe_recent = number("오너어닝(최근 1년, 억원)")
-    if oe_avg and oe_recent and oe_avg > 0 and oe_recent >= oe_avg * 2:
+    if oe_avg is not None and oe_recent is not None and oe_avg > 0 and oe_recent >= oe_avg * 2:
         lines.append(f"- 최근 1년 이익(오너어닝 {oe_recent:,.0f}억)이 10년 평균({oe_avg:,.0f}억)의 {oe_recent / oe_avg:.1f}배라, "
                      + ("PER이 낮아 보여도 " if per is not None and per < 15 else "")
                      + "평균 이익으로 보면 비쌉니다. 호황이 계속되면 싸고, 평균으로 돌아가면 비싼 가격입니다.")
@@ -731,11 +755,13 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     if share < 0.9 and cash_pct is not None and cash_pct > -99.9:  # 현금 감정사가 −100%(계산 불가)이면 지배주주 몫을 되풀 수 없어 0%로 나오므로 문구를 내지 않음
         risks.append(f"자회사 지분이 섞인 회사라 이익과 현금 중 약 {share * 100:.0f}%만 주주 몫으로 셌습니다(적정가에 반영됨).")
     if trading is not None and trading < 20e8:
-        risks.append(f"하루 거래대금이 {trading / 1e8:.0f}억 원 수준이라 한 번에 많이 사고팔기 어렵습니다.")
+        trading_text = f"{trading / 1e8:.1f}억 원" if trading >= 1e8 else "1억 원 미만"
+        risks.append(f"하루 거래대금이 {trading_text} 수준이라 한 번에 많이 사고팔기 어렵습니다.")
     if tag_note:
         risks.append(tag_note)
     if ref and not is_financial and any(ref.get(k) for k in ("buy", "first", "second")):
-        risks.append(f"재무 자료가 {years_on_file:.0f}년뿐이라 규칙(10년, 최소 7년)으로는 판단하지 않습니다. [가격]의 숫자는 있는 {ref['years']}년 평균 이익으로 계산한 참고 값이고, 지배주주 몫은 100%로 가정했습니다. 상장한 지 얼마 안 돼 이익 흐름을 충분히 못 본 종목이라 크게 틀릴 수 있습니다.")
+        years_text = f"{years_on_file:.0f}년" if years_on_file else "없어"
+        risks.append(f"재무 자료가 {years_text}뿐이라 규칙(10년, 최소 7년)으로는 판단하지 않습니다. [가격]의 숫자는 있는 {ref['years']}년 평균 이익으로 계산한 참고 값이고, 지배주주 몫은 100%로 가정했습니다. 상장한 지 얼마 안 돼 이익 흐름을 충분히 못 본 종목이라 크게 틀릴 수 있습니다.")
     if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0:
         risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 규칙상 사는 선은 계산되지 않습니다. [가격]의 세 값은 표시된 기준의 참고 값이며, 참고 값 계산에서는 지배주주 몫을 100%로 가정했습니다.")
     if growth_now is not None and growth_now <= -20:  # 규칙은 연간 재무를 쓰므로 올해 꺾인 실적은 늦게 반영됨 — 경고만(규칙 변경 아님)
