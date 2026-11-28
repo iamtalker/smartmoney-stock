@@ -1,3 +1,0 @@
-027 numbered addendum
-
-D2 remedies the missing valuation input discovered after the D0 pilot. D0 remains archived exploratory and is not the official direct comparator. D2 is an optional evaluator input based on the frozen B packet plus dated PER and ROE from the authorized worksheet.
