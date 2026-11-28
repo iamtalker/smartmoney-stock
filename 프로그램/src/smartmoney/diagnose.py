@@ -562,58 +562,65 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
         buy_book = rim if rim and rim > 0 else bps * 0.5
         book_ref = {"buy": min(buy_book, bps), "first": bps, "second": bps * 1.5, "rim": bool(rim and rim > 0)}
     seven_short = years_on_file is not None and years_on_file < LONG_MIN_YEARS
+    prices = [("사는 선(목표주가, 보수적으로 본 적정가)", "buy", target),
+              ("1차 매도가(보통으로 본 적정가, 절반 매도)", "first", normal_price),
+              ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", "second", second_price)]
+    rule_ok = {key: not is_financial and not seven_short and fair is not None and fair > 0
+               for _, key, fair in prices}
+    all_rule_ok = all(rule_ok.values())
+    ni_all = bool(ni_ref and all((ni_ref.get(key) or 0) > 0 for _, key, _ in prices))
+    book_all = bool(book_ref and all((book_ref.get(key) or 0) > 0 for _, key, _ in prices))
+    common_ref = ni_ref if ni_all else book_ref if book_all else None
     used_marks: set[str] = set()
     whys: list[str] = []
-    for label, fair in (("사는 선(목표주가, 보수적으로 본 적정가)", target),
-                        ("1차 매도가(보통으로 본 적정가, 절반 매도)", normal_price),
-                        ("2차 매도가(후하게 본 적정가, 이익 수익률 4%, 나머지 절반 매도)", second_price)):
+    for label, key, fair in prices:
         if not close:
             continue
-        key = "buy" if label.startswith("사는 선") else ("first" if label.startswith("1차") else "second")
-        if not is_financial and not seven_short and fair is not None and fair > 0:
-            price_lines.append(fair_line(label, fair))  # 규칙대로 계산된 값
+        if all_rule_ok:
+            price_lines.append(fair_line(label, fair))
             continue
-        # 규칙대로는 못 구함 → 이유를 숫자로 적고(2026-10-03 사용자 요청), 참고 값으로 채움
-        recent_oe, avg_oe, cash_now = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)"), number("순현금(억원)")
-        if is_financial:
-            why = "금융업은 오너어닝(현금흐름)이 의미 없어 이 규칙의 대상이 아닙니다"
-            method = "순이익"
-        elif seven_short:
-            why = f"재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다"
-            method = "순이익"
-        elif key == "buy":
-            if recent_oe is not None and recent_oe <= 0:
-                why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 가치를 매기지 않습니다"
-                       f"(10년 평균 {avg_oe or 0:,.0f}억 원)")
+        reason = ""
+        if not rule_ok[key]:
+            recent_oe, avg_oe = number("오너어닝(최근 1년, 억원)"), number("오너어닝(10년 평균, 억원)")
+            if is_financial:
+                why = "금융업은 오너어닝(현금흐름)이 의미 없어 이 규칙의 대상이 아닙니다"
+            elif seven_short:
+                why = f"재무 자료가 {years_on_file:.0f}년뿐이라(최소 {LONG_MIN_YEARS}년 필요) 10년 평균 이익으로 가치를 매길 수 없습니다"
+            elif key == "buy":
+                if recent_oe is not None and recent_oe <= 0:
+                    why = (f"사는 선은 최근 1년과 10년 평균 오너어닝 중 낮은 쪽으로 계산하는데, 최근 1년 오너어닝이 {recent_oe:,.0f}억 원(적자)이라 가치를 매기지 않습니다"
+                           f"(10년 평균 {avg_oe or 0:,.0f}억 원)")
+                else:
+                    why = "보수적으로 본 이익(최근 1년과 10년 평균 오너어닝 중 낮은 쪽)이 0 이하이거나 이익 자료가 모자라 가치를 매기지 않습니다"
             else:
-                why = "보수적으로 본 이익(최근 1년과 10년 평균 오너어닝 중 낮은 쪽)이 0 이하이거나 이익 자료가 모자라 가치를 매기지 않습니다"
-            method = "순이익"
-        else:
-            why = "10년 평균 오너어닝이 0 이하이거나 이익 자료가 모자랍니다" if fair is None else "현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다"
-            method = "순이익"
+                why = "10년 평균 오너어닝이 0 이하이거나 이익 자료가 모자랍니다" if fair is None else "현금 감정사가 계산되지 않아(최근 1년 이익 적자 등) 주주 몫을 구하지 못했습니다"
+            reason = why
+            if why not in whys:
+                whys.append(why)
         value, mark = None, ""
-        if ni_ref and (ni_ref.get(key) or 0) > 0:
+        if common_ref:
+            value, mark = common_ref[key], "①" if common_ref is ni_ref else "②"
+        elif ni_ref and (ni_ref.get(key) or 0) > 0:
             value, mark = ni_ref[key], "①"
-        elif book_ref:
-            value, mark = book_ref[key], "②"
         if value and value > 0:
             price_lines.append(fair_line(f"{label} {mark}", value))
             used_marks.add(mark)
-            if why not in whys:
-                whys.append(why)
         else:
-            price_lines.append(f"- {label}: 계산할 수 없습니다 — {why}. 순이익·순자산(장부가)으로도 구할 수 없습니다(순자산이 0 이하 등).")
+            price_lines.append(f"- {label}: 계산할 수 없습니다 — {reason or '순이익·순자산(장부가)으로도 구할 수 없습니다(순자산이 0 이하 등)' }.")
     if used_marks:  # 참고 값 설명은 한 번만(중복 없이)
         legend = []
         if "①" in used_marks:
             legend.append(f"① 순이익 {ni_ref['years']}년 평균 기준")
         if "②" in used_marks:
             legend.append("② 장부가(순자산) 기준(1차 PBR 1배, 2차 PBR 1.5배, 사는 선은 이익 감정사 값 또는 장부가의 절반)")
-        price_lines.append("  ※ " + " · ".join(legend) + " — 규칙(10년 오너어닝)으로 계산되지 않아 쓴 참고 값(판정·추천 제외). 이유: " + " / ".join(whys) + ".")
+        explanation = " — 규칙(10년 오너어닝)으로 계산되지 않아 쓴 참고 값(판정·추천 제외). 이유: " + " / ".join(whys) + "."
+        if any(rule_ok.values()):
+            explanation += " 세 가격은 서로 비교할 수 있게 같은 기준으로 맞췄습니다."
+        price_lines.append("  ※ " + " · ".join(legend) + explanation)
     ref = ni_ref if (seven_short and not is_financial) else None  # 아래 '조심할 점'이 7년 미만 안내에 씀
     if price_lines:
         lines += ["[가격]", f"- 현재가 {won(close)}"] + price_lines
-        if is_financial:
+        if is_financial and "①" in used_marks:
             lines.append("- ※ 금융업은 오너어닝(현금흐름)이 의미 없어 순이익 평균으로 대신 계산한 **참고 값**입니다(순현금 0, 지배주주 몫 100% 가정, 판정·추천에는 안 씀).")
         lines.append("")
     growth_top = number("영업이익 증가율(%)")
@@ -730,7 +737,7 @@ def _share_text(name, end, close, target, normal_price, normal_margin, fixed_ok,
     if ref and not is_financial and any(ref.get(k) for k in ("buy", "first", "second")):
         risks.append(f"재무 자료가 {years_on_file:.0f}년뿐이라 규칙(10년, 최소 7년)으로는 판단하지 않습니다. [가격]의 숫자는 있는 {ref['years']}년 평균 이익으로 계산한 참고 값이고, 지배주주 몫은 100%로 가정했습니다. 상장한 지 얼마 안 돼 이익 흐름을 충분히 못 본 종목이라 크게 틀릴 수 있습니다.")
     if cash_pct is not None and cash_pct <= -99.9 and normal_price and normal_price > 0:
-        risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 사는 선은 계산되지 않습니다. 1차·2차 매도가는 10년 평균 이익으로 계산한 참고 값이며, 지배주주 몫을 구하지 못해 100%로 가정했습니다.")
+        risks.append("최근 1년 오너어닝이 적자라 현금 감정사와 규칙상 사는 선은 계산되지 않습니다. [가격]의 세 값은 표시된 기준의 참고 값이며, 참고 값 계산에서는 지배주주 몫을 100%로 가정했습니다.")
     if growth_now is not None and growth_now <= -20:  # 규칙은 연간 재무를 쓰므로 올해 꺾인 실적은 늦게 반영됨 — 경고만(규칙 변경 아님)
         risks.append(f"올해 누적 영업이익이 작년 같은 기간보다 {abs(growth_now):.0f}% 줄었습니다 — 연간 재무에는 아직 다 보이지 않는 최근 하락일 수 있으니 최근 분기 실적과 업황을 확인하세요.")
     # 숫자로 못 재는 부분은 사람이 확인하도록 문구를 붙임(경쟁 구도·고객·규제·시세는 자동으로 못 가져옴)
