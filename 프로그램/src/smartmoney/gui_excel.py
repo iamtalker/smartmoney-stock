@@ -21,6 +21,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
 from smartmoney.analysis import kis, nh
+from smartmoney import strategy_record
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import (
     GROUP_CUSTOM, GROUP_DX, GROUP_FIXED, GROUP_FIXED_ALL, GROUP_FIXED_V2, GROUP_MAIN, GROUP_PICKS, GROUP_ROE, GROUP_V4, GROUP_V5, GROUP_V7, GROUP_V9,
@@ -1756,6 +1757,7 @@ class App:
         top.pack(fill="x")
         ttk.Label(top, text="스마트머니 분석", font=("맑은 고딕", 16, "bold")).pack(side="left")
         ttk.Button(top, text="설정", command=self.open_settings).pack(side="right")
+        ttk.Button(top, text="전략 기록", command=self.open_strategy_record).pack(side="right")
         ttk.Label(
             body, text="v9 가치 — 10년 안 망한 튼튼한 회사 중 싼 순으로 사고, 1차·2차 매도가에서 반반 판다. 수급·차트·시장 국면은 규칙에 쓰지 않는다.",
             wraplength=700,
@@ -2017,6 +2019,14 @@ class App:
         self.events.put(("data_line", line))
 
     # ---- settings and strategy ------------------------------------------------------------------
+    def open_strategy_record(self) -> None:
+        try:
+            output = strategy_record.build()
+            os.startfile(output)
+        except Exception as exc:
+            log_error("전략 기록 열기", exc)
+            messagebox.showerror("전략 기록", f"전략 기록을 열지 못했습니다.\n{exc}")
+
     def open_settings(self) -> None:
         window = tk.Toplevel(self.root)
         window.title("설정 — API 키")
