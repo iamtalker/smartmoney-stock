@@ -2564,6 +2564,14 @@ class App:
                         review_day = datetime.strptime(match.group(1), "%Y-%m-%d").date()
                     except ValueError:
                         pass
+            # 실전 추적: 기준일을 비워(=오늘) 실행해도 결과 파일 이름의 날짜(review_day)를 쓴다
+            if result_dir is None and getattr(self, "mode", (None, DEFAULT_STRATEGY))[1] == DEFAULT_STRATEGY and review_day:
+                try:
+                    from smartmoney.live_check import auto_snapshot
+
+                    auto_snapshot(review_day.strftime("%Y-%m-%d"))
+                except Exception as exc:  # live tracking must never fail a recommendation
+                    log_error("실전 저PBR 자동 추적", exc)
             if ai_options and result_dir is None:
                 if ai_options[0] == "unsupported":
                     ai_note = "AI 검토는 v9 추천에서만 됩니다. 선택한 전략의 추천은 저장했습니다."

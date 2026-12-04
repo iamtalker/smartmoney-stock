@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+from copy import deepcopy
 import hashlib
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -24,6 +25,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from smartmoney.bear_score import INDEX_NAME, index_series, result_file
 from smartmoney.analysis.tracking import _closes
+from smartmoney import strategy
+from smartmoney.paths import export_dir
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +46,7 @@ def main() -> None:
     parser.add_argument("--snapshot", action="store_true", help="실전 v9 추천을 날짜별 파일로 고정 저장")
     parser.add_argument("--date", help="--snapshot과 함께: 저장할 기준일 한 개 (YYYY-MM-DD)")
     parser.add_argument("--report", action="store_true", help="저장된 스냅샷의 지금까지 성적 출력")
+    parser.add_argument("--backfill-pbr", action="store_true", help="기존 v9 날짜의 저PBR 스냅샷을 재구성=1로 채움")
     args = parser.parse_args()
     if args.date and not args.snapshot:
         parser.error("--date는 --snapshot과 함께 쓰세요.")
@@ -50,8 +54,82 @@ def main() -> None:
         snapshot(args.date)
     if args.report:
         report()
-    if not args.snapshot and not args.report:
+    if args.backfill_pbr:
+        backfill_pbr()
+    if not args.snapshot and not args.report and not args.backfill_pbr:
         show_summary()
+
+
+PBR_LIMIT = 0.606745
+
+
+def auto_snapshot(day: str) -> None:
+    """최근 기준일의 v9 및 PBR<=0.606745 추천을 없을 때만 실전 기록한다."""
+    target = date.fromisoformat(day)
+    age = (date.today() - target).days
+    if not 0 <= age <= 7:
+        return
+    live = _live_records()
+    v9_path = SNAP_DIR / f"{day}_v9.csv"
+    if not v9_path.exists() and (live["기준일"] == pd.Timestamp(day)).any():
+        snapshot(day)
+    pbr_path = SNAP_DIR / f"{day}_저PBR.csv"
+    if not pbr_path.exists():
+        _save_pbr_snapshot(day, reconstructed=0)
+
+
+def _evaluation_file(day: str) -> Path | None:
+    """그날의 추천 엑셀(실제 추천에 쓴 자료)이 있으면 그것, 없으면 검증용 저장 평가.
+    bear_score.result_file은 과거 검증의 입력이라 바꾸지 않는다."""
+    found = list((export_dir() / "추천").glob(f"추천종목_{day}기준*.xlsx"))
+    return max(found, key=lambda f: f.stat().st_mtime) if found else result_file(day)
+
+
+def _save_pbr_snapshot(day: str, reconstructed: int) -> None:
+    path = SNAP_DIR / f"{day}_저PBR.csv"
+    if path.exists():
+        return
+    source = _evaluation_file(day)
+    if source is None:
+        raise FileNotFoundError(f"{day}: 기준일 평가 엑셀을 찾을 수 없습니다")
+    valuation, supply = strategy.read_result(source)
+    context = strategy.make_context(valuation, date.fromisoformat(day), supply=supply)
+    spec = deepcopy(strategy.load("v9 가치").to_dict())
+    spec["정의"]["K"] = f"PBR <= {PBR_LIMIT}"
+    spec["거르기"] += " and K"
+    frame = strategy.run(strategy.Strategy.from_dict(spec), context)
+    if not frame.empty:
+        frame = frame.loc[frame["순위"].le(10)].sort_values("순위").head(10)
+    kospi = index_series()["코스피"]
+    index_close = _index_on_or_before(kospi, pd.Timestamp(day))
+    made_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    out = []
+    for _, row in frame.iterrows():
+        out.append({
+            "기준일": day, "기록시각": made_at, "순위": int(row["순위"]),
+            "종목코드": str(row["종목코드"]).zfill(6), "종목명": row["종목명"],
+            "추천 당시 종가": row["현재가"],
+            "매도1": round(float(row["매도1"])) if pd.notna(row.get("매도1")) else "",
+            "매도2": round(float(row["매도2"])) if pd.notna(row.get("매도2")) else "",
+            "PBR": float(row["PBR"]), "그날 코스피 종가": index_close if index_close is not None else "",
+            "상위3": 1 if int(row["순위"]) <= 3 else 0, "저PBR": 1, "재구성": reconstructed,
+        })
+    SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    with open(path, "x", encoding="utf-8-sig", newline="") as handle:
+        pd.DataFrame(out, columns=SNAP_COLUMNS).to_csv(handle, index=False)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    _append_ledger([day, path.name, digest, len(out), made_at])
+
+
+def backfill_pbr() -> None:
+    """기존 v9 스냅샷 기준일 중 저PBR 파일이 없는 날짜만 재구성한다."""
+    SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    days = sorted(path.name.removesuffix("_v9.csv") for path in SNAP_DIR.glob("*_v9.csv"))
+    for day in days:
+        target = SNAP_DIR / f"{day}_저PBR.csv"
+        if target.exists():
+            continue
+        _save_pbr_snapshot(day, reconstructed=1)
 
 
 def _v9_records() -> pd.DataFrame:
@@ -197,12 +275,94 @@ def report() -> None:
     print(per_day.to_string(index=False))
     print("\n[묶음 평균]")
     print(pd.DataFrame(summaries)[["묶음", "종목수", "수익률%", "같은기간 코스피%", "초과%p"]].to_string(index=False))
-    print("\n저PBR 묶음: 추천기록.csv에 PBR이 없어 계산하지 않았습니다(빈 값).")
+    _print_pbr_comparison(files, kospi, as_of)
     print("표본: 실전 기준일은 스냅샷 수만큼뿐이며 성과 결론용이 아닙니다. 수수료·세금·배당은 반영하지 않았습니다.")
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     out = pd.concat([table, pd.DataFrame(summaries)], ignore_index=True)
     out.to_csv(REPORT_CSV, index=False, encoding="utf-8-sig")
     print(f"저장: {REPORT_CSV}")
+
+
+def _print_pbr_comparison(v9_files: list[Path], kospi: pd.Series, as_of: pd.Timestamp) -> None:
+    """같은 기준일의 v9·저PBR 종목 평균을 먼저 구한 뒤 날짜 평균끼리 비교한다."""
+    index_latest = _index_on_or_before(kospi, as_of)
+    if index_latest is None:
+        print("\n[v9 / 저PBR 날짜별 비교] 코스피 최신 종가가 없습니다.")
+        return
+
+    def measure(path: Path) -> tuple[str, int, dict | None]:
+        snap = pd.read_csv(path, dtype={"종목코드": str}, encoding="utf-8-sig")
+        if snap.empty:
+            day = path.name[:10]
+            return day, 0, None
+        day = pd.Timestamp(snap.iloc[0]["기준일"]).strftime("%Y-%m-%d")
+        count = len(snap)
+        values = []
+        for _, row in snap.iterrows():
+            code = str(row["종목코드"]).zfill(6)
+            try:
+                base = float(row["추천 당시 종가"])
+                index_base = float(row["그날 코스피 종가"])
+                closes, breaks = _closes(code)
+                valid = [(pd.Timestamp(d), float(c)) for d, c in closes
+                         if d and c and pd.Timestamp(d) <= as_of]
+                if (not valid or not base or not index_base
+                        or any(pd.Timestamp(b) > pd.Timestamp(day) for b in breaks)):
+                    continue
+                stock_return = (valid[-1][1] / base - 1) * 100
+                index_return = (index_latest / index_base - 1) * 100
+                values.append((stock_return, index_return, stock_return - index_return))
+            except (OSError, ValueError, TypeError, KeyError, IndexError, ZeroDivisionError):
+                continue
+        if not values:
+            return day, count, None
+        means = pd.DataFrame(values, columns=["수익률", "코스피", "초과"]).mean().to_dict()
+        return day, count, means
+
+    v9_by_day: dict[str, dict] = {}
+    for path in v9_files:
+        day, count, means = measure(path)
+        v9_by_day[day] = {"count": count, "means": means}
+    paired: dict[int, list[dict]] = {0: [], 1: []}
+    zero_days = {0: 0, 1: 0}
+    pbr_files = sorted(SNAP_DIR.glob("*_저PBR.csv"))
+    for path in pbr_files:
+        day, count, means = measure(path)
+        if count == 0:
+            # 머리글만 있는 파일: 장부의 만든 시각이 기준일 7일 넘게 뒤면 재구성
+            reconstructed = 0
+            if LEDGER.exists():
+                ledger = pd.read_csv(LEDGER, encoding="utf-8-sig")
+                made = ledger.loc[ledger["파일명"] == path.name, "만든시각"]
+                if len(made):
+                    reconstructed = int((pd.Timestamp(made.iloc[-1]).normalize() - pd.Timestamp(day)).days > 7)
+            zero_days[reconstructed] += 1
+        else:
+            try:
+                reconstructed = int(pd.read_csv(path, encoding="utf-8-sig").iloc[0]["재구성"])
+            except (OSError, ValueError, KeyError, IndexError):
+                reconstructed = 0
+        v9 = v9_by_day.get(day)
+        if v9 is None or v9["means"] is None or means is None:
+            continue
+        paired[reconstructed].append({
+            "기준일": day, "v9 종목수": v9["count"], "저PBR 종목수": count,
+            "v9 수익률%": v9["means"]["수익률"], "v9 코스피%": v9["means"]["코스피"],
+            "v9 초과%p": v9["means"]["초과"], "저PBR 수익률%": means["수익률"],
+            "저PBR 코스피%": means["코스피"], "저PBR 초과%p": means["초과"],
+        })
+
+    print("\n[v9 / 저PBR 기준일별 평균 비교]")
+    for reconstructed in (0, 1):
+        frame = pd.DataFrame(paired[reconstructed])
+        label = "실전(재구성=0)" if reconstructed == 0 else "재구성(1)"
+        if frame.empty:
+            print(f"{label}: 짝을 이룬 날짜 없음 / 저PBR 0종목 날 {zero_days[reconstructed]}일")
+            continue
+        print(f"{label}: 날짜 {len(frame)}일 / 저PBR 0종목 날 {zero_days[reconstructed]}일")
+        print(frame.round(1).to_string(index=False))
+        means = frame.drop(columns=["기준일"]).mean(numeric_only=True).round(1)
+        print("날짜 평균:", means.to_dict())
 
 
 def show_summary() -> None:
