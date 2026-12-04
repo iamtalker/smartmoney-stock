@@ -20,7 +20,7 @@ from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
-from smartmoney.analysis import kis, nh
+from smartmoney.analysis import kis, nh, kiwoom
 from smartmoney import strategy_record
 from smartmoney.analysis.price import BASE_URL as PRICE_URL, _get_json, _subtract_months, analyze_prices, change_column, period_label
 from smartmoney.analysis.tracking import (
@@ -2043,12 +2043,15 @@ class App:
         dart = tk.StringVar(value=load(lambda: load_api_key(DART_KEY_PATH), ""))
         kis_key, kis_secret = (tk.StringVar(value=v) for v in load(kis.load_keys))
         nh_key, nh_secret = (tk.StringVar(value=v) for v in load(nh.load_keys))
+        kiwoom_key, kiwoom_secret = (tk.StringVar(value=v) for v in load(kiwoom.load_keys))
         rows = [
             ("OpenDART 인증키", dart, "재무제표 (opendart.fss.or.kr)"),
             ("한국투자 App Key", kis_key, "수급·시세 (KIS Developers)"),
             ("한국투자 App Secret", kis_secret, ""),
             ("NH App Key", nh_key, "예비 — 아직 분석에 안 씀"),
             ("NH App Secret", nh_secret, ""),
+            ("키움 App Key", kiwoom_key, "예비 — 아직 분석에 안 씀"),
+            ("키움 Secret Key", kiwoom_secret, ""),
         ]
         for row, (label, var, note) in enumerate(rows):
             ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=3)
@@ -2085,6 +2088,7 @@ class App:
                 save_api_key(dart.get().strip(), DART_KEY_PATH)
             kis.save_keys(kis_key.get(), kis_secret.get())
             nh.save_keys(nh_key.get(), nh_secret.get())
+            kiwoom.save_keys(kiwoom_key.get(), kiwoom_secret.get())
             if bot_token.get().strip() and bot_token.get().strip() != saved_token:
                 try:
                     tb.save_token(bot_token.get())
