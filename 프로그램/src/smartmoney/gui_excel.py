@@ -809,6 +809,7 @@ def write_analysis_report(
     rules: RuleParams = FROZEN_RULES,
     universe: pd.DataFrame | None = None,
     friendly: bool = False,
+    collect: dict | None = None,
 ) -> Path:
     """Write the smart-money scores, joined with value metrics when a valuation ran.
 
@@ -1086,6 +1087,8 @@ def write_analysis_report(
                 annual = fiscal if report == "11011" else fiscal - 1
                 basis = dict(zip(valuation["종목코드"].astype(str).str.zfill(6), valuation["재무제표 기준"].astype(str)))
                 v4_all = v4rule.v4_frame(fixed_frame, load_api_key(DART_KEY_PATH), annual, basis)
+                if collect is not None:
+                    collect["v9"] = v4_all  # 해외 통합 목록이 이 후보 전체를 다시 줄 세운다
                 # 성과 기록의 매도 기준은 v9의 1차 매도가(보통 적정가) — 목표주가는 추가 매수 중단 선일 뿐
                 fixed_v4 = (v4_all.head(v4rule.MAX_PICKS).assign(**{"목표주가(원)": v4_all.head(v4rule.MAX_PICKS)["1차 매도가(원)"]})
                             if len(v4_all) else None)
@@ -2083,7 +2086,24 @@ class App:
         link.grid(row=bot_row + 4, column=0, columnspan=3, sticky="w", pady=(2, 4))
         link.bind("<Button-1>", lambda _e: self.open_bot_help())
 
+        from smartmoney import overseas_v9
+
+        chosen = overseas_v9.load_countries()
+        country_vars = {code: tk.BooleanVar(value=code in chosen) for code in overseas_v9.COUNTRIES}
+        country_row = ttk.Frame(frame)
+        country_row.grid(row=bot_row + 6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Label(country_row, text="v9 추천 국가").pack(side="left", padx=(0, 8))
+        for code, label in overseas_v9.COUNTRIES.items():
+            ready = code in overseas_v9.READY
+            ttk.Checkbutton(country_row, text=label if ready else f"{label}(준비 중)", variable=country_vars[code],
+                            state="normal" if ready else "disabled").pack(side="left", padx=(0, 10))
+
         def save() -> None:
+            countries = [code for code, var in country_vars.items() if var.get()]
+            if not countries:
+                messagebox.showerror("추천 국가", "국가를 하나 이상 골라 주세요.")
+                return
+            overseas_v9.save_countries(countries)
             if dart.get().strip():
                 save_api_key(dart.get().strip(), DART_KEY_PATH)
             kis.save_keys(kis_key.get(), kis_secret.get())
@@ -2105,7 +2125,7 @@ class App:
             window.destroy()
             self.status.set("설정 저장됨")
 
-        ttk.Button(frame, text="저장", command=save).grid(row=bot_row + 6, column=2, sticky="e")
+        ttk.Button(frame, text="저장", command=save).grid(row=bot_row + 7, column=2, sticky="e")
 
     def show_strategy(self) -> None:
         # Editing always means the user's own rules (2026-09-26, user request): switch to 사용자 조건.
@@ -2246,9 +2266,31 @@ class App:
             self.ai_model.set(label)
         return provider, label
 
+    def _recommend_overseas(self) -> None:
+        from smartmoney import overseas_v9
+
+        try:
+            path, message = overseas_v9.write_combined(
+                None, RECOMMEND_DIR, progress=lambda text: self.events.put(("status", text)))
+            self.events.put(("file_done", "추천", message, path))
+        except Exception as exc:
+            log_error("해외 추천", exc)
+            self.events.put(("fail", "해외 추천 오류", str(exc)))
+
     def recommend(self) -> None:
+        from smartmoney import overseas_v9
+
         day = self._day()
-        if day is False or not self._keys_ready():
+        if day is False:
+            return
+        if self.strategy.get() == DEFAULT_STRATEGY and overseas_v9.load_countries() == ["us"]:
+            if day:
+                messagebox.showinfo("추천", "미국 추천은 오늘 기준만 됩니다. 기준일을 비워 주세요.")
+                return
+            self._busy(True)
+            threading.Thread(target=self._recommend_overseas, daemon=True).start()
+            return
+        if not self._keys_ready():
             return
         try:
             rules = self._rules()
@@ -2550,6 +2592,7 @@ class App:
             metadata = {"데이터 누락 점검": " / ".join(warnings) or "이상 없음", **metadata}
             metadata["규칙 버전"] = RULE_TAG
 
+            collected: dict = {}
             output = write_analysis_report(
                 scores, valuation, errors, metadata, months, result_dir or RECOMMEND_DIR,
                 friendly=result_dir is None,
@@ -2558,6 +2601,7 @@ class App:
                 start=start,
                 rules=rules,
                 universe=universe,
+                collect=collected,
             )
             ai_note = ""
             review_day = as_of
@@ -2588,6 +2632,24 @@ class App:
                             output, ai_options, review_day, valuation,
                             progress=lambda message: self.events.put(("status", message)),
                         )
+            if result_dir is None and getattr(self, "mode", None) == ("recommend", DEFAULT_STRATEGY):
+                from smartmoney import overseas_v9
+
+                if "us" in overseas_v9.load_countries():
+                    if as_of is not None:
+                        skipped = (skipped + "\n" if skipped else "") + "미국 통합 목록은 오늘 기준만 됩니다."
+                    else:
+                        try:
+                            if "v9" not in collected:
+                                raise RuntimeError("국내 v9 계산 결과가 없습니다.")
+                            path, message = overseas_v9.write_combined(
+                                collected["v9"], RECOMMEND_DIR,
+                                progress=lambda text: self.events.put(("status", text)))
+                            skipped = (skipped + "\n\n" if skipped else "") + f"{message}\n{path}"
+                            _open(path)
+                        except Exception as exc:  # 해외 실패가 국내 추천을 막지 않는다
+                            log_error("해외 통합 추천", exc)
+                            warnings = [*warnings, f"미국 통합 목록 실패: {exc}"]
             # KRX files carry no dates and get overwritten by the next download; file this run's inputs
             # under their period so it can be redone (a price-data fix needed exactly that).
             period = re.search(r"(\d{8})~(\d{8})", output.name)
