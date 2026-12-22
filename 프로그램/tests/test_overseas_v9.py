@@ -47,6 +47,7 @@ class StatementTest(unittest.TestCase):
     def test_fundamentals_pass_and_stale_or_short_history_rejected(self):
         data = v9.fundamentals(company(), date(2026, 6, 1))
         self.assertEqual((data["roe"], data["net_cash"], data["debt_ratio"]), (20.0, 150.0, 60.0))
+        self.assertEqual(data["assets"], 800.0)
         self.assertTrue(v9.screen_statements(data))
         self.assertIsNone(v9.fundamentals(company(last=2022), date(2026, 6, 1)))
 

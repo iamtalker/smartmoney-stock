@@ -30,7 +30,7 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 SHEET = "통합 v9 추천"
 
 FLOWS = {
@@ -263,6 +263,7 @@ def fundamentals(facts: dict, today: date) -> dict | None:
         "book": equity_now,
         "debt_ratio": liabilities / total_equity * 100 if liabilities is not None and total_equity and total_equity > 0 else None,
         "parent_share": share,
+        "assets": assets,
         "net_cash": net_cash(gaap),
     }
 
