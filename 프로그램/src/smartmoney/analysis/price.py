@@ -98,7 +98,7 @@ class Break(date):
 def _break_ratio(entry: object) -> float | None:
     if not isinstance(entry, dict):
         return None
-    try:  # "simple"("1/3")은 시장 등락이 섞이지 않은 비율, 없으면 관측한 가격 비율
+    try:  # "simple"("1/3")은 자료 제공처가 관측 가격비를 어림한 분수(첫날 등락이 섞일 수 있음), 없으면 가격비
         ratio = float(Fraction(str(entry["simple"])) if entry.get("simple") else entry["price_ratio"])
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None

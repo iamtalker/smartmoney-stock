@@ -7,6 +7,7 @@ import pandas as pd
 
 from smartmoney import bear_score as bs
 from smartmoney import strategy as S
+from smartmoney import strategy_random as R
 from smartmoney.analysis import price
 
 # 2026-01-05에 1주가 3주가 됨(가격 1/3)
@@ -36,6 +37,13 @@ class SplitBreakTest(unittest.TestCase):
         self.assertEqual(S.past_share_factor(1 / 3, 8500, 2800), 1 / 3)
         self.assertEqual(S.past_share_factor(1 / 3, 2840, 2800), 1.0)
         self.assertEqual(S.past_share_factor(1 / 3, 2840, float("nan")), 1 / 3)
+
+    def test_random_control_counts_split_stock_the_same_way(self):
+        prices = R.Prices()
+        closes = [(date(2026, 1, 2), 30000.0), (date(2026, 1, 5), 10000.0), (date(2026, 1, 6), 12000.0)]
+        with mock.patch.object(bs, "_closes", return_value=(closes, price.break_days(HISTORY))):
+            found = R.pick_return(prices, "999999", "2026-01-02", 30000.0, [])
+        self.assertAlmostEqual(found, 1.2 * R.KEEP - 1)
 
     def test_portfolio_counts_split_stock_in_prices_of_the_buy_day(self):
         calendar = pd.to_datetime(["2026-01-02", "2026-01-05", "2026-01-06"])

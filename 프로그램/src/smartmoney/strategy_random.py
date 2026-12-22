@@ -26,7 +26,7 @@ CACHE_DIR = ROOT / "output" / "전략검증" / "무작위"
 KEEP = 1 - bs.HALF_COST / 100
 TRIALS = 2000
 SEED = 20261004
-VERSION = "r2"  # r2: 청산 규칙(보유일·손절·추적손절) 포함
+VERSION = "r3"  # r2: 청산 규칙(보유일·손절·추적손절) 포함, r3: 분할·병합 종목을 비율로 계산
 
 
 def _used_definitions(strategy: S.Strategy) -> dict:
@@ -66,7 +66,7 @@ class Prices:
                 days = np.array([pd.Timestamp(d).toordinal() for d, _ in closes])
                 values = np.array([float(c) for _, c in closes])
                 order = np.argsort(days)
-                self.cache[code] = (days[order], values[order], [pd.Timestamp(b).toordinal() for b in breaks])
+                self.cache[code] = (days[order], values[order], [(pd.Timestamp(b).toordinal(), getattr(b, "ratio", None)) for b in breaks])
         return self.cache[code]
 
 
@@ -77,8 +77,13 @@ def pick_return(prices: Prices, code: str, day: str, base: float, lines: list[tu
         return float("nan")
     dates, values, breaks = item
     start = pd.Timestamp(day).toordinal()
-    if any(b > start for b in breaks):
+    later = [(b, ratio) for b, ratio in breaks if b > start]
+    if any(ratio is None for _, ratio in later):
         return float("nan")
+    if later:  # 분할·병합 뒤 가격을 산 날의 단위로(bear_score.portfolio와 같게)
+        values = values.copy()
+        for b, ratio in later:
+            values[dates >= b] /= ratio
     i = int(np.searchsorted(dates, start, side="left"))
     if i >= len(dates):
         return float("nan")
