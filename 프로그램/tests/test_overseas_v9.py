@@ -63,6 +63,23 @@ class StatementTest(unittest.TestCase):
         found = v9.fundamentals(facts, date(2026, 6, 1))
         self.assertEqual((found["income"], found["roe"], found["parent_share"]), (90.0, 18.0, 0.9))
 
+    def test_income_ignores_item_the_company_stopped_reporting(self):
+        # 에코랩·캐터필러처럼 연간 NetIncomeLoss를 끊은 회사: 옛 연간 값을 최신으로 읽으면 안 된다
+        facts = company()
+        data = facts["facts"]["us-gaap"]
+        yearly = data["NetIncomeLoss"]["units"]["USD"]
+        data["ProfitLoss"] = {"units": {"USD": yearly}}
+        data["NetIncomeLoss"] = {"units": {"USD": [{**i, "val": 40.0} for i in yearly if i["end"] < "2019"]}}
+        self.assertEqual(v9.fundamentals(facts, date(2026, 6, 1))["income"], 100.0)
+        # 롤린스처럼 보통주 귀속 순이익으로만 내면 그 값을 먼저 쓴다
+        data["NetIncomeLossAvailableToCommonStockholdersBasic"] = {"units": {"USD": [{**i, "val": 95.0} for i in yearly]}}
+        found = v9.fundamentals(facts, date(2026, 6, 1))
+        self.assertEqual((found["income"], found["parent_share"]), (95.0, 0.95))
+        # EPS도 끊겼으면 옛 값 대신 모름
+        eps = data["EarningsPerShareBasic"]["units"]["USD/shares"]
+        data["EarningsPerShareBasic"] = {"units": {"USD/shares": [i for i in eps if i["end"] < "2019"]}}
+        self.assertIsNone(v9.fundamentals(facts, date(2026, 6, 1))["eps"])
+
     def test_appraise_converts_to_won_and_applies_floors(self):
         data = v9.fundamentals(self.scaled(1e6), date(2026, 6, 1))
         quote = {"price": 5.0, "shares": 100e6, "rate": 1000.0, "trading_value": 1e9}

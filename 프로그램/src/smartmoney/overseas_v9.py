@@ -30,11 +30,13 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 SHEET = "통합 v9 추천"
 
+PARENT_INCOME = ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic")  # 지배주주 순이익
+MINORITY_INCOME = ("NetIncomeLossAttributableToNoncontrollingInterest",)
 FLOWS = {
-    "net_income": ("NetIncomeLoss", "ProfitLoss"),
+    "net_income": (*PARENT_INCOME, "ProfitLoss"),
     "operating_income": ("OperatingIncomeLoss",),
     "revenue": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet",
                 "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueGoodsNet"),
@@ -116,14 +118,18 @@ def balance_values(gaap: dict, tags: tuple[str, ...]) -> dict[str, float]:
     return out
 
 
-def trailing(gaap: dict, tags: tuple[str, ...], unit: str = "USD") -> float | None:
-    """최근 12개월 = 최근 연간 + 올해 누적 − 작년 같은 기간 누적. 올해 누적이 없으면 최근 연간."""
+def trailing(gaap: dict, tags: tuple[str, ...], unit: str = "USD", since: str = "") -> float | None:
+    """최근 12개월 = 최근 연간 + 올해 누적 − 작년 같은 기간 누적. 올해 누적이 없으면 최근 연간.
+
+    since(회사의 최근 결산일)를 주면 연간 값이 그보다 오래된, 즉 공시를 끊은 항목은 쓰지 않는다."""
     # 더는 안 쓰는 항목의 옛 값을 최신처럼 읽지 않도록, 연간 값이 가장 최근인 항목부터 본다
     for tag in sorted(tags, key=lambda t: max(annual_values(gaap, (t,), unit), default=""), reverse=True):
         annual = annual_values(gaap, (tag,), unit)
         if not annual:
             continue
         year_end = max(annual)
+        if since and (_day(since) - _day(year_end)).days > 20:
+            continue
         partial = [i for i in _entries(gaap, tag, unit)
                    if i.get("form", "").startswith("10-Q") and "start" in i
                    and abs((_day(i["start"]) - _day(year_end)).days - 1) <= 10 and i["end"] > year_end]
@@ -238,10 +244,10 @@ def fundamentals(facts: dict, today: date) -> dict | None:
         values["interest_financing"] = 0.0  # US GAAP은 지급이자가 영업현금흐름에 들어 있다
         years[year] = values
 
-    parent_income = trailing(gaap, ("NetIncomeLoss",))
-    income = trailing(gaap, ("ProfitLoss", "NetIncomeLoss"))
+    parent_income = trailing(gaap, PARENT_INCOME, since=ends[0])
+    income = trailing(gaap, ("ProfitLoss", *PARENT_INCOME), since=ends[0])
     if parent_income is None and income is not None:  # 10-K에 지배주주 순이익 항목이 없는 회사(폭스 등)
-        parent_income = income - (trailing(gaap, ("NetIncomeLossAttributableToNoncontrollingInterest",)) or 0)
+        parent_income = income - (trailing(gaap, MINORITY_INCOME, since=ends[0]) or 0)
     equity_now = _newest(gaap, BALANCES["equity"])
     total_equity = _newest(gaap, BALANCES["total_equity"])
     equity_day = max(balance_values(gaap, BALANCES["total_equity"]), default="")  # 부채와 자본은 같은 날 값끼리
@@ -256,9 +262,9 @@ def fundamentals(facts: dict, today: date) -> dict | None:
         share = min(parent_income / income, 1.0)
     return {
         "years": years,
-        "eps": trailing(gaap, ("EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"), "USD/shares"),
+        "eps": trailing(gaap, ("EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"), "USD/shares", ends[0]),
         "income": parent_income,
-        "operating": trailing(gaap, FLOWS["operating_income"]),
+        "operating": trailing(gaap, FLOWS["operating_income"], since=ends[0]),
         "roe": parent_income / average * 100 if parent_income is not None and average and average > 0 else None,
         "book": equity_now,
         "debt_ratio": liabilities / total_equity * 100 if liabilities is not None and total_equity and total_equity > 0 else None,

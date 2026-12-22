@@ -41,7 +41,7 @@ OUT = Path("output") / "해외검증"
 WEIGHTED = "WeightedAverageNumberOfSharesOutstandingBasic"
 TAGS = {tag for group in (*v9.FLOWS.values(), *v9.BALANCES.values(), v9.CASH, v9.SHORT, v9.PRETAX, v9.INTEREST, v9.DEBT_TAGS)
         for tag in group} | {
-    "NetIncomeLoss", "ProfitLoss", "EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"}
+    *v9.MINORITY_INCOME, "EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"}
 
 
 # ---- 그날 알 수 있었던 재무 -----------------------------------------------------------------------
