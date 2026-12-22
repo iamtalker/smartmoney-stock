@@ -20,6 +20,10 @@ class Research037Test(unittest.TestCase):
     def test_last_day_of_each_month(self):
         self.assertEqual(self.r.last_of_month(["2026-11-26", "2026-12-04", "2026-11-02"]), ["2026-11-26", "2026-12-04"])
 
+    def test_report_is_used_only_after_its_deadline(self):
+        self.assertEqual(self.r.report_on("2026-12-18"), (2026, "11014"))  # 3분기
+        self.assertEqual(self.r.report_on("2026-02-27"), (2025, "11014"))  # 사업보고서는 아직
+
     def test_position_and_missing_history(self):
         ep = pd.DataFrame({"a": [0.10] * 24 + [0.20], "b": [None] * 20 + [0.1] * 5}, index=[f"2026-{i:02d}" for i in range(25)])
         table = self.r.positions(ep, {"a": "가", "b": "나", "c": "다"}, "한국").set_index("코드")
