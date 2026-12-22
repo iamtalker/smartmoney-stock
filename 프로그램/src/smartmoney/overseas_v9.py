@@ -30,7 +30,7 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 2
+CACHE_VERSION = 4
 SHEET = "통합 v9 추천"
 
 FLOWS = {
@@ -52,6 +52,9 @@ BALANCES = {
     "assets": ("Assets",),
     "liabilities": ("Liabilities",),
 }
+PRETAX = ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+          "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments")
+INTEREST = ("InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt", "InterestAndDebtExpense")
 CASH = ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
 SHORT = ("ShortTermInvestments", "MarketableSecuritiesCurrent")
 
@@ -115,7 +118,8 @@ def balance_values(gaap: dict, tags: tuple[str, ...]) -> dict[str, float]:
 
 def trailing(gaap: dict, tags: tuple[str, ...], unit: str = "USD") -> float | None:
     """최근 12개월 = 최근 연간 + 올해 누적 − 작년 같은 기간 누적. 올해 누적이 없으면 최근 연간."""
-    for tag in tags:
+    # 더는 안 쓰는 항목의 옛 값을 최신처럼 읽지 않도록, 연간 값이 가장 최근인 항목부터 본다
+    for tag in sorted(tags, key=lambda t: max(annual_values(gaap, (t,), unit), default=""), reverse=True):
         annual = annual_values(gaap, (tag,), unit)
         if not annual:
             continue
@@ -140,47 +144,107 @@ def _newest(gaap: dict, tags: tuple[str, ...]) -> float | None:
     return values[max(values)] if values else None
 
 
+DEBT_LONG = ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations")
+DEBT_WHOLE = ("LongTermDebt", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities")  # 유동분 포함
+DEBT_CURRENT = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent")
+DEBT_SHORT = ("ShortTermBorrowings", "CommercialPaper")
+DEBT_TAGS = (*DEBT_LONG, *DEBT_WHOLE, *DEBT_CURRENT, *DEBT_SHORT, "DebtCurrent", "DebtAndCapitalLeaseObligations")
+
+
+def total_debt(gaap: dict, day: str) -> float | None:
+    """그날 말의 차입금. 회사마다 쓰는 항목이 달라 가능한 합산 중 가장 큰 값을 쓴다.
+
+    차입금을 공시해 온 회사인데 그날 장기 항목이 없으면 0이 아니라 None(모름).
+    """
+    values = {tag: balance_values(gaap, (tag,)) for tag in DEBT_TAGS}
+
+    def first(tags: tuple[str, ...]) -> float | None:
+        return next((values[t][day] for t in tags if day in values[t]), None)
+
+    short = sum(values[t].get(day, 0) for t in DEBT_SHORT)
+    current = values["DebtCurrent"].get(day)
+    if current is None:
+        current = (first(DEBT_CURRENT) or 0) + short
+    totals = []
+    if first(DEBT_WHOLE) is not None:
+        totals.append(first(DEBT_WHOLE) + short)
+    if first(DEBT_LONG) is not None:
+        totals.append(first(DEBT_LONG) + current)
+    if day in values["DebtAndCapitalLeaseObligations"]:
+        totals.append(values["DebtAndCapitalLeaseObligations"][day])
+    if totals:
+        return max(totals)
+    if any(values[t] for t in (*DEBT_LONG, *DEBT_WHOLE, "DebtAndCapitalLeaseObligations")):
+        return None
+    return current
+
+
 def net_cash(gaap: dict) -> float | None:
-    """최근 결산·분기 말의 현금 + 단기투자 − 차입금. 현금 항목이 없으면 None."""
+    """최근 결산·분기 말의 현금 + 단기투자 − 차입금. 현금이나 차입금을 알 수 없으면 None."""
     cash = balance_values(gaap, CASH)
     if not cash:
         return None
     day = max(cash)
-
-    def at(*tags: str) -> float | None:
-        return balance_values(gaap, tags).get(day)
-
-    debt = at("LongTermDebt")
+    debt = total_debt(gaap, day)
     if debt is None:
-        debt = (at("LongTermDebtNoncurrent") or 0) + (at("LongTermDebtCurrent") or 0)
-    debt += (at("ShortTermBorrowings") or 0) + (at("CommercialPaper") or 0)
-    return cash[day] + (at(*SHORT) or 0) - debt
+        return None
+    return cash[day] + (balance_values(gaap, SHORT).get(day) or 0) - debt
+
+
+def fill_operating_income(gaap: dict) -> dict:
+    """영업이익을 공시하지 않는 회사(제약·주택건설 등)는 세전이익+이자비용으로 채운다. 공시한 기간은 그대로 둔다.
+
+    두 값이 다 있는 1,500개 회사에서 흑자·적자 일치 95%, 금액 차이 중앙값 7%(2026-12-22 확인).
+    """
+    reported = _entries(gaap, "OperatingIncomeLoss")
+    done = {(i.get("start"), i["end"]) for i in reported}
+    interest: dict[tuple, list] = {}
+    for tag in INTEREST:
+        for i in _entries(gaap, tag):
+            interest.setdefault((i.get("start"), i["end"]), []).append((i["filed"], INTEREST.index(tag), i["val"]))
+    added = []
+    for tag in PRETAX:
+        found = [i for i in _entries(gaap, tag) if "start" in i and (i["start"], i["end"]) not in done]
+        for i in found:
+            known = [r for r in interest.get((i["start"], i["end"]), []) if r[0] <= i["filed"]]
+            cost = max(known, key=lambda r: (r[0], -r[1]))[2] if known else 0
+            added.append({**i, "val": i["val"] + cost})
+        done |= {(i["start"], i["end"]) for i in found}
+    if not added:
+        return gaap
+    return {**gaap, "OperatingIncomeLoss": {"units": {"USD": reported + added}}}
 
 
 def fundamentals(facts: dict, today: date) -> dict | None:
     """v9 계산에 필요한 값(달러). 10-K 연간 자료가 7년 미만이거나 오래됐으면 None."""
-    gaap = facts.get("facts", {}).get("us-gaap", {})
+    gaap = fill_operating_income(facts.get("facts", {}).get("us-gaap", {}))
     flows = {key: annual_values(gaap, tags) for key, tags in FLOWS.items()}
     ends = sorted(set(flows["net_income"]) | set(flows["operating_income"]), reverse=True)[:11]
     if len(ends) < LONG_MIN_YEARS or (today - _day(ends[0])).days > STALE_ANNUAL_DAYS:
         return None
     balances = {key: balance_values(gaap, tags) for key, tags in BALANCES.items()}
     years: dict[int, dict] = {}
+    latest = _day(ends[0])
     for end in ends:
+        # 회계연도 번호는 최근 결산에서 거꾸로 센다(52·53주 결산은 한 해에 두 번 끝날 수 있음)
+        year = (latest - timedelta(180)).year - round((latest - _day(end)).days / 365.25)
+        if year in years:
+            continue
         values = {key: flows[key].get(end) for key in FLOWS}
         for key in ("equity", "ppe"):
             values[key] = balances[key].get(end)
         for key in ("purchases", "depreciation", "lease", "interest_received_operating"):
             values[key] = abs(values[key]) if values[key] is not None else None
         values["interest_financing"] = 0.0  # US GAAP은 지급이자가 영업현금흐름에 들어 있다
-        years[_day(end).year] = values
+        years[year] = values
 
     parent_income = trailing(gaap, ("NetIncomeLoss",))
     income = trailing(gaap, ("ProfitLoss", "NetIncomeLoss"))
     equity_now = _newest(gaap, BALANCES["equity"])
     total_equity = _newest(gaap, BALANCES["total_equity"])
-    liabilities = _newest(gaap, BALANCES["liabilities"])
-    assets = _newest(gaap, BALANCES["assets"])
+    equity_day = max(balance_values(gaap, BALANCES["total_equity"]), default="")  # 부채와 자본은 같은 날 값끼리
+    liabilities = balance_values(gaap, BALANCES["liabilities"]).get(equity_day)
+    assets = balance_values(gaap, BALANCES["assets"]).get(equity_day)
     if liabilities is None and assets is not None and total_equity is not None:
         liabilities = assets - total_equity
     previous = balances["equity"].get(ends[0])
@@ -324,10 +388,21 @@ def statement_candidates(progress=lambda text: None) -> list[dict]:
     return found
 
 
+NAME_FILLER = {"THE", "INC", "INCORPORATED", "CORP", "CORPORATION", "COMPANY", "LTD", "PLC", "GROUP", "HOLDINGS",
+               "HOLDING", "INTERNATIONAL", "AND"}
+
+
 def same_company(kis_name: str, sec_name: str) -> bool:
-    """종목코드가 같아도 한국투자와 SEC가 다른 회사를 가리키는 경우가 있어 회사명 앞 글자를 대조한다."""
-    first, second = (re.sub(r"[^0-9A-Z]", "", re.sub(r"^THE ", "", name.upper()))[:4] for name in (kis_name, sec_name))
-    return not (first and second) or first == second
+    """종목코드가 같아도 한국투자와 SEC가 다른 회사를 가리키는 경우가 있어 회사명을 대조한다.
+
+    앞 4글자가 같거나 뜻 있는 낱말이 하나라도 겹치면 같은 회사("SMITH A O" = "A. O. Smith").
+    """
+    names = [re.sub(r"[^0-9A-Z ]", " ", name.upper()).split() for name in (kis_name, sec_name)]
+    if not all(names):
+        return True
+    first, second = ("".join(w for w in words if w != "THE")[:4] for words in names)
+    shared = set(names[0]) & set(names[1]) - NAME_FILLER
+    return first == second or any(len(word) >= 3 for word in shared)
 
 
 def listed_stocks(tickers: list[str], listing: dict[str, dict]) -> list[dict]:

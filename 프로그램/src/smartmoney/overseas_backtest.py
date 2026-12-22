@@ -18,7 +18,7 @@ import pickle
 import re
 import statistics
 import zipfile
-from bisect import bisect_right
+from bisect import bisect_left
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 from pathlib import Path
@@ -39,9 +39,9 @@ LINE_SELL = "지정 선에 닿으면 전부 매도"
 SPLIT = math.log(1.3)  # 배당 반영분의 느린 차이와 주식 분할을 가르는 선
 OUT = Path("output") / "해외검증"
 WEIGHTED = "WeightedAverageNumberOfSharesOutstandingBasic"
-TAGS = {tag for group in (*v9.FLOWS.values(), *v9.BALANCES.values(), v9.CASH, v9.SHORT) for tag in group} | {
-    "NetIncomeLoss", "ProfitLoss", "EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted", "LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtCurrent",
-    "ShortTermBorrowings", "CommercialPaper"}
+TAGS = {tag for group in (*v9.FLOWS.values(), *v9.BALANCES.values(), v9.CASH, v9.SHORT, v9.PRETAX, v9.INTEREST, v9.DEBT_TAGS)
+        for tag in group} | {
+    "NetIncomeLoss", "ProfitLoss", "EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"}
 
 
 # ---- 그날 알 수 있었던 재무 -----------------------------------------------------------------------
@@ -68,7 +68,7 @@ def company_history(facts: dict, days: list[str]) -> dict | None:
     filed = sorted({i["filed"] for value in gaap.values() for items in value["units"].values() for i in items})
     states, months, at = {}, {}, None
     for day in days:
-        index = bisect_right(filed, day)
+        index = bisect_left(filed, day)  # 당일 공시는 장 마감 뒤일 수 있어 다음 기준일부터
         if not index:
             continue
         key = filed[index - 1]
@@ -77,7 +77,7 @@ def company_history(facts: dict, days: list[str]) -> dict | None:
             data = v9.fundamentals({"facts": {"us-gaap": known}}, date.fromisoformat(key))
             if data:
                 ends = set(v9.annual_values(known, v9.FLOWS["net_income"])) | set(
-                    v9.annual_values(known, v9.FLOWS["operating_income"]))
+                    v9.annual_values(v9.fill_operating_income(known), v9.FLOWS["operating_income"]))
                 passed = bool(v9.long_assessment(data["years"], industry_code="", debt_ratio=data["debt_ratio"],
                                                  parent_share=data["parent_share"], market_cap=None)["장기 통과"]
                               and not v9.trend(data["years"])[0])
@@ -103,7 +103,7 @@ def _read(job: tuple) -> tuple[int, dict | None]:
 def histories(days: list[str], log=print) -> dict[int, dict]:
     archive_path = v9._finance_dir() / "companyfacts.zip"
     cache = OUT / "재무이력.pkl"
-    stamp = (archive_path.stat().st_mtime_ns, days, sorted(TAGS), "name")
+    stamp = (archive_path.stat().st_mtime_ns, days, sorted(TAGS), v9.CACHE_VERSION)
     if cache.exists():
         saved = pickle.loads(cache.read_bytes())
         if saved["stamp"] == stamp:
@@ -156,7 +156,7 @@ def eps_at(data: dict, shares: float, factor: float) -> float | None:
 
 
 def _latest(rows: list, day: str) -> tuple | None:
-    known = [r for r in rows[:bisect_right(rows, (day, "9999"))]]
+    known = rows[:bisect_left(rows, (day,))]
     return max(known, key=lambda r: (r[1], r[0])) if known else None
 
 
@@ -227,6 +227,7 @@ def monthly_picks(companies: dict, listing: dict, days: list[str], log=print):
     """(v9 통과 종목표, 같은 시총·거래대금·재무 연수 조건만 둔 비교군, 종목별 수정종가)."""
     folder = overseas.overseas_dir() / "us"
     passed, wide, closes = {d: [] for d in days}, [], {}
+    mismatched = {}
     for number, (cik, (stocks, sic)) in enumerate(listing.items(), 1):
         frames = []
         for stock in stocks:
@@ -251,13 +252,18 @@ def monthly_picks(companies: dict, listing: dict, days: list[str], log=print):
             data = state["data"]
             factor = split_factor(prices["ratio"].asof(pd.Timestamp(key)), prices["ratio"].asof(pd.Timestamp(day)))
             eps = eps_at(data, quote["shares"], factor) if state["passed"] else None
-            if not eps or not v9.same_company(stock["english"], history["name"]):
+            if not eps:
+                continue
+            if not v9.same_company(stock["english"], history["name"]):
+                mismatched[code] = f"SEC {history['name']} / 한국투자 {stock['english']}"
                 continue
             row = v9.appraise({**data, "eps": eps}, quote, sic)
             if row:
                 passed[day].append({"국가": "미국", "종목명": code, "종목코드": code, **row, "수정종가": quote["adj"]})
         if number % 500 == 0:
             log(f"추천 계산 {number:,}/{len(listing):,}")
+    for code, names in mismatched.items():
+        log(f"회사명 불일치로 제외 {code}: {names}")
     ranked = []
     for day, rows in passed.items():
         if not rows:

@@ -25,6 +25,48 @@ class PointInTimeTest(unittest.TestCase):
         self.assertEqual(sorted(history["months"]), ["2023-03-31", "2026-03-31"])
 
 
+    def test_company_with_only_pretax_income_does_not_crash(self):
+        facts = company(last=2025)
+        gaap = facts["facts"]["us-gaap"]
+        del gaap["NetIncomeLoss"]
+        gaap[v9.PRETAX[0]] = gaap.pop("OperatingIncomeLoss")
+        self.assertIsNotNone(bt.company_history(facts, ["2026-03-31"]))
+
+
+    def test_filing_on_the_purchase_day_is_not_used(self):
+        facts = company(last=2025)
+        for body in facts["facts"]["us-gaap"].values():
+            for items in body["units"].values():
+                for item in items:
+                    item["filed"] = f"{int(item['end'][:4]) + 1}-02-15"
+        self.assertIsNone(bt.company_history(facts, ["2023-02-15"]))
+        self.assertIsNotNone(bt.company_history(facts, ["2023-02-16"]))
+
+
+class AccountingTest(unittest.TestCase):
+    def test_debt_under_other_tags_is_counted(self):
+        def body(value):
+            return {"units": {"USD": [fact("2025-12-31", value)]}}
+
+        gaap = {"CashAndCashEquivalentsAtCarryingValue": body(100), "LongTermDebtAndCapitalLeaseObligations": body(500),
+                "DebtCurrent": body(60), "ShortTermBorrowings": body(10)}
+        self.assertEqual(v9.net_cash(gaap), 100 - 560)
+        gaap = {"CashAndCashEquivalentsAtCarryingValue": body(100),
+                "LongTermDebt": {"units": {"USD": [fact("2024-12-31", 500)]}}}
+        self.assertIsNone(v9.net_cash(gaap))  # 차입금이 있던 회사의 최신 값이 없으면 0이 아니라 모름
+
+    def test_two_year_ends_in_one_calendar_year_are_both_kept(self):
+        ends = ["2016-01-03", "2017-01-01", "2017-12-31", "2018-12-30", "2019-12-29", "2021-01-03", "2022-01-02",
+                "2023-01-01", "2023-12-31"]
+        flow = [fact(end, i + 1, start=f"{int(end[:4]) - 1}{end[4:]}") for i, end in enumerate(ends)]
+        for item in flow:
+            item["start"] = str(pd.Timestamp(item["end"]) - pd.Timedelta(days=363))[:10]
+        data = v9.fundamentals({"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": flow}}}}},
+                               pd.Timestamp("2024-03-01").date())
+        self.assertEqual(sorted(data["years"]), list(range(2015, 2024)))
+        self.assertEqual(data["years"][2023]["net_income"], 9)
+
+
 class PriceTest(unittest.TestCase):
     def prices(self):
         # 2:1 분할: 분할 전 실제가 = 수정가 × 2
@@ -60,6 +102,21 @@ class PriceTest(unittest.TestCase):
         self.assertTrue(v9.same_company("SMITH AND WESSON BRANDS INC", "SMITH & WESSON BRANDS, INC."))
         self.assertTrue(v9.same_company("G-III APPAREL GROUP", "G III APPAREL GROUP LTD /DE/"))
         self.assertFalse(v9.same_company("Sempreon Inc", "MGP INGREDIENTS, INC."))
+        self.assertTrue(v9.same_company("SMITH A O", "A. O. SMITH CORPORATION"))
+        self.assertTrue(v9.same_company("BLOCK H & R INC", "H&R BLOCK, INC."))
+
+    def test_missing_operating_income_is_filled_from_pretax_and_interest(self):
+        def item(val, year, filed):
+            return {"val": val, "start": f"{year}-01-01", "end": f"{year}-12-31", "filed": filed, "form": "10-K"}
+
+        def body(*items):
+            return {"units": {"USD": list(items)}}
+
+        gaap = {"OperatingIncomeLoss": body(item(50, 2020, "2021-02-01")),
+                v9.PRETAX[0]: body(item(70, 2020, "2021-02-01"), item(80, 2021, "2022-02-01")),
+                "InterestExpense": body(item(5, 2021, "2022-02-01"), item(9, 2021, "2023-02-01"))}
+        values = v9.annual_values(v9.fill_operating_income(gaap), ("OperatingIncomeLoss",))
+        self.assertEqual(values, {"2020-12-31": 50, "2021-12-31": 85})  # 뒤에 낸 이자 정정은 미리 쓰지 않음
 
     def test_preferred_shares_do_not_hide_common_stock(self):
         listing = {v9._key(s): s for s in ("META", "MET/A", "BRK/B")}
