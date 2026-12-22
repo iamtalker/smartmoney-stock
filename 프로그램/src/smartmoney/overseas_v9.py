@@ -30,10 +30,12 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 SHEET = "통합 v9 추천"
 
 PARENT_INCOME = ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic")  # 지배주주 순이익
+EPS = ("EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted",
+       "IncomeLossFromContinuingOperationsPerBasicShare")  # 마지막은 앞의 둘을 끊은 회사(몬스터 등)용
 MINORITY_INCOME = ("NetIncomeLossAttributableToNoncontrollingInterest",)
 FLOWS = {
     "net_income": (*PARENT_INCOME, "ProfitLoss"),
@@ -262,7 +264,7 @@ def fundamentals(facts: dict, today: date) -> dict | None:
         share = min(parent_income / income, 1.0)
     return {
         "years": years,
-        "eps": trailing(gaap, ("EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"), "USD/shares", ends[0]),
+        "eps": trailing(gaap, EPS, "USD/shares", ends[0]),
         "income": parent_income,
         "operating": trailing(gaap, FLOWS["operating_income"], since=ends[0]),
         "roe": parent_income / average * 100 if parent_income is not None and average and average > 0 else None,

@@ -79,6 +79,9 @@ class StatementTest(unittest.TestCase):
         eps = data["EarningsPerShareBasic"]["units"]["USD/shares"]
         data["EarningsPerShareBasic"] = {"units": {"USD/shares": [i for i in eps if i["end"] < "2019"]}}
         self.assertIsNone(v9.fundamentals(facts, date(2026, 6, 1))["eps"])
+        # 몬스터처럼 계속영업 EPS로 바꿔 냈으면 그 값
+        data["IncomeLossFromContinuingOperationsPerBasicShare"] = {"units": {"USD/shares": [{**i, "val": 0.9} for i in eps]}}
+        self.assertEqual(v9.fundamentals(facts, date(2026, 6, 1))["eps"], 0.9)
 
     def test_appraise_converts_to_won_and_applies_floors(self):
         data = v9.fundamentals(self.scaled(1e6), date(2026, 6, 1))
