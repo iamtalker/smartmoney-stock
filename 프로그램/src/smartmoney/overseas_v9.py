@@ -5,7 +5,7 @@
 - 해외 법인 제외 = 설립지나 본사가 미국 밖인 회사(10-K를 내지 않는 회사는 재무가 없어 애초에 빠짐).
 - 업종은 SIC 코드로 판정한다(금융 제외, 기술·게임/정책 업종 뒤로).
 - 원화 환산은 오늘 환율 하나를 과거 재무에도 똑같이 쓴다(비율은 달러 기준과 같다).
-- 과거 성적 검증을 하지 않은 목록이며 오늘 기준만 만든다.
+- 오늘 기준만 만든다. 과거 성적은 overseas_backtest(시장보다 크게 못 벌었음).
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 SHEET = "통합 v9 추천"
 
 FLOWS = {
@@ -293,7 +293,8 @@ def _finance_dir() -> Path:
 
 
 def _key(symbol: str) -> str:
-    return re.sub(r"[^0-9A-Z]", "", symbol.upper())
+    """종목코드 비교용. SEC의 BRK-B와 한국투자의 BRK/B는 같고, META와 MET/A(우선주)는 다르다."""
+    return re.sub(r"[./]", "-", symbol.upper())
 
 
 def statement_candidates(progress=lambda text: None) -> list[dict]:
@@ -315,11 +316,18 @@ def statement_candidates(progress=lambda text: None) -> list[dict]:
         for number, name in enumerate(names, 1):
             if number % 500 == 0:
                 progress(f"미국 재무 판정 {number:,}/{len(names):,}")
-            data = fundamentals(json.loads(archive.read(name)), date.today())
+            facts = json.loads(archive.read(name))
+            data = fundamentals(facts, date.today())
             if data and screen_statements(data):
-                found.append({"cik": int(name[3:13]), "data": data})
+                found.append({"cik": int(name[3:13]), "name": facts.get("entityName", ""), "data": data})
     cache.write_text(json.dumps({"stamp": stamp, "companies": found}, ensure_ascii=False), encoding="utf-8")
     return found
+
+
+def same_company(kis_name: str, sec_name: str) -> bool:
+    """종목코드가 같아도 한국투자와 SEC가 다른 회사를 가리키는 경우가 있어 회사명 앞 글자를 대조한다."""
+    first, second = (re.sub(r"[^0-9A-Z]", "", re.sub(r"^THE ", "", name.upper()))[:4] for name in (kis_name, sec_name))
+    return not (first and second) or first == second
 
 
 def listed_stocks(tickers: list[str], listing: dict[str, dict]) -> list[dict]:
@@ -381,7 +389,9 @@ def us_candidates(progress=lambda text: None) -> tuple[pd.DataFrame, list[str]]:
                     label = stock["symbol"]
                     current = quote(stock, keys, pace)
                     row = appraise(company["data"], current, info["sic"]) if current else None
-                    if row:
+                    if row and not same_company(stock["english"], company["name"]):
+                        failed.append(f"{label}: 회사명 불일치로 제외 (SEC {company['name']} / 한국투자 {stock['english']})")
+                    elif row:
                         rows.append({"국가": "미국", "종목명": stock["korean"] or stock["english"],
                                      "종목코드": stock["symbol"], "시장": stock["exchange"], "cik": company["cik"],
                                      **row, "거래대금(원)": current["trading_value"]})
@@ -440,8 +450,8 @@ def write_combined(korea: pd.DataFrame | None, folder: Path, progress=lambda tex
         f"만든 날: {datetime.now():%Y-%m-%d %H:%M}",
         f"통과 종목: 한국 {0 if korea is None else len(korea)}개, 미국 {len(usa)}개 — 합쳐서 v9 순서로 최대 {v4.MAX_PICKS}개",
         "'현지' 가격은 한국은 원, 미국은 달러. 원화 값은 만든 날 환율 기준.",
-        "미국 목록은 과거 성적 검증을 하지 않았습니다.",
-        f"조회하지 못한 미국 종목 {len(failed)}개",
+        "미국 v9 과거 성적(2015~2026, 상장 종목만)은 +31%·최대 낙폭 −68%로, 같은 날 S&P500(SPY) +319%에 크게 못 미쳤습니다.",
+        f"조회하지 못했거나 제외한 미국 종목 {len(failed)}개 (아래)",
     ]
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         top[[c for c in COLUMNS if c in top]].to_excel(writer, sheet_name=SHEET, index=False)
