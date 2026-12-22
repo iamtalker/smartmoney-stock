@@ -262,10 +262,14 @@ def portfolio(frame: pd.DataFrame, indexes: dict[str, pd.Series], price_cache: d
             if row.종목코드 not in price_cache:
                 price_cache[row.종목코드] = _closes(row.종목코드)
             closes, breaks = price_cache[row.종목코드]
-            if not closes or any(pd.Timestamp(b) > start for b in breaks) or pd.isna(row.base):
+            later = [b for b in breaks if pd.Timestamp(b) > start]
+            if not closes or any(getattr(b, "ratio", None) is None for b in later) or pd.isna(row.base):
                 skipped.append(f"{day} {row.종목명}")
                 continue
-            rows.append((row, pd.Series({pd.Timestamp(d): c for d, c in closes}).sort_index()))
+            series = pd.Series({pd.Timestamp(d): c for d, c in closes}).sort_index()
+            for b in later:  # 분할·병합 뒤 가격을 산 날의 단위로(기준가·매도선은 그대로)
+                series.loc[series.index >= pd.Timestamp(b)] /= b.ratio
+            rows.append((row, series))
         if not rows:
             continue  # 0종목 달: 그달 돈은 현금으로 남음(시장 쪽도 같은 날 사지 않음 — 같은 금액 비교)
         # 비중: 'weight' 열이 있으면 그 비율로(비교군 '싼 만큼 더 많이'), 없으면 같은 금액

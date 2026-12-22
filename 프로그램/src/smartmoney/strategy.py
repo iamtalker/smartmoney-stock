@@ -122,11 +122,23 @@ def _bool(x):
 class History:
     """한 종목의 종가·거래량(기준일까지)."""
 
-    def __init__(self, dates, close, volume):
+    def __init__(self, dates, close, volume, share_factor: float = 1.0):
         self.dates, self.close, self.volume = dates, np.asarray(close, float), np.asarray(volume, float)
+        self.share_factor = share_factor  # 오늘 주식수에 곱하면 기준일 주식수(뒤에 분할·병합이 있을 때)
 
     def shifted(self, back: int) -> "History":
         return History(self.dates[:len(self.dates) - back], self.close[:len(self.close) - back], self.volume[:len(self.volume) - back])
+
+
+def past_share_factor(factor: float, cap: float, stated_cap: float) -> float:
+    """기준일 뒤 분할·병합이 있을 때 오늘 주식수에 곱할 값.
+
+    무상증자는 가격이 먼저 떨어지고 새 주식은 몇 주 뒤에 상장돼, 오늘 주식수에 아직 반영이 안 됐을 수 있다.
+    cap(오늘 주식수로 낸 시가총액)에 곱했을 때와 안 곱했을 때 중 결과 파일의 PER×순이익(stated_cap)에 가까운 쪽.
+    """
+    if factor == 1 or not (stated_cap > 0 and cap > 0):
+        return factor
+    return factor if abs(math.log(cap * factor / stated_cap)) <= abs(math.log(cap / stated_cap)) else 1.0
 
 
 def _ma(close: np.ndarray, n: int):
@@ -233,14 +245,16 @@ class Context:
         close = out["현재가"]
         # 가격 이력에서: 시총·거래대금
         cap, trading = [], []
-        for code, price in zip(codes, close):
+        stated = [pd.to_numeric(raw[name], errors="coerce") if name in raw else pd.Series(np.nan, index=raw.index)
+                  for name in ("PER(배)", "순이익(TTM, 억원)")]
+        for code, price, stated_cap in zip(codes, close, stated[0] * stated[1]):
             hist = self.history(code)
             shares = self.shares.get(code)
             if hist is None or not shares or pd.isna(price):
                 cap.append(float("nan"))
                 trading.append(float("nan"))
                 continue
-            cap.append(price * shares / 1e8)
+            cap.append(price * shares / 1e8 * past_share_factor(hist.share_factor, price * shares / 1e8, stated_cap))
             tail = hist.close[-20:] * hist.volume[-20:]
             trading.append(tail.mean() / 1e8 if len(tail) else float("nan"))
         out["시총"] = cap
@@ -884,7 +898,7 @@ _RAW_HISTORY: dict[str, tuple | None] = {}
 
 
 def history_loader():
-    """종목코드, 기준일 → History. 기준일 이후 액면분할·병합이 있으면 None(앱의 과거 시총 계산과 같은 이유).
+    """종목코드, 기준일 → History. 기준일 이후 액면분할·병합은 주식수 비율로 알려 줌(비율을 모르면 None).
     내려받은 이력은 프로세스 안에서 한 번만 풀어 두고 기준일마다 잘라 씀(여러 기준일을 이어 돌릴 때 빠르게)."""
     from smartmoney.analysis import price
 
@@ -901,7 +915,7 @@ def history_loader():
                 days = np.array([price._parse_day(r[di]).toordinal() for r in rows])
                 close = np.array([float(r[ci]) for r in rows])
                 volume = np.array([float(r[vi] or 0) if vi is not None else 0.0 for r in rows])
-                _RAW_HISTORY[code] = (days, close, volume, [d.toordinal() for d in price.break_days(data)])
+                _RAW_HISTORY[code] = (days, close, volume, price.break_days(data))
         return _RAW_HISTORY[code]
 
     def load_one(code: str, as_of: date | None):
@@ -909,15 +923,16 @@ def history_loader():
         if item is None:
             return None
         days, close, volume, breaks = item
+        factor = 1.0
         if as_of is not None:
-            limit = as_of.toordinal()
-            if any(b > limit for b in breaks):
+            factor = price.share_factor(breaks, as_of)
+            if factor is None:
                 return None
-            end = int(np.searchsorted(days, limit, side="right"))
+            end = int(np.searchsorted(days, as_of.toordinal(), side="right"))
             days, close, volume = days[:end], close[:end], volume[:end]
         if not len(days):
             return None
-        return History(days, close, volume)
+        return History(days, close, volume, factor)
     return load_one
 
 

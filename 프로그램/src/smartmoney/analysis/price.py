@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
+from fractions import Fraction
 from functools import lru_cache
 import gzip
 import json
+import math
 from pathlib import Path
 import shutil
 import threading
@@ -87,12 +89,37 @@ def _parse_day(value: object) -> date:
     return _parse_text_day(str(value))
 
 
-def break_days(history: dict) -> list[date]:
+class Break(date):
+    """분할·병합일. ratio = 그날 가격이 몇 배가 됐는지(3분할이면 1/3). 모르면 None."""
+
+    ratio: float | None = None
+
+
+def _break_ratio(entry: object) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    try:  # "simple"("1/3")은 시장 등락이 섞이지 않은 비율, 없으면 관측한 가격 비율
+        ratio = float(Fraction(str(entry["simple"])) if entry.get("simple") else entry["price_ratio"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    return ratio if ratio > 0 else None
+
+
+def break_days(history: dict) -> list[Break]:
     """Split/merger days from a history file; each entry is {"date": "YYYYMMDD", ...}."""
-    return [
-        _parse_day(entry.get("date") if isinstance(entry, dict) else entry)
-        for entry in history.get("breaks") or []
-    ]
+    found = []
+    for entry in history.get("breaks") or []:
+        day = _parse_day(entry.get("date") if isinstance(entry, dict) else entry)
+        item = Break(day.year, day.month, day.day)
+        item.ratio = _break_ratio(entry)
+        found.append(item)
+    return found
+
+
+def share_factor(breaks: list[Break], day: date) -> float | None:
+    """day 뒤 분할·병합의 가격 비율을 곱한 값(없으면 1). 오늘 주식수에 곱하면 그날 주식수. 비율을 모르면 None."""
+    ratios = [item.ratio for item in breaks if item > day]
+    return None if None in ratios else math.prod(ratios)
 
 
 TREND_DAYS = 120
