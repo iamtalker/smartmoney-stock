@@ -50,6 +50,18 @@ class StatementTest(unittest.TestCase):
         self.assertTrue(v9.screen_statements(data))
         self.assertIsNone(v9.fundamentals(company(last=2022), date(2026, 6, 1)))
 
+    def test_income_falls_back_to_profit_loss_less_minority_share(self):
+        # 폭스처럼 10-K에는 ProfitLoss만 있고 NetIncomeLoss는 주총 서류에만 있는 회사
+        facts = company()
+        data = facts["facts"]["us-gaap"]
+        yearly = data.pop("NetIncomeLoss")["units"]["USD"]
+        data["ProfitLoss"] = {"units": {"USD": yearly}}
+        data["NetIncomeLoss"] = {"units": {"USD": [{**i, "form": "DEF 14A"} for i in yearly]}}
+        data["NetIncomeLossAttributableToNoncontrollingInterest"] = {
+            "units": {"USD": [{**i, "val": 10.0} for i in yearly]}}
+        found = v9.fundamentals(facts, date(2026, 6, 1))
+        self.assertEqual((found["income"], found["roe"], found["parent_share"]), (90.0, 18.0, 0.9))
+
     def test_appraise_converts_to_won_and_applies_floors(self):
         data = v9.fundamentals(self.scaled(1e6), date(2026, 6, 1))
         quote = {"price": 5.0, "shares": 100e6, "rate": 1000.0, "trading_value": 1e9}

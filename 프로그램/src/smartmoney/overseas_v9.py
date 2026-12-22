@@ -5,7 +5,7 @@
 - 해외 법인 제외 = 설립지나 본사가 미국 밖인 회사(10-K를 내지 않는 회사는 재무가 없어 애초에 빠짐).
 - 업종은 SIC 코드로 판정한다(금융 제외, 기술·게임/정책 업종 뒤로).
 - 원화 환산은 오늘 환율 하나를 과거 재무에도 똑같이 쓴다(비율은 달러 기준과 같다).
-- 오늘 기준만 만든다. 과거 성적은 overseas_backtest(시장보다 크게 못 벌었음).
+- 오늘 기준만 만든다. 과거 성적은 overseas_backtest(시장에 크게 못 미쳤음).
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ READY = ("kr", "us")  # 일본·중국은 재무 자료가 아직 없다
 MIN_TRADING_VALUE = 5e8  # 원, 20일 평균 — 한국과 같은 값
 STALE_ANNUAL_DAYS = 460
 STALE_PRICE_DAYS = 10
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 SHEET = "통합 v9 추천"
 
 FLOWS = {
@@ -240,6 +240,8 @@ def fundamentals(facts: dict, today: date) -> dict | None:
 
     parent_income = trailing(gaap, ("NetIncomeLoss",))
     income = trailing(gaap, ("ProfitLoss", "NetIncomeLoss"))
+    if parent_income is None and income is not None:  # 10-K에 지배주주 순이익 항목이 없는 회사(폭스 등)
+        parent_income = income - (trailing(gaap, ("NetIncomeLossAttributableToNoncontrollingInterest",)) or 0)
     equity_now = _newest(gaap, BALANCES["equity"])
     total_equity = _newest(gaap, BALANCES["total_equity"])
     equity_day = max(balance_values(gaap, BALANCES["total_equity"]), default="")  # 부채와 자본은 같은 날 값끼리
@@ -525,7 +527,7 @@ def write_combined(korea: pd.DataFrame | None, folder: Path, progress=lambda tex
         f"만든 날: {datetime.now():%Y-%m-%d %H:%M}",
         f"통과 종목: 한국 {0 if korea is None else len(korea)}개, 미국 {len(usa)}개 — 합쳐서 v9 순서로 최대 {v4.MAX_PICKS}개",
         "'현지' 가격은 한국은 원, 미국은 달러. 원화 값은 만든 날 환율 기준.",
-        "미국 v9 과거 성적(2015~2026, 상장 종목만)은 +31%·최대 낙폭 −68%로, 같은 날 S&P500(SPY) +319%에 크게 못 미쳤습니다.",
+        "미국 v9 과거 성적(2015~2026, 상장 종목만)은 −13%·최대 낙폭 −69%로, 같은 날 S&P500(SPY) +329%에 크게 못 미쳤습니다.",
         f"조회하지 못했거나 제외한 미국 종목 {len(failed)}개 (아래)",
     ]
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
