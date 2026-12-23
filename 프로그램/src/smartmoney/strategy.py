@@ -209,6 +209,23 @@ class Context:
             self._hist[code] = h
         return self._hist[code]
 
+    def _supply_scores(self, sup: pd.DataFrame) -> pd.Series:
+        """수급가격점수. 옛 결과 파일은 기간 안의 분할을 주가 폭락으로 세어 점수가 부풀어 있으므로, 시작일 종가가
+        분할을 반영한 이력과 다른 종목만 같은 식(투입률 × (100 − 변동률)² ÷ 100)으로 다시 센다. sup은 종목코드 색인."""
+        score = pd.to_numeric(sup.get("수급가격점수"), errors="coerce").astype(float)
+        need = ("투입률(%)", "기준일", "기준일종가(원)", "현재종가(원)")
+        if not set(need) <= set(sup):
+            return score
+        for code, rate, start, old, now in sup[list(need)].itertuples(name=None):
+            hist = self.history(code)
+            if hist is None:
+                continue
+            at = np.flatnonzero(hist.dates == pd.Timestamp(str(start)).toordinal())
+            if len(at) and old > 0 and abs(hist.close[at[0]] / old - 1) > 0.01:
+                change = (now / hist.close[at[0]] - 1) * 100
+                score[code] = rate * max(100 - change, 0) ** 2 / 100
+        return score
+
     # ── 재무표(10년) ──
     def statements(self, code: str) -> pd.DataFrame:
         if code not in self._statements:
@@ -297,7 +314,7 @@ class Context:
             sup = self.supply.copy()
             sup["종목코드"] = sup["종목코드"].astype(str).str.zfill(6)
             sup = sup.drop_duplicates("종목코드").set_index("종목코드")
-            score = pd.to_numeric(sup.get("수급가격점수"), errors="coerce")
+            score = self._supply_scores(sup)
             member = out["종목코드"].isin(sup.index)
             out["수급후보"] = member
             out["스마트머니우위"] = out["종목코드"].map(pd.to_numeric(sup.get("스마트머니우위(원)"), errors="coerce") / 1e8)
@@ -932,6 +949,8 @@ def history_loader():
             days, close, volume = days[:end], close[:end], volume[:end]
         if not len(days):
             return None
+        # 이력은 수정되지 않은 종가라, 분할 전 가격을 기준일 주식으로 맞춰야 이동평균·등락률이 맞다
+        close, volume = price.adjust_splits(days, close, volume, breaks)
         return History(days, close, volume, factor)
     return load_one
 

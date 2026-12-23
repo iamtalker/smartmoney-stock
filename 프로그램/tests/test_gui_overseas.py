@@ -61,6 +61,12 @@ class GuiOverseasTest(unittest.TestCase):
         save = next(w for w in widgets(window) if isinstance(w, ttk.Button) and w.cget("text") == "저장")
         return window, boxes, save
 
+    def test_only_korea_is_checked_by_default(self):
+        self.assertEqual(v9.load_countries(), ["kr"])
+        window, boxes, _ = self.settings()
+        self.assertEqual([name for name in ("한국", "미국") if boxes[name].instate(["selected"])], ["한국"])
+        window.destroy()
+
     def test_country_boxes_are_saved_and_restored(self):
         window, boxes, save = self.settings()
         self.assertTrue(boxes["일본(준비 중)"].instate(["disabled"]))

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "output" / "전략검증" / "캐시"
 
 
-ENGINE_VERSION = "e4"  # 엔진 계산 방식(함수 의미 등)이 바뀌면 올려서 저장된 추천·성적을 버림(e2: 큰값·작은값이 없는 값을 무시, e3: 청산 규칙 추가, e4: 분할·병합 종목을 빼지 않고 비율로 계산)
+ENGINE_VERSION = "e5"  # 엔진 계산 방식(함수 의미 등)이 바뀌면 올려서 저장된 추천·성적을 버림(e2: 큰값·작은값이 없는 값을 무시, e3: 청산 규칙 추가, e4: 분할·병합 종목을 빼지 않고 비율로 계산, e5: 분할 전 가격·거래량을 기준일 주식으로 맞춤)
 
 
 def _signature(strategy: S.Strategy) -> str:

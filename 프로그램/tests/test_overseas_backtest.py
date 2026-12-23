@@ -71,7 +71,7 @@ class PriceTest(unittest.TestCase):
     def prices(self):
         # 2:1 분할: 분할 전 실제가 = 수정가 × 2
         index = pd.to_datetime(["2024-01-31", "2024-02-28", "2024-03-29"])
-        return pd.DataFrame({"adj": [50.0, 50.0, 50.0], "amount": [1e7] * 3, "ratio": [2.0, 2.0, 1.0]}, index=index)
+        return pd.DataFrame({"adj": [50.0, 50.0, 50.0], "amount": [1e7] * 3, "ratio": [2.0, 2.0, 1.0], "share_ratio": [2.0, 2.0, 1.0]}, index=index)
 
     def test_split_after_filing_scales_shares(self):
         shares = ([("2024-02-01", "2024-01-31", 100.0)], [])
@@ -121,6 +121,86 @@ class PriceTest(unittest.TestCase):
     def test_preferred_shares_do_not_hide_common_stock(self):
         listing = {v9._key(s): s for s in ("META", "MET/A", "BRK/B")}
         self.assertEqual(v9.listed_stocks(["META", "BRK-B"], listing), ["META", "BRK/B"])
+
+class PriceFixTest(unittest.TestCase):
+    FRAME = pd.DataFrame({"xymd": ["20170728", "20170731", "20170801", "20170802"], "clos": [1.0, 0.9, 27.0, 28.0]})
+    FIX = {"종목": "NYS_X", "날짜": "20170801", "배수": 30.0, "관측비율": 30.0, "종류": "분할·병합"}
+
+    def fixed(self, frame=None, **change):
+        close, shares = bt.fix_prices("NYS_X", self.FRAME if frame is None else frame, {"NYS_X": [{**self.FIX, **change}]})
+        return list(close.round(6)), list(shares.round(6))
+
+    def test_missing_reverse_split_is_joined(self):
+        self.assertEqual(self.fixed(), ([30.0, 27.0, 27.0, 28.0],) * 2)
+
+    def test_not_applied_when_the_source_was_already_corrected(self):
+        frame = self.FRAME.assign(clos=[30.0, 27.0, 27.0, 28.0])
+        self.assertEqual(self.fixed(frame)[0], [30.0, 27.0, 27.0, 28.0])
+
+    def test_spin_off_keeps_the_share_count(self):
+        close, shares = self.fixed(종류="분사")
+        self.assertEqual((close[0], shares[0]), (30.0, 1.0))
+
+    def test_one_wrong_day_needs_two_lines(self):
+        frame = self.FRAME.assign(clos=[30.0, 0.9, 27.0, 28.0])
+        rows = [{**self.FIX, "날짜": "20170731", "배수": 1 / 30, "관측비율": 0.03}, self.FIX]
+        close, _ = bt.fix_prices("NYS_X", frame, {"NYS_X": rows})
+        self.assertEqual(list(close.round(6)), [30.0, 27.0, 27.0, 28.0])
+
+    def test_other_stocks_are_untouched(self):
+        self.assertEqual(list(bt.fix_prices("NYS_Y", self.FRAME, {"NYS_X": [self.FIX]})[0]), list(self.FRAME["clos"]))
+
+    def test_table_in_the_program_is_readable(self):
+        for rows in bt._fixes().values():
+            for row in rows:
+                self.assertGreater(float(row["배수"]), 0)
+                self.assertGreater(float(row["관측비율"]), 0)
+                self.assertRegex(row["날짜"], r"^\d{8}$")
+                self.assertIn(row["종류"], ("분할·병합", "값 오류", "분사", "재상장"))
+
+
+class SameStockTest(unittest.TestCase):
+    FRAME = pd.DataFrame({"xymd": ["20160411", "20160412", "20160601", "20170404", "20170405"],
+                          "clos": [2.0, 1.0, 1.0, 23.0, 24.0], "tvol": [5, 5, 0, 5, 5]})
+
+    def test_history_before_a_long_stop_is_another_stock(self):  # 멈춘 동안 채워진 거래량 0인 날도 뺀다
+        self.assertEqual(list(bt.same_stock("NYS_X", self.FRAME, {})["xymd"]), ["20170404", "20170405"])
+
+    def test_ordinary_history_is_kept(self):
+        frame = self.FRAME.assign(xymd=["20160411", "20160412", "20160413", "20160414", "20160523"])
+        self.assertEqual(len(bt.same_stock("NYS_X", frame, {})), 5)
+
+    def test_new_stock_without_a_stop(self):
+        fix = {"NYS_X": [{"날짜": "20170405", "종류": "재상장"}]}
+        self.assertEqual(list(bt.same_stock("NYS_X", self.FRAME, fix)["xymd"]), ["20170405"])
+
+
+class ShareChangeTest(unittest.TestCase):
+    PRICES = pd.DataFrame({"share_ratio": [2.4, 2.4, 1.0, 1.0]},
+                          index=pd.to_datetime(["2015-04-20", "2015-06-30", "2015-07-31", "2015-10-20"]))
+
+    def change(self, after):
+        rows = [("2015-04-20", "2015-04-15", 100.0), ("2015-10-20", "2015-10-15", after)]
+        return bt.share_change((rows, []), self.PRICES, "2015-04-20", "2015-07-31")
+
+    def test_spin_off_is_not_a_share_split(self):
+        self.assertEqual(self.change(98.0), 1.0)
+
+    def test_real_split_is_kept(self):
+        self.assertAlmostEqual(self.change(235.0), 2.4)
+
+    def test_price_ratio_is_used_without_a_later_filing(self):
+        self.assertAlmostEqual(bt.share_change(([("2015-04-20", "2015-04-15", 100.0)], []), self.PRICES,
+                                               "2015-04-20", "2015-07-31"), 2.4)
+
+
+class RateTest(unittest.TestCase):
+    def test_rate_of_that_month(self):
+        self.assertAlmostEqual(bt.rate_at("2014-01-31"), 1080.36, places=2)
+        self.assertEqual(bt.rate_at("2030-01-31"), bt.rate_at("2026-11-30"))
+        with self.assertRaises(ValueError):
+            bt.rate_at("2000-01-31")
+
 
 if __name__ == "__main__":
     unittest.main()

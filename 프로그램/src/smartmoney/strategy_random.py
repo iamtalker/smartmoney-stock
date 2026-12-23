@@ -26,7 +26,7 @@ CACHE_DIR = ROOT / "output" / "전략검증" / "무작위"
 KEEP = 1 - bs.HALF_COST / 100
 TRIALS = 2000
 SEED = 20261004
-VERSION = "r3"  # r2: 청산 규칙(보유일·손절·추적손절) 포함, r3: 분할·병합 종목을 비율로 계산
+VERSION = "r4"  # r2: 청산 규칙(보유일·손절·추적손절) 포함, r3: 분할·병합 종목을 비율로 계산, r4: 분할 전 가격을 기준일 주식으로 맞춤
 
 
 def _used_definitions(strategy: S.Strategy) -> dict:

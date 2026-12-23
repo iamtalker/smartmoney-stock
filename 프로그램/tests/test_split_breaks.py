@@ -3,6 +3,7 @@ import unittest
 from datetime import date
 from unittest import mock
 
+import numpy as np
 import pandas as pd
 
 from smartmoney import bear_score as bs
@@ -55,6 +56,43 @@ class SplitBreakTest(unittest.TestCase):
             result = bs.portfolio(frame, {"코스피": pd.Series([100.0] * 3, index=calendar)}, cache)
         self.assertEqual(result["가격 없음·분할로 뺀 추천"], [])
         self.assertAlmostEqual(result["포트폴리오"]["누적 수익%(지금까지)"], 20.0, delta=0.5)  # 3만 → 1.2만×3
+
+
+    def test_prices_before_split_are_put_in_new_shares(self):
+        S._RAW_HISTORY.pop("999999", None)
+        with mock.patch.object(price, "_get_json", return_value=HISTORY):
+            found = S.history_loader()("999999", date(2026, 1, 6))
+        S._RAW_HISTORY.pop("999999", None)
+        np.testing.assert_allclose(found.close, [10000, 10000, 12000])
+        np.testing.assert_allclose(found.volume, [300, 300, 300])  # 거래대금은 그대로
+
+    def test_price_analysis_does_not_see_split_as_a_fall(self):
+        stock = {"code": "999999", "market_cap": 3.6e10, "shares": 3e6, "market": "코스닥"}
+        with mock.patch.object(price, "_get_json", return_value=HISTORY):
+            now = price._analyze_one("가", 1e8, stock, None, start=date(2026, 1, 2))
+        self.assertAlmostEqual(now["기간변동률(%)"], 20.0)
+        self.assertAlmostEqual(now["20일 평균 거래대금(원)"], (3e6 + 3e6 + 3.6e6) / 3)
+
+    def test_past_market_cap_of_split_stock(self):
+        stock = {"code": "999999", "market_cap": 3.6e10, "shares": 3e6, "market": "코스닥"}
+        with mock.patch.object(price, "_get_json", return_value=HISTORY):  # 분할 하루 뒤: 주식수가 불확실해 제외
+            with self.assertRaises(ValueError):
+                price._analyze_one("가", 1e8, stock, None, as_of=date(2026, 1, 2), start=date(2026, 1, 2))
+        old = {**HISTORY, "rows": [*HISTORY["rows"], ["20260601", 12000, 300]]}
+        with mock.patch.object(price, "_get_json", return_value=old):
+            past = price._analyze_one("가", 1e8, stock, None, as_of=date(2026, 1, 2), start=date(2026, 1, 2))
+        self.assertAlmostEqual(past["시가총액(원)"], 30000 * 1e6)  # 그때는 100만 주
+        self.assertEqual(past["현재종가(원)"], 30000)
+
+    def test_old_result_file_supply_score_is_recounted(self):
+        sup = pd.DataFrame({"투입률(%)": [2.0, 2.0], "기준일": [20260102, 20260102], "기준일종가(원)": [30000, 10000],
+                            "현재종가(원)": [12000, 12000], "수급가격점수": [2 * 160**2 / 100, 128.0]}, index=["999999", "888888"])
+        days = [date(2026, 1, 2).toordinal(), date(2026, 1, 6).toordinal()]
+        ctx = S.Context.__new__(S.Context)
+        ctx._hist = {code: S.History(np.array(days), [10000, 12000], [1, 1]) for code in sup.index}
+        found = ctx._supply_scores(sup)
+        self.assertAlmostEqual(found["999999"], 2 * 80**2 / 100)  # -60%가 아니라 +20%
+        self.assertEqual(found["888888"], 128.0)
 
 
 if __name__ == "__main__":

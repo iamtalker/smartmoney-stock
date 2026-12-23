@@ -2,11 +2,13 @@
 
 계산은 오늘 목록(overseas_v9)의 감정·순위와 한국 검증(bear_score.portfolio)을 그대로 쓴다.
 한계(결과를 실제보다 좋게 만들 수 있음):
-- 지금 상장된 종목만 있다(상장폐지 종목의 일봉이 없음).
+- 지금 상장된 종목만 있다(상장폐지 종목의 일봉이 없음). 파산 뒤 새 주식으로 돌아온 회사의 옛 주식도 뺀다.
 - 주식 종류가 나뉘어 공시 EPS가 없는 회사는 빠진다(오늘 목록도 같음).
 - 업종(SIC)·설립지·본사는 지금 값이다.
+- 회사 분할 뒤 다음 공시까지는 분할 전 이익을 분할 뒤 가격과 비교해 실제보다 싸 보일 수 있다.
 - 수정주가에 배당이 반영돼 있어 배당 포함 수익률이다. 비교하는 SPY도 같다.
-- 시총·거래대금 하한은 환율 하나(RATE)로 환산한다.
+- 시총·거래대금 하한은 그달 환율(원달러_월별.csv, 미국 연준 자료)로 환산한다.
+- 확인된 가격 자료 오류는 미국_가격보정.csv로 고친다(확인한 범위 밖의 오류는 남아 있을 수 있음).
 
 usage: PYTHONPATH=src python -m smartmoney.overseas_backtest   (프로그램 폴더에서)
 """
@@ -21,6 +23,7 @@ import zipfile
 from bisect import bisect_left
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -30,11 +33,14 @@ from smartmoney import overseas, v4
 from smartmoney import overseas_v9 as v9
 from smartmoney.analysis import kis
 
-RATE = 1335.0
+RATES = Path(__file__).with_name("원달러_월별.csv")
+FIXES = Path(__file__).with_name("미국_가격보정.csv")
 FIRST_MONTH, LAST_MONTH = "2015-01", "2026-11"
 PERIODS = {"전체 2015~2026": ("2015-01-01", "2026-11-30"), "2015~2019": ("2015-01-01", "2019-12-31"),
            "A 2020-04~2021-11": ("2020-04-01", "2021-11-30"), "B 2021-12~2023-12": ("2021-12-01", "2023-12-31"),
            "C 2024-01~2026-06": ("2024-01-01", "2026-06-30")}
+GAP_DAYS = 45  # 거래가 이보다 오래 끊기면 앞은 다른 주식(코드를 물려받은 회사·파산 뒤 새 주식)으로 본다
+RELISTED = "재상장"
 LINE_SELL = "지정 선에 닿으면 전부 매도"
 SPLIT = math.log(1.3)  # 배당 반영분의 느린 차이와 주식 분할을 가르는 선
 OUT = Path("output") / "해외검증"
@@ -124,16 +130,75 @@ def histories(days: list[str], log=print) -> dict[int, dict]:
 
 # ---- 가격 -----------------------------------------------------------------------------------------
 
+@lru_cache(maxsize=1)
+def _rates() -> pd.Series:
+    return pd.read_csv(RATES, index_col="월", encoding="utf-8-sig")["원달러"]
+
+
+def rate_at(day: str) -> float:
+    """그달의 원/달러. 표보다 뒤면 마지막 값."""
+    known = _rates().loc[:day[:7]]
+    if known.empty:
+        raise ValueError(f"{day}의 환율이 없습니다.")
+    return float(known.iloc[-1])
+
+
+@lru_cache(maxsize=1)
+def _fixes() -> dict[str, list[dict]]:
+    table = pd.read_csv(FIXES, dtype={"날짜": str}, encoding="utf-8-sig", keep_default_na=False)
+    return {name: rows.to_dict("records") for name, rows in table.groupby("종목")}
+
+
+def fix_prices(name: str, frame: pd.DataFrame, fixes: dict | None = None) -> tuple[pd.Series, pd.Series]:
+    """(고친 종가, 주식수 비교에 쓸 종가). frame은 날짜순.
+
+    보정표의 한 줄은 '그 날짜 전의 종가에 배수를 곱한다'. 원자료의 그날 등락이 표의 관측비율과 다르면(자료
+    제공처가 나중에 고친 경우) 적용하지 않는다. 회사 분할('분사')은 주식수가 그대로라 둘째 값을 바꾸지 않는다.
+    """
+    close = frame["clos"].astype(float)
+    shares = close.copy()
+    days, raw = frame["xymd"], close.copy()
+    for fix in (_fixes() if fixes is None else fixes).get(name, []):
+        if fix["종류"] == RELISTED:
+            continue
+        earlier = days < fix["날짜"]
+        before, on = raw[earlier], raw[days == fix["날짜"]]
+        if before.empty or on.empty or abs(math.log(on.iloc[0] / before.iloc[-1] / float(fix["관측비율"]))) > 0.05:
+            continue
+        close[earlier] *= float(fix["배수"])
+        if fix["종류"] != "분사":
+            shares[earlier] *= float(fix["배수"])
+    return close, shares
+
+
+def same_stock(name: str, frame: pd.DataFrame, fixes: dict | None = None) -> pd.DataFrame:
+    """지금 주식의 일봉만. 오래 끊긴 거래 앞과, 쉬지 않고 새 주식으로 바뀐 날('재상장') 앞을 버린다. frame은 날짜순."""
+    traded = frame.loc[frame["tvol"] > 0, "xymd"]
+    gaps = traded[pd.to_datetime(traded, format="%Y%m%d").diff().dt.days > GAP_DAYS]
+    starts = [*gaps, *(fix["날짜"] for fix in (_fixes() if fixes is None else fixes).get(name, [])
+                       if fix["종류"] == RELISTED)]
+    return frame[frame["xymd"] >= max(starts)] if starts else frame
+
+
 def load_prices(path: Path) -> pd.DataFrame | None:
-    """수정종가(adj), 거래대금(달러), 그날의 실제가/수정가 비율(ratio = 평균 체결가 ÷ 수정종가)."""
+    """수정종가(adj), 거래대금(달러), 그날의 실제가/수정가 비율(ratio = 평균 체결가 ÷ 수정종가).
+
+    share_ratio는 주식수를 맞출 때 쓰는 같은 비율(회사 분할 보정은 뺀 것).
+    """
     frame = pd.read_csv(path, dtype={"xymd": str})
-    frame = frame[(frame["clos"] > 0)]
+    name = path.name.removesuffix(".csv.gz")
+    frame = same_stock(name, frame[(frame["clos"] > 0)].sort_values("xymd"))
     if frame.empty:
         return None
     frame.index = pd.to_datetime(frame["xymd"], format="%Y%m%d")
-    ratio = (frame["tamt"] / frame["tvol"].where(frame["tvol"] > 0)) / frame["clos"]
-    ratio = ratio.where(ratio > 0).rolling(5, min_periods=1).median().ffill().bfill()
-    return pd.DataFrame({"adj": frame["clos"], "amount": frame["tamt"], "ratio": ratio}).sort_index()
+    close, shares = fix_prices(name, frame)
+    traded = frame["tamt"] / frame["tvol"].where(frame["tvol"] > 0)
+
+    def smooth(ratio: pd.Series) -> pd.Series:
+        return ratio.where(ratio > 0).rolling(5, min_periods=1).median().ffill().bfill()
+
+    return pd.DataFrame({"adj": close, "amount": frame["tamt"], "ratio": smooth(traded / close),
+                         "share_ratio": smooth(traded / shares)})
 
 
 def split_factor(filed_ratio: float, now_ratio: float) -> float:
@@ -142,6 +207,24 @@ def split_factor(filed_ratio: float, now_ratio: float) -> float:
         return 1.0
     factor = filed_ratio / now_ratio
     return factor if abs(math.log(factor)) > SPLIT else 1.0
+
+
+def share_change(shares: tuple[list, list], prices: pd.DataFrame, filed: str, day: str) -> float:
+    """`filed`에 공시된 주식수를 `day` 주식수로 바꿀 값.
+
+    가격 비율은 회사 분할·특별배당에도 바뀐다(이베이 2015-07은 2.4배). 그래서 `day` 뒤 첫 공시의 주식수가
+    실제로 그만큼 바뀐 쪽에 가까울 때만 주식 분할로 본다(분할이 있었는지 가리는 데만 쓴다). 뒤 공시가 없으면 가격 비율을 따른다.
+    """
+    factor = split_factor(prices["share_ratio"].asof(pd.Timestamp(filed)), prices["share_ratio"].asof(pd.Timestamp(day)))
+    if factor == 1.0:
+        return factor
+    for rows in shares:
+        before = [r for r in rows if r[0] <= filed]
+        after = [r for r in rows if r[0] > day and r[1] > filed]
+        if before and after:
+            growth = min(after)[2] / max(before, key=lambda r: (r[1], r[0]))[2]
+            return factor if abs(math.log(growth / factor)) < abs(math.log(growth)) else 1.0
+    return factor
 
 
 def eps_at(data: dict, shares: float, factor: float) -> float | None:
@@ -162,15 +245,13 @@ def _latest(rows: list, day: str) -> tuple | None:
 
 def shares_at(shares: tuple[list, list], prices: pd.DataFrame, day: str) -> float | None:
     """그날의 발행주식수. 표지 값이 없거나 가중평균과 3배 넘게 다르면 가중평균, 둘 다 없으면 None."""
-    now = prices["ratio"].asof(pd.Timestamp(day))
     values = []
     for rows in shares:
         found = _latest(rows, day)
         if not found or (date.fromisoformat(day) - date.fromisoformat(found[1])).days > v9.STALE_ANNUAL_DAYS:
             values.append(None)
             continue
-        then = prices["ratio"].asof(pd.Timestamp(found[0]))
-        values.append(found[2] * split_factor(then, now))
+        values.append(found[2] * share_change(shares, prices, found[0], day))
     cover, weighted = values
     if cover and weighted and not 1 / 3 < cover / weighted < 3:
         return None  # 단위 오류나 주식 종류가 나뉜 회사 — 어느 쪽이 맞는지 알 수 없다
@@ -185,8 +266,8 @@ def quote_at(prices: pd.DataFrame, shares: tuple[list, list], day: str) -> dict 
     if not count:
         return None
     last = at.iloc[-1]
-    return {"price": float(last["adj"] * last["ratio"]), "adj": float(last["adj"]), "shares": count, "rate": RATE,
-            "trading_value": statistics.fmean(at["amount"]) * RATE}
+    return {"price": float(last["adj"] * last["ratio"]), "adj": float(last["adj"]), "shares": count, "rate": rate_at(day),
+            "trading_value": statistics.fmean(at["amount"]) * rate_at(day)}
 
 
 # ---- 추천과 성적 ----------------------------------------------------------------------------------
@@ -244,13 +325,13 @@ def monthly_picks(companies: dict, listing: dict, days: list[str], log=print):
         for day, key in history["months"].items():
             state = history["states"][key]
             quote = quote_at(prices, history["shares"], day)
-            if not quote or financial or quote["price"] * quote["shares"] * RATE < 1e11 \
+            if not quote or financial or quote["price"] * quote["shares"] * quote["rate"] < 1e11 \
                     or quote["trading_value"] < v9.MIN_TRADING_VALUE:
                 continue
             wide.append({"기준일": day, "종목코드": code, "종목명": code, "시장": "KOSPI",
                          "기준가(원)": quote["adj"], "목표주가(원)": float("nan")})
             data = state["data"]
-            factor = split_factor(prices["ratio"].asof(pd.Timestamp(key)), prices["ratio"].asof(pd.Timestamp(day)))
+            factor = share_change(history["shares"], prices, key, day)
             eps = eps_at(data, quote["shares"], factor) if state["passed"] else None
             if not eps:
                 continue

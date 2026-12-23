@@ -15,6 +15,7 @@ import threading
 import time
 from urllib.request import Request, urlopen
 
+import numpy as np
 import pandas as pd
 
 
@@ -122,6 +123,18 @@ def share_factor(breaks: list[Break], day: date) -> float | None:
     return None if None in ratios else math.prod(ratios)
 
 
+def adjust_splits(days, close, volume, breaks: list[Break]) -> tuple[np.ndarray, np.ndarray]:
+    """마지막 날의 주식 기준으로 맞춘 (종가, 거래량). days는 날짜 서수(오름차순). 비율을 모르는 분할은 그대로 둔다."""
+    days, close, volume = np.asarray(days), np.array(close, float), np.array(volume, float)
+    for item in breaks:
+        if item.ratio and len(days) and item.toordinal() <= days[-1]:
+            before = days < item.toordinal()
+            close[before] *= item.ratio
+            volume[before] /= item.ratio
+    return close, volume
+
+
+RECENT_BREAK_DAYS = 60  # 무상증자는 새 주식이 몇 주 뒤 상장돼 오늘 주식수에 아직 없을 수 있다
 TREND_DAYS = 120
 YEAR_DAYS = 250  # trading days in a year, for the chart catalysts
 MARKET_NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스"}
@@ -154,49 +167,54 @@ def _analyze_one(
     close_index = columns.index("close")
     rows = sorted(rows, key=lambda row: _parse_day(row[date_index]))
 
+    breaks = break_days(history)
     if as_of is not None:
         # Past-date run: only prices known on 기준일. Share counts before that day are not
-        # published, so market cap = that day's close × today's listed shares; a split or merger
-        # after 기준일 (a "break") would make that wrong, so such stocks are left out.
-        if any(day > as_of for day in break_days(history)):
-            raise ValueError("기준일 이후 액면분할·병합 등이 있어 과거 시가총액을 계산할 수 없습니다.")
+        # published, so market cap = that day's close × today's listed shares × the price ratio of
+        # every split or merger ("break") since. Left out when the ratio is unknown or too recent.
+        later = [day for day in breaks if day > as_of]
+        factor = share_factor(breaks, as_of)
+        newest = _parse_day(rows[-1][date_index])
+        if factor is None or any((newest - day).days < RECENT_BREAK_DAYS for day in later):
+            raise ValueError("기준일 이후 액면분할·병합의 비율을 모르거나 아직 최근이라 과거 시가총액을 계산할 수 없습니다.")
         rows = [row for row in rows if _parse_day(row[date_index]) <= as_of]
         if not rows:
             raise ValueError("기준일 이전 종가가 없습니다.")
         shares = float(stock.get("shares") or 0)
         if shares <= 0:
             raise ValueError("상장주식수 자료가 없어 과거 시가총액을 계산할 수 없습니다.")
-        market_cap = float(rows[-1][close_index]) * shares
+        market_cap = float(rows[-1][close_index]) * shares * factor
+
+    # The file holds unadjusted closes: a 3-for-1 split inside the window is not a 67% fall.
+    volume_index = columns.index("volume") if "volume" in columns else None
+    prices, volumes = adjust_splits(
+        [_parse_day(row[date_index]).toordinal() for row in rows], [float(row[close_index]) for row in rows],
+        [float(row[volume_index] or 0) if volume_index is not None else 0.0 for row in rows], breaks)
+    prices, volumes = prices.tolist(), volumes.tolist()
 
     latest_row = rows[-1]
     latest_day = _parse_day(latest_row[date_index])
     # Half-year trend for the D-X reference list; too short a history counts as not falling.
-    recent = [float(row[close_index]) for row in rows[-TREND_DAYS:]]
+    recent = prices[-TREND_DAYS:]
     above_trend = len(recent) < TREND_DAYS or recent[-1] >= sum(recent) / TREND_DAYS
     # Chart catalysts for the 고정+촉매 list (2026-09-26): short averages lined up (20 above 60),
     # the one-year move and how far the close sits below its 52-week high. None when too short.
-    closes = [float(row[close_index]) for row in rows[-YEAR_DAYS:]]
+    closes = prices[-YEAR_DAYS:]
     aligned = sum(closes[-20:]) / 20 >= sum(closes[-60:]) / 60 if len(closes) >= 60 else None
     averages = [sum(closes[-n:]) / n for n in (10, 20, 60, 120)] if len(closes) >= 120 else None
     fully_aligned = all(a >= b for a, b in zip(averages, averages[1:])) if averages else None
     # Tradability (rule v3, 2026-09-26): average daily trading value over the last 20 days.
-    volume_index = columns.index("volume") if "volume" in columns else None
-    traded = [
-        float(row[close_index]) * float(row[volume_index] or 0) for row in rows[-20:]
-    ] if volume_index is not None else []
+    traded = [p * v for p, v in zip(prices[-20:], volumes[-20:])] if volume_index is not None else []
     year_change = (closes[-1] / closes[0] - 1) * 100 if len(closes) >= YEAR_DAYS and closes[0] > 0 else None
     from_high = (closes[-1] / max(closes) - 1) * 100 if len(closes) >= YEAR_DAYS else None
     # A typed 시작일 (the GUI's 커스텀) replaces the month rule; either way it is the KRX query start.
     target_day = start or _subtract_months(latest_day, months)
-    old_row = next(
-        (row for row in rows if _parse_day(row[date_index]) >= target_day),
-        None,
-    )
-    if old_row is None:
+    old = next((i for i, row in enumerate(rows) if _parse_day(row[date_index]) >= target_day), None)
+    if old is None:
         raise ValueError(f"{period_label(months, start)} 기준 가격이 없습니다.")
 
     latest_price = float(latest_row[close_index])
-    old_price = float(old_row[close_index])
+    old_row, old_price = rows[old], prices[old]
     if old_price <= 0:
         raise ValueError("기준일 종가가 0 이하입니다.")
     change = (latest_price - old_price) / old_price * 100
@@ -299,7 +317,7 @@ def analyze_prices(
             "시가총액 기준일": f"{as_of:%Y-%m-%d} (과거 시점 분석)",
             "가격 데이터 기준일": f"{as_of:%Y-%m-%d} 이전 종가만 사용",
             "과거 시가총액": (
-                "기준일 종가 × 현재 상장주식수 (과거 주식수 자료 없음). 기준일 이후 액면분할·병합이 있는 종목은 제외. "
+                "기준일 종가 × 현재 상장주식수 (과거 주식수 자료 없음). 기준일 이후 액면분할·병합은 가격 비율로 맞춤(비율을 모르거나 60일 안이면 제외). "
                 "그사이 유상증자·감자가 있었다면 오차가 있음. 이후 상장폐지된 종목은 현재 시세에 없어 빠짐(생존 편향)"
             ),
         })
