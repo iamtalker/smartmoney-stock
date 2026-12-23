@@ -149,6 +149,15 @@ def _row(year: int, sales, operating, income, equity, cfo, cash, share: float) -
             "ROE": income / equity * 100 if income is not None and equity and equity > 0 else None}
 
 
+def yearly_rows(years: dict[int, dict], share: float) -> list[dict]:
+    """연도별 재무(원·달러) → 화면의 최근 10년 줄."""
+    years = dict(sorted(years.items())[-10:])
+    ratios = [y["ppe"] / y["revenue"] for y in years.values() if y.get("ppe") and y.get("revenue")]
+    ratio = sum(ratios) / len(ratios) if ratios else None
+    return [_row(year, y.get("revenue"), y.get("operating_income"), y.get("net_income"), y.get("equity"), y.get("cfo"),
+                 owner_earnings(years, year, ratio), share) for year, y in years.items()]
+
+
 @lru_cache(maxsize=1)
 def _us_index() -> tuple[dict, dict]:
     from smartmoney import overseas, overseas_v9 as v9
@@ -221,11 +230,7 @@ def _us_company(code: str) -> dict:
     warning = ""
     if data["eps"] and data["income"] and not 0.8 < quote["shares"] * data["eps"] / data["income"] < 1.25:
         warning = "주식수가 순이익÷주당순이익과 20% 넘게 다릅니다. 분할 직후이거나 주식 종류가 여럿일 수 있으니 시가총액을 직접 확인하세요."
-    years = data["years"]
-    ratios = [y["ppe"] / y["revenue"] for y in years.values() if y.get("ppe") is not None and y.get("revenue")]
-    ratio = sum(ratios) / len(ratios) if ratios else None
-    rows = [_row(year, y.get("revenue"), y.get("operating_income"), y.get("net_income"), y.get("equity"), y.get("cfo"),
-                 owner_earnings(years, year, ratio), data["parent_share"]) for year, y in sorted(years.items())[-10:]]
+    rows = yearly_rows(data["years"], data["parent_share"])
     return {"주가": quote["adj"], "주식수": quote["shares"], "가격날짜": day, "통화": "달러", "연도별": rows,
             "순현금": data["net_cash"], "부채비율": data["debt_ratio"], "주의": warning}
 
