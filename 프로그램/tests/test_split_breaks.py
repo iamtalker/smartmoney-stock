@@ -46,6 +46,17 @@ class SplitBreakTest(unittest.TestCase):
             found = R.pick_return(prices, "999999", "2026-01-02", 30000.0, [])
         self.assertAlmostEqual(found, 1.2 * R.KEEP - 1)
 
+    def test_portfolio_compares_each_stock_with_its_own_market(self):
+        calendar = pd.to_datetime(["2026-01-02", "2026-01-05"])
+        indexes = {"코스피": pd.Series([100.0, 200.0], index=calendar), "코스닥": pd.Series([100.0, 90.0], index=calendar)}
+        cache = {"000001": ([("2026-01-02", 100.0), ("2026-01-05", 100.0)], [])}
+        for market, expected in (("코스피", 100.0), ("KOSPI", 100.0), ("코스닥", -10.0), ("KOSDAQ", -10.0)):
+            frame = pd.DataFrame([{"기준일": "2026-01-02", "종목코드": "000001", "종목명": "가", "시장": market,
+                                   "기준가(원)": 100.0, "목표주가(원)": np.nan}])
+            with self.subTest(market), mock.patch.object(bs, "FIRST", "2026-01-01"), mock.patch.object(bs, "LAST", "2026-12-31"):
+                result = bs.portfolio(frame, indexes, cache)
+                self.assertEqual(result["시장"]["누적 수익%(지금까지)"], expected)
+
     def test_portfolio_counts_split_stock_in_prices_of_the_buy_day(self):
         calendar = pd.to_datetime(["2026-01-02", "2026-01-05", "2026-01-06"])
         closes = [(date(2026, 1, 2), 30000.0), (date(2026, 1, 5), 10000.0), (date(2026, 1, 6), 12000.0)]

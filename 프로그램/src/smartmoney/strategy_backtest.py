@@ -172,7 +172,7 @@ def score(strategy: S.Strategy, picks: pd.DataFrame, days: list[str], indexes: d
 
 SCORE_FILE = CACHE_DIR.parent / "성과.json"
 LINE_SELL = "지정 선에 닿으면 전부 매도"  # 매도선마다 그 선에 처음 닿는 날 비중만큼 판다(사는 선과 무관)
-SCORE_VERSION = ":v3"  # 성적표 열이 바뀌면 올려서 옛 저장본을 버림(v2: 추천 건수·매수 기준일, 시장을 전략별로)
+SCORE_VERSION = ":v4"  # 성적표 열이나 시장 비교 방식이 바뀌면 올려서 옛 저장본을 버림(v2: 추천 건수·매수 기준일, 시장을 전략별로, v4: 코스닥 종목을 코스닥과 비교)
 LOW_SAMPLE = 30        # 추천 건수가 이보다 적으면 성적을 믿기 어렵다는 표시
 
 

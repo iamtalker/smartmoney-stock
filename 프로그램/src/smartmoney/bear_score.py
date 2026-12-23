@@ -29,7 +29,7 @@ GROUPS = {
 PORTFOLIO_GROUPS = ("v3 고정+촉매", "고정 통과 전체")  # 목표주가가 있는 그룹만 '목표가 매도' 포트폴리오가 됨
 HALF_COST = 0.25  # 왕복 0.5%: 살 때 0.25%, 팔 때 0.25%
 DRAWS = 1000
-INDEX_NAME = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+INDEX_NAME = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "코스피": "코스피", "코스닥": "코스닥"}  # 결과 파일은 한글 표기
 
 
 def latest_detail() -> tuple[str, pd.DataFrame]:
